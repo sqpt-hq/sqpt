@@ -3,8 +3,8 @@
 use crate::NAME;
 use crate::dialect::{Dialect, DuckDb};
 use crate::ir::*;
-use sqpt_syntax::Dec;
 use sqpt_syntax::ast::{AggFunc, BinOp, JoinKind, Type};
+use sqpt_syntax::{Dec, Span};
 
 /// 式を SQL にする
 struct Printer<'a> {
@@ -338,8 +338,34 @@ impl Emitter<'_> {
         format!("{with}{body}")
     }
 
-    /// source の宣言（証明の前提）を確かめる SQL。(名前, 内容, SQL)
-    pub fn source_tests(&self, r: RelId) -> Vec<(String, String, String)> {
+    /// モデル（CTE を含む）の `tested` の契約を確かめる SQL
+    pub fn claim_tests(&self, r: RelId) -> Vec<ClaimTest> {
+        let rel = &self.p.rels[r];
+        let RelKind::Model { ctes, .. } = &rel.kind else {
+            return vec![];
+        };
+        let mut out = vec![];
+        for &x in ctes.iter().chain([&r]) {
+            let owner = if x == r {
+                rel.name.clone()
+            } else {
+                format!("{}__{}", rel.name, self.p.rels[x].name)
+            };
+            for (n, c) in self.p.rels[x].claims.iter().enumerate().filter(|(_, c)| c.tested.is_some()) {
+                out.push(ClaimTest {
+                    owner: owner.clone(),
+                    number: n + 1,
+                    text: self.p.claim_text(x, c),
+                    sql: self.claim_test_sql(r, x, &c.kind),
+                    span: c.span,
+                });
+            }
+        }
+        out
+    }
+
+    /// source の宣言（証明の前提）を確かめる SQL。型の検査を先に並べる
+    pub fn source_tests(&self, r: RelId) -> Vec<SourceTest> {
         let rel = &self.p.rels[r];
         let RelKind::Source {
             table,
@@ -355,7 +381,12 @@ impl Emitter<'_> {
         let mut out = vec![];
         for c in &rel.cols {
             let sql = self.d.type_test(table, &from, &self.ident(&c.name), c.ty);
-            out.push((format!("{}_type", c.name), format!("{} {}", c.name, c.ty.name()), sql));
+            out.push(SourceTest {
+                name: format!("{}_type", c.name),
+                text: format!("{} {}", c.name, c.ty.name()),
+                sql,
+                is_type: true,
+            });
         }
         if let Some(g) = grain {
             let k = ClaimKind::Grain(g.clone());
@@ -367,28 +398,55 @@ impl Emitter<'_> {
                     span: rel.span,
                 },
             );
-            out.push(("grain".into(), text, self.claim_test_sql(r, r, &k)));
+            out.push(SourceTest {
+                name: "grain".into(),
+                text,
+                sql: self.claim_test_sql(r, r, &k),
+                is_type: false,
+            });
         }
         for (i, c) in rel.cols.iter().enumerate() {
             if not_null[i] {
-                out.push((
-                    format!("{}_not_null", c.name),
-                    format!("{} not null", c.name),
-                    self.claim_test_sql(r, r, &ClaimKind::NotNull(i)),
-                ));
+                out.push(SourceTest {
+                    name: format!("{}_not_null", c.name),
+                    text: format!("{} not null", c.name),
+                    sql: self.claim_test_sql(r, r, &ClaimKind::NotNull(i)),
+                    is_type: false,
+                });
             }
         }
         for (i, e) in checks.iter().enumerate() {
             let text = display(e, &|_, c| rel.cols[c].name.clone(), &|_, c| rel.cols[c].ty).replace(['\n', '\r'], " ");
-            out.push((
-                format!("check_{}", i + 1),
-                format!("check ({text})"),
+            out.push(SourceTest {
+                name: format!("check_{}", i + 1),
+                text: format!("check ({text})"),
                 // check は CHECK 制約と同じく、偽のときだけ違反（NULL は合格）
-                format!("select * from {from} where not ({})", self.row_expr(r, e)),
-            ));
+                sql: format!("select * from {from} where not ({})", self.row_expr(r, e)),
+                is_type: false,
+            });
         }
         out
     }
+}
+
+/// source の宣言1つを確かめる SQL（0行なら合格）
+pub struct SourceTest {
+    pub name: String,
+    /// 宣言の書き方
+    pub text: String,
+    pub sql: String,
+    pub is_type: bool,
+}
+
+/// `tested` の契約1つを確かめる SQL（0行なら合格）
+pub struct ClaimTest {
+    /// モデルの名前。CTE の契約なら「モデル__CTE」
+    pub owner: String,
+    /// その表で何番目の契約か
+    pub number: usize,
+    pub text: String,
+    pub sql: String,
+    pub span: Span,
 }
 
 /// 生成したファイルの1行目。この行があるファイルだけを消してよい。

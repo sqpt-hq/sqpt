@@ -3,6 +3,7 @@
 A compiler that outputs SQL only when it can prove your contracts.
 You write what must always be true before each query, and sqpt checks it without connecting to a database or reading any data.
 If a contract cannot be proven, you get a compile error and no SQL is written.
+It can also run the proven SQL on DuckDB, after checking that the real data matches your assumptions.
 
 Messages from the tool are currently in Japanese.
 
@@ -24,12 +25,35 @@ sqpt build examples/ok       # if they are proven, write SQL to sqpt-out
 sqpt check examples/fanout   # a failing example: shows the cause and data that breaks the contract
 ```
 
-The output has two kinds of SQL.
+The output of `build` has two kinds of SQL.
 
 - `models/`: SQL that creates views. Run the files in numeric order
 - `tests/`: SQL that checks the `source` declarations and the `tested` contracts. A test passes when it returns 0 rows
 
-The proofs assume that the `source` declarations match the real data. Run `tests/` to check this.
+The proofs assume that the `source` declarations match the real data. Run `tests/` to check this, or let `sqpt run` do it for you.
+
+## Running on a database
+
+`check` and `build` never connect to a database. `run` and `show` do. They currently support only DuckDB and need the [`duckdb` command](https://duckdb.org/install/).
+
+```sh
+sqpt run --database shop.duckdb examples/ok                   # create the views
+sqpt show --database shop.duckdb customer_sales examples/ok   # show the first 20 rows of a model
+```
+
+`run` works in this order and stops at the first step that fails.
+
+1. Prove the contracts. If any is unproven, it does not connect to the database
+2. Check that the real data matches the `source` declarations. If not, it shows rows that do not match
+3. Create the views, in the schema given by `--schema` if there is one
+4. Check the `tested` contracts on the real data
+
+Steps 2 to 4 are one transaction, so if anything fails, the database stays as it was.
+`run` never replaces a view that it did not create itself, including views created from the output of `build`. Drop such a view first if you want `run` to manage it.
+
+`show` does steps 1 and 2, and then calculates the model from your files. It opens the database read-only and does not use existing views of the models. It does not check `tested` contracts.
+
+The views read the current data each time, so run `sqpt run` again when the data changes, to check that the `source` declarations still hold.
 
 ## What contracts mean
 
@@ -178,7 +202,7 @@ Configure your editor to start `sqpt lsp` and communicate over standard input an
 ## Testing
 
 ```sh
-cargo test                                                 # tests for the rules and the CLI
+cargo test                                                 # tests for the rules and the CLI (needs the duckdb command)
 cargo run --release -p sqpt-testing -- random 10000        # random tests
 cargo run --release -p sqpt-testing -- faults              # fault tests: break the prover on purpose and check that the random tests notice
 
@@ -205,7 +229,7 @@ Some optimizers in DuckDB 2.0.1 change the results of correct SQL. Even when a c
 | `common_subplan` | An aggregate that joins the same table twice is used twice in one SQL statement | The column from the wrong side is aggregated, and values silently change | [#28432](https://github.com/duckdb/duckdb/issues/28432), [#30706](https://github.com/duckdb/duckdb/issues/30706) (open) | [SQL](docs/duckdb-common-subplan.sql) |
 | `outer_join_simplification` | A column from the right side of a `LEFT JOIN` is filtered with `is null` and also used inside an `or` in a later join condition | The query stops with an internal error, or rows silently disappear | [#27652](https://github.com/duckdb/duckdb/issues/27652) (open) | See the report |
 
-To avoid them, run `set disabled_optimizers = 'statistics_propagation,common_subplan,outer_join_simplification';` before the SQL. `build` also shows this note when the output is for DuckDB.
+`run` and `show` turn these optimizers off for their own connection. To avoid the bugs in other tools, run `set disabled_optimizers = 'statistics_propagation,common_subplan,outer_join_simplification';` before the SQL. `run` and `build` also show this note when the output is for DuckDB.
 The random tests turn off the first two. When data causes an internal error, it is checked again with all optimizers turned off.
 
 ## Repository layout
@@ -214,6 +238,6 @@ The random tests turn off the first two. When data causes an internal error, it 
 |---|---|
 | `crates/syntax` | Lexer, parser, and syntax tree with source positions |
 | `crates/core` | Name resolution, type checking, prover, counterexample search, and SQL output |
-| `crates/cli` | `check` / `build` / `lsp` and error messages |
+| `crates/cli` | `check` / `build` / `run` / `show` / `lsp` and error messages |
 | `crates/testing` | Random tests and fault tests |
 | `editors/vscode` | VS Code extension |

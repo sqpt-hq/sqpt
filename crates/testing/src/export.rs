@@ -51,7 +51,7 @@ pub fn postgres(count: u64, seed: u64) -> bool {
             // [SQL, 期待する行]。契約のテストは、合格なら空の配列、不合格なら true（1行以上）
             let mut queries = vec![];
             for (r, rel) in p.rels.iter().enumerate() {
-                for (_, _, sql) in e.source_tests(r) {
+                for sql in e.source_tests(r).into_iter().map(|t| t.sql) {
                     if rng.chance(20) {
                         queries.push(format!("[{},[]]", json(&sql)));
                     }

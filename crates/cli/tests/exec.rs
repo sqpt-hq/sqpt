@@ -1,0 +1,205 @@
+//! `run` と `show` の試験。`duckdb` コマンドが必要
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+const SOURCE: &str = "source orders from raw.orders (id int not null, amount int check (amount >= 0), note text) grain id;\n";
+const DATA: &str = "create schema raw; create table raw.orders (id int, amount int, note text);
+    insert into raw.orders values (1, 10, 'a'), (2, 20, 'b''c'), (3, null, null);";
+
+struct Db(PathBuf);
+
+impl Db {
+    fn new(name: &str) -> Db {
+        let d = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("exec_{name}"));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        let db = Db(d);
+        db.sql(DATA);
+        db
+    }
+    /// sqpt を通さずに SQL を実行し、結果を返す
+    fn sql(&self, sql: &str) -> String {
+        let o = Command::new("duckdb")
+            .env("DUCKDB_AGENT_MODE", "0")
+            .args(["-no-init", "-batch", "-bail", "-csv", "-noheader", "t.db", sql])
+            .current_dir(&self.0)
+            .output()
+            .expect("duckdb コマンドが必要です");
+        assert!(o.status.success(), "{sql}: {}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8(o.stdout).unwrap().trim().replace("\r\n", "\n")
+    }
+    fn views(&self) -> String {
+        self.sql("select schema_name || '.' || view_name from duckdb_views() where not internal order by 1")
+    }
+    fn write(&self, body: &str) {
+        fs::write(self.0.join("a.sqpt"), format!("{SOURCE}{body}")).unwrap();
+    }
+    fn sqpt(&self, args: &[&str]) -> (i32, String) {
+        let o = Command::new(env!("CARGO_BIN_EXE_sqpt"))
+            .args(args)
+            .current_dir(&self.0)
+            .output()
+            .unwrap();
+        let text = String::from_utf8(o.stdout).unwrap() + &String::from_utf8(o.stderr).unwrap();
+        (o.status.code().unwrap(), text)
+    }
+    fn run(&self) -> (i32, String) {
+        self.sqpt(&["run", "--database", "t.db"])
+    }
+}
+
+const MODELS: &str = "model big grain id as select id, amount from orders where amount > 10;
+    model n grain id ensures twice >= 20 as with x grain id as (select id, amount from big) select id, amount * 2 as twice from x;";
+
+#[test]
+fn run_creates_views_and_can_be_repeated() {
+    let db = Db::new("run");
+    db.write(MODELS);
+    for _ in 0..2 {
+        let (code, out) = db.run();
+        assert_eq!(code, 0, "{out}");
+        assert_eq!(db.views(), "main.big\nmain.n");
+        assert_eq!(db.sql("from n"), "2,40");
+    }
+    db.sql("create schema marts");
+    let (code, out) = db.sqpt(&["run", "--database", "t.db", "--schema", "marts"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(db.sql("from marts.n"), "2,40");
+}
+
+#[test]
+fn broken_sources_stop_before_any_change() {
+    for (change, want) in [
+        ("insert into raw.orders values (1, 5, 'x')", "grain id"),
+        ("insert into raw.orders values (null, 5, 'x')", "id not null"),
+        ("insert into raw.orders values (9, -5, 'x')", "check (amount >= 0)"),
+        // 型が違うときは、比較の検査までは進まない
+        ("alter table raw.orders alter amount type text", "amount int"),
+    ] {
+        let db = Db::new("broken");
+        db.write("model m grain id as select id from orders;");
+        assert_eq!(db.run().0, 0);
+        db.sql(change);
+        db.write(MODELS);
+        for args in [&["run", "--database", "t.db"][..], &["show", "--database", "t.db", "n"]] {
+            let (code, out) = db.sqpt(args);
+            assert_eq!(code, 1, "{out}");
+            assert!(out.contains(&format!("宣言 `{want}` と合いません")), "{want}\n{out}");
+        }
+        assert_eq!(db.views(), "main.m");
+    }
+}
+
+#[test]
+fn failed_tested_contracts_undo_the_views() {
+    let db = Db::new("tested");
+    let model = |min: i32| {
+        format!("model m grain id tested amount >= {min} because '理由' as select id, amount from orders where amount is not null;")
+    };
+    db.write(&model(10));
+    let (code, out) = db.run();
+    assert_eq!(code, 0, "{out}");
+    let before = db.sql("select sql from duckdb_views() where view_name = 'm'");
+    db.write(&(model(11) + "model extra grain id as select id from orders;"));
+    let (code, out) = db.run();
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("満たしません") && out.contains("データベースは変えていません"),
+        "{out}"
+    );
+    assert_eq!(db.views(), "main.m");
+    assert_eq!(db.sql("select sql from duckdb_views() where view_name = 'm'"), before);
+}
+
+#[test]
+fn other_objects_are_not_replaced() {
+    let db = Db::new("others");
+    db.write(MODELS);
+    db.sql("create view N as select 'mine' as x");
+    let (code, out) = db.run();
+    assert_eq!(code, 2, "{out}");
+    assert!(out.contains("上書きしません"), "{out}");
+    assert_eq!(db.sql("from n"), "mine");
+    db.sql("drop view n; create table n as select 'table' as x");
+    assert_eq!(db.run().0, 2);
+    assert_eq!((db.sql("from n").as_str(), db.views().as_str()), ("table", ""));
+
+    // source の表と同じ場所にビューを作ろうとしたとき
+    db.sql("create view orders as from raw.orders");
+    let text = "source o from orders (id int) grain id; model orders grain id as select id from o;";
+    fs::write(db.0.join("a.sqpt"), text).unwrap();
+    let (code, out) = db.run();
+    assert_eq!(code, 2, "{out}");
+    assert!(out.contains("同じ名前"), "{out}");
+    assert_eq!(db.sql("select count(*) from orders"), "3");
+}
+
+#[test]
+fn show_prints_rows_without_writing() {
+    let db = Db::new("show");
+    db.write(&format!(
+        "{MODELS} model notes grain id as select id, note from orders; model none grain id as select id from orders where id > 5;"
+    ));
+    // 同じ名前の古いビューがあっても、ファイルのモデルから計算する
+    db.sql("create view big as select 7 as id, 700 as amount");
+    let show = |m: &str| db.sqpt(&["show", "--database", "t.db", m]);
+    let (code, out) = show("n");
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("  id | twice\n  ---+------\n  2  | 40\n"), "{out}");
+    assert!(!out.contains("証明済み"), "{out}");
+    let (_, out) = show("notes");
+    assert!(out.contains("b'c") && out.contains("NULL"), "{out}");
+    assert!(show("none").1.contains("（0行）"));
+    assert_eq!(db.views(), "main.big");
+
+    db.sql("insert into raw.orders select i, 50, 'a\nb' from range(10, 40) t(i)");
+    let (_, out) = show("notes");
+    assert!(out.contains("先頭の 20 行だけ"), "{out}");
+    let (code, out) = show("x");
+    assert_eq!(code, 2);
+    assert!(out.contains("big, n, notes, none"), "{out}");
+}
+
+#[test]
+fn errors() {
+    let db = Db::new("errors");
+    db.write(MODELS);
+    for (args, want) in [
+        (&["run"][..], "--database"),
+        (&["run", "--database"], "ファイルが必要"),
+        (&["run", "--database", "typo.db"], "typo.db がありません"),
+        (&["run", "--database", "a.sqpt"], "エラー"),
+        (&["run", "--database", "t.db", "--schema", "nope"], "nope"),
+        (&["run", "--database", "t.db", "--dialect", "postgres"], "duckdb だけ"),
+        (&["run", "--database", "t.db", "--dialect", "all"], "check だけ"),
+        (&["show", "--database", "t.db"], "モデルの名前"),
+        (&["show", "--database", "t.db", "--schema", "x", "n"], "--schema"),
+        (&["build", "--database", "t.db"], "--database"),
+    ] {
+        let (code, out) = db.sqpt(args);
+        assert_eq!(code, 2, "{args:?}\n{out}");
+        assert!(out.contains(want), "{args:?}\n{out}");
+    }
+    assert!(!db.0.join("typo.db").exists());
+    // 表がない
+    db.sql("drop table raw.orders");
+    let (code, out) = db.run();
+    assert_eq!(code, 2, "{out}");
+    assert!(out.contains("確かめられません") && out.contains("orders"), "{out}");
+    // 未証明なら、データベースを開かない
+    db.write("model m grain amount as select id, amount from orders;");
+    let (code, out) = db.sqpt(&["run", "--database", "typo.db"]);
+    assert_eq!(code, 1, "{out}");
+    // duckdb コマンドがない
+    db.write(MODELS);
+    let o = Command::new(env!("CARGO_BIN_EXE_sqpt"))
+        .args(["run", "--database", "t.db"])
+        .current_dir(&db.0)
+        .env("PATH", "")
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("`duckdb` コマンドが見つかりません"));
+    assert_eq!(db.views(), "");
+}
