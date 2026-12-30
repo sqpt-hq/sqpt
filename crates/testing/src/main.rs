@@ -9,11 +9,11 @@ mod export;
 mod generate;
 mod sql;
 
-use ensuresql_core::eval::{Db, Rounding, Value, compute, holds};
-use ensuresql_core::ir::*;
-use ensuresql_core::prove::{Explanation, Fault, Fix, Outcome, Proof, explain, prove, prove_for, prove_with};
-use ensuresql_core::search::{Pool, Rng, random_sources};
-use ensuresql_syntax::Round;
+use sqpt_core::eval::{Db, Rounding, Value, compute, holds};
+use sqpt_core::ir::*;
+use sqpt_core::prove::{Explanation, Fault, Fix, Outcome, Proof, explain, prove, prove_for, prove_with};
+use sqpt_core::search::{Pool, Rng, random_sources};
+use sqpt_syntax::Round;
 use std::process::ExitCode;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
@@ -86,7 +86,7 @@ fn marked(p: &Program, proof: &Proof) -> Vec<(RelId, usize, bool, Program)> {
         for (c, case) in q.items.iter().enumerate() {
             let Expr::Case(whens, None) = case else { continue };
             // 同じ `case` は1回しか警告しない
-            let same = |g: &ensuresql_core::prove::Gap| g.rel == r && g.column.is_some_and(|i| q.items[i] == *case);
+            let same = |g: &sqpt_core::prove::Gap| g.rel == r && g.column.is_some_and(|i| q.items[i] == *case);
             let warned = proof.gaps.iter().any(same);
             let mark = Expr::Case(whens.clone(), Some(Box::new(Expr::Str(MARK.into()))));
             let put = |e: &Expr| e.replace(&|x| (x == case).then(|| mark.clone()));
@@ -122,8 +122,8 @@ fn apply_fixes(p: &Program, r: RelId, e: &Explanation) -> Option<Program> {
                 let old = query.tables[t].rel;
                 let here = |e: &Expr| e.replace(&|x| if let Expr::Col(_, c) = x { Some(Expr::Col(0, *c)) } else { None });
                 let col = |c: &usize| Expr::Col(0, *c);
-                let max = |c: &usize| Expr::Agg(ensuresql_syntax::ast::AggFunc::Max, false, Some(Box::new(col(c))));
-                let and = |a: Expr, b: Expr| Expr::Bin(ensuresql_syntax::ast::BinOp::And, Box::new(a), Box::new(b));
+                let max = |c: &usize| Expr::Agg(sqpt_syntax::ast::AggFunc::Max, false, Some(Box::new(col(c))));
+                let and = |a: Expr, b: Expr| Expr::Bin(sqpt_syntax::ast::BinOp::And, Box::new(a), Box::new(b));
                 let mut rel = p.rels[old].clone();
                 rel.name = format!("fix{t}");
                 let all: Vec<usize> = keys.iter().chain(others).copied().collect();

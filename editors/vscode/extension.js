@@ -4,15 +4,15 @@ const { LanguageClient } = require("vscode-languageclient/node");
 let client;
 
 async function start() {
-  const settings = vscode.workspace.getConfiguration("ensuresql");
+  const settings = vscode.workspace.getConfiguration("sqpt");
   const command = settings.get("path");
   client = new LanguageClient(
-    "ensuresql",
-    "ensuresql",
+    "sqpt",
+    "sqpt",
     { command, args: ["lsp"] },
     {
-      documentSelector: [{ scheme: "file", language: "ensuresql" }],
-      synchronize: { fileEvents: vscode.workspace.createFileSystemWatcher("**/*.esql") },
+      documentSelector: [{ scheme: "file", language: "sqpt" }],
+      synchronize: { fileEvents: vscode.workspace.createFileSystemWatcher("**/*.sqpt") },
       initializationOptions: { projects: settings.get("projects"), dialect: settings.get("dialect") },
     },
   );
@@ -21,7 +21,7 @@ async function start() {
   } catch (e) {
     client = undefined;
     vscode.window.showErrorMessage(
-      `ensuresql を起動できません（${command}）。設定の ensuresql.path を確認してください: ${e.message ?? e}`,
+      `sqpt を起動できません（${command}）。設定の sqpt.path を確認してください: ${e.message ?? e}`,
     );
   }
 }
@@ -41,9 +41,9 @@ function restart() {
 
 exports.activate = async (context) => {
   context.subscriptions.push(
-    vscode.commands.registerCommand("ensuresql.restart", restart),
+    vscode.commands.registerCommand("sqpt.restart", restart),
     vscode.workspace.onDidChangeConfiguration((e) => {
-      if (e.affectsConfiguration("ensuresql")) restart();
+      if (e.affectsConfiguration("sqpt")) restart();
     }),
   );
   await restart();

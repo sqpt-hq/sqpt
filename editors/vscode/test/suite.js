@@ -14,10 +14,10 @@ async function until(what, get) {
 
 async function test() {
   const root = vscode.workspace.workspaceFolders[0].uri.fsPath;
-  const uri = vscode.Uri.file(path.join(root, "grain/grain.esql"));
+  const uri = vscode.Uri.file(path.join(root, "grain/grain.sqpt"));
   const doc = await vscode.workspace.openTextDocument(uri);
   const editor = await vscode.window.showTextDocument(doc);
-  assert.equal(doc.languageId, "ensuresql");
+  assert.equal(doc.languageId, "sqpt");
 
   const shown = await until("診断", () => {
     const d = vscode.languages.getDiagnostics(uri);
@@ -28,7 +28,7 @@ async function test() {
   assert.equal(doc.getText(shown[0].range), "grain order_id");
   assert.equal(doc.getText(shown[0].relatedInformation[0].location.range), "payments p");
   // 開いていないファイルの問題も一覧に出る
-  const other = vscode.Uri.file(path.join(root, "status/status.esql"));
+  const other = vscode.Uri.file(path.join(root, "status/status.sqpt"));
   assert.equal(vscode.languages.getDiagnostics(other).length, 3);
 
   const at = (text) => doc.positionAt(doc.getText().indexOf(text) + 1);
@@ -43,7 +43,7 @@ async function test() {
   const all = new vscode.Range(doc.positionAt(0), doc.positionAt(doc.getText().length));
   await editor.edit((b) => b.replace(all, text));
   await until("診断が消える", () => vscode.languages.getDiagnostics(uri).length === 0);
-  await vscode.commands.executeCommand("ensuresql.restart");
+  await vscode.commands.executeCommand("sqpt.restart");
   await until("起動し直した後の診断", () => vscode.languages.getDiagnostics(other).length === 3);
   await vscode.commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
 }
@@ -55,5 +55,5 @@ exports.run = async () => {
   } catch (e) {
     result = `失敗: ${e.stack}`;
   }
-  fs.writeFileSync(process.env.ENSURESQL_TEST_RESULT, result);
+  fs.writeFileSync(process.env.SQPT_TEST_RESULT, result);
 };

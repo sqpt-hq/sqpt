@@ -1,4 +1,4 @@
--- 方言によって値が変わりうる例: `ensuresql check --dialect all examples/tax`
+-- 方言によって値が変わりうる例: `sqpt check --dialect all examples/tax`
 source order_lines from raw.order_lines (
   line_id  int not null,
   order_id int not null,

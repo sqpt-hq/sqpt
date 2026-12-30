@@ -1,9 +1,9 @@
 {
-  "name": "ensuresql",
-  "displayName": "ensuresql",
-  "description": "契約付き SQL（.esql）の契約を、書きながら証明する",
+  "name": "sqpt",
+  "displayName": "sqpt (SQL Proof Tool)",
+  "description": "契約付き SQL（.sqpt）の契約を、書きながら証明する",
   "version": "0.1.0",
-  "publisher": "ensuresql",
+  "publisher": "sqpt",
   "private": true,
   "license": "MIT",
   "engines": { "vscode": "^1.90.0" },
@@ -12,32 +12,32 @@
   "contributes": {
     "languages": [
       {
-        "id": "ensuresql",
-        "aliases": ["ensuresql"],
-        "extensions": [".esql"],
+        "id": "sqpt",
+        "aliases": ["sqpt"],
+        "extensions": [".sqpt"],
         "configuration": "./language-configuration.json"
       }
     ],
     "grammars": [
-      { "language": "ensuresql", "scopeName": "source.ensuresql", "path": "./syntaxes/ensuresql.tmLanguage.json" }
+      { "language": "sqpt", "scopeName": "source.sqpt", "path": "./syntaxes/sqpt.tmLanguage.json" }
     ],
-    "commands": [{ "command": "ensuresql.restart", "title": "ensuresql: サーバーを起動し直す" }],
+    "commands": [{ "command": "sqpt.restart", "title": "sqpt: サーバーを起動し直す" }],
     "configuration": {
-      "title": "ensuresql",
+      "title": "sqpt",
       "properties": {
-        "ensuresql.path": {
+        "sqpt.path": {
           "type": "string",
-          "default": "ensuresql",
+          "default": "sqpt",
           "scope": "machine-overridable",
-          "description": "ensuresql コマンドの場所"
+          "description": "sqpt コマンドの場所"
         },
-        "ensuresql.projects": {
+        "sqpt.projects": {
           "type": "array",
           "items": { "type": "string" },
           "default": [],
           "description": "別々に調べるディレクトリ。`examples/*` と書くと、すぐ下のディレクトリをそれぞれ1つとして扱う。空なら、開いたフォルダ全体を1つとして調べる"
         },
-        "ensuresql.dialect": {
+        "sqpt.dialect": {
           "type": "string",
           "enum": ["duckdb", "postgres", "bigquery", "snowflake"],
           "default": "duckdb",
@@ -49,13 +49,13 @@
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": "limited",
-      "description": "信頼していないフォルダでは、フォルダの設定にある ensuresql.path を使いません",
-      "restrictedConfigurations": ["ensuresql.path"]
+      "description": "信頼していないフォルダでは、フォルダの設定にある sqpt.path を使いません",
+      "restrictedConfigurations": ["sqpt.path"]
     }
   },
   "scripts": {
     "test": "node test/run.js",
-    "package": "npx --yes @vscode/vsce package --allow-missing-repository --out ensuresql.vsix"
+    "package": "npx --yes @vscode/vsce package --allow-missing-repository --out sqpt.vsix"
   },
   "dependencies": { "vscode-languageclient": "^9.0.1" }
 }

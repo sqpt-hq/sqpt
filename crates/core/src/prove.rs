@@ -10,8 +10,8 @@ mod window;
 
 use crate::eval::compare_constants;
 use crate::ir::*;
-use ensuresql_syntax::ast::{AggFunc, BinOp, JoinKind, Type};
-use ensuresql_syntax::{Dec, Round};
+use sqpt_syntax::ast::{AggFunc, BinOp, JoinKind, Type};
+use sqpt_syntax::{Dec, Round};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 

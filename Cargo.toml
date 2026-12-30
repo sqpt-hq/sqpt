@@ -11,5 +11,5 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
-ensuresql-syntax = { path = "crates/syntax" }
-ensuresql-core = { path = "crates/core" }
+sqpt-syntax = { path = "crates/syntax" }
+sqpt-core = { path = "crates/core" }

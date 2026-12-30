@@ -3,8 +3,8 @@
 use crate::NAME;
 use crate::dialect::{Dialect, DuckDb};
 use crate::ir::*;
-use ensuresql_syntax::Dec;
-use ensuresql_syntax::ast::{AggFunc, BinOp, JoinKind, Type};
+use sqpt_syntax::Dec;
+use sqpt_syntax::ast::{AggFunc, BinOp, JoinKind, Type};
 
 /// 式を SQL にする
 struct Printer<'a> {

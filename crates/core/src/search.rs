@@ -2,8 +2,8 @@
 
 use crate::eval::{Db, GiveUp, Row, Value, check_holds, compute, holds, total};
 use crate::ir::*;
-use ensuresql_syntax::Dec;
-use ensuresql_syntax::ast::Type;
+use sqpt_syntax::Dec;
+use sqpt_syntax::ast::Type;
 
 /// 再現できる乱数（splitmix64）
 #[derive(Debug, Clone)]

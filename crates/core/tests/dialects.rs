@@ -1,14 +1,14 @@
 //! 方言ごとに、証明と同じ意味の SQL になっているか。
 
-use ensuresql_core::dialect::{self, Dialect};
-use ensuresql_core::emit::Emitter;
-use ensuresql_core::ir::{Program, RelKind};
-use ensuresql_core::prove::{Outcome, prove_for};
+use sqpt_core::dialect::{self, Dialect};
+use sqpt_core::emit::Emitter;
+use sqpt_core::ir::{Program, RelKind};
+use sqpt_core::prove::{Outcome, prove_for};
 
 fn compile(model: &str) -> Program {
     let src = format!("source a from Raw.T (id int not null, k int, d decimal not null, e decimal, b bool, \"\" text) grain id; {model}")
         .replace(", \"\" text", ", s text");
-    ensuresql_core::resolve(ensuresql_syntax::parse(0, &src).unwrap()).unwrap()
+    sqpt_core::resolve(sqpt_syntax::parse(0, &src).unwrap()).unwrap()
 }
 
 fn d(name: &str) -> &'static dyn Dialect {
@@ -115,8 +115,8 @@ fn rejects_what_a_dialect_cannot_keep_exact() {
 
 #[test]
 fn rounding_only_affects_bounds_finer_than_the_scale() {
-    let p = ensuresql_core::resolve(
-        ensuresql_syntax::parse(
+    let p = sqpt_core::resolve(
+        sqpt_syntax::parse(
             0,
             "source a from raw.t (id int not null, x decimal not null check (x >= 0.0000001), y decimal not null check (y >= 0.0000001)) grain id;
              model m grain id

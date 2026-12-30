@@ -1,8 +1,8 @@
 //! 名前解決と型検査。
 
 use crate::ir::*;
-use ensuresql_syntax::ast::{self, BinOp, ExprKind, Item, Type};
-use ensuresql_syntax::{Diagnostic, Result, Span};
+use sqpt_syntax::ast::{self, BinOp, ExprKind, Item, Type};
+use sqpt_syntax::{Diagnostic, Result, Span};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 

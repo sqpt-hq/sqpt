@@ -452,35 +452,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
-name = "ensuresql-cli"
-version = "0.1.0"
-dependencies = [
- "ensuresql-core",
- "ensuresql-syntax",
- "serde_json",
-]
-
-[[package]]
-name = "ensuresql-core"
-version = "0.1.0"
-dependencies = [
- "ensuresql-syntax",
-]
-
-[[package]]
-name = "ensuresql-syntax"
-version = "0.1.0"
-
-[[package]]
-name = "ensuresql-testing"
-version = "0.1.0"
-dependencies = [
- "duckdb",
- "ensuresql-core",
- "ensuresql-syntax",
-]
-
-[[package]]
 name = "errno"
 version = "0.3.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1088,6 +1059,35 @@ name = "slab"
 version = "0.4.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
+
+[[package]]
+name = "sqpt-cli"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "sqpt-core",
+ "sqpt-syntax",
+]
+
+[[package]]
+name = "sqpt-core"
+version = "0.1.0"
+dependencies = [
+ "sqpt-syntax",
+]
+
+[[package]]
+name = "sqpt-syntax"
+version = "0.1.0"
+
+[[package]]
+name = "sqpt-testing"
+version = "0.1.0"
+dependencies = [
+ "duckdb",
+ "sqpt-core",
+ "sqpt-syntax",
+]
 
 [[package]]
 name = "strum"

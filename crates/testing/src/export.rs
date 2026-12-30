@@ -2,12 +2,12 @@
 
 use crate::sql::{create_tables, insert_rows, owners};
 use crate::{case, dataset};
-use ensuresql_core::dialect::{self, Postgres};
-use ensuresql_core::emit::Emitter;
-use ensuresql_core::eval::{Value, holds};
-use ensuresql_core::ir::*;
-use ensuresql_core::prove::prove;
-use ensuresql_core::search::Pool;
+use sqpt_core::dialect::{self, Postgres};
+use sqpt_core::emit::Emitter;
+use sqpt_core::eval::{Value, holds};
+use sqpt_core::ir::*;
+use sqpt_core::prove::prove;
+use sqpt_core::search::Pool;
 use std::io::Write;
 
 fn json(s: &str) -> String {

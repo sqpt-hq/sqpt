@@ -2,8 +2,8 @@
 //! DuckDB と結果が合うことは、ランダム試験で確かめる。
 
 use crate::ir::*;
-use ensuresql_syntax::ast::{AggFunc, BinOp, JoinKind};
-use ensuresql_syntax::{Dec, Round};
+use sqpt_syntax::ast::{AggFunc, BinOp, JoinKind};
+use sqpt_syntax::{Dec, Round};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::fmt;

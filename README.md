@@ -1,4 +1,4 @@
-# ensuresql（仮の名前）
+# sqpt（SQL Proof Tool）
 
 契約を証明できたときだけ SQL を出力するコンパイラ。
 SQL の前に「何が必ず成り立つか」を書くと、データベースに接続せず、データも見ずに確かめる。
@@ -8,7 +8,7 @@ SQL の前に「何が必ず成り立つか」を書くと、データベース�
 
 ```sh
 cargo run -- check examples/ok       # 契約を証明する
-cargo run -- build examples/ok       # 証明できたら ensuresql-out に SQL を出力する
+cargo run -- build examples/ok       # 証明できたら sqpt-out に SQL を出力する
 cargo run -- check examples/fanout   # 失敗する例。原因と、契約が破れるデータを表示する
 ```
 
@@ -116,7 +116,7 @@ cargo run -- check --dialect all examples/tax   # 方言を変えると何が変
 
 ## エディタ
 
-`ensuresql lsp` は、エディタ用のサーバー（Language Server Protocol）として動く。書いている最中に `check` と同じ内容を表示する。
+`sqpt lsp` は、エディタ用のサーバー（Language Server Protocol）として動く。書いている最中に `check` と同じ内容を表示する。
 
 - 構文エラー、証明できない契約、`case` の漏れの表示。理由、契約が破れるデータ、直し方の案も読める
 - 契約にカーソルを合わせると証明の状態、表の名前なら列と grain を表示
@@ -131,33 +131,33 @@ cargo install --path crates/cli
 cd editors/vscode
 npm install
 npm run package
-code --install-extension ensuresql.vsix
+code --install-extension sqpt.vsix
 ```
 
-`ensuresql` に PATH が通っていないときは、設定の `ensuresql.path` に場所を書く。
+`sqpt` に PATH が通っていないときは、設定の `sqpt.path` に場所を書く。
 
-開いたフォルダ全体を1つのプロジェクトとして調べる。同じ名前の表が別々のディレクトリにあるときは、`ensuresql.projects` で分ける（このリポジトリでは `examples/*` を指定している）。
+開いたフォルダ全体を1つのプロジェクトとして調べる。同じ名前の表が別々のディレクトリにあるときは、`sqpt.projects` で分ける（このリポジトリでは `examples/*` を指定している）。
 
 ### ほかのエディタ
 
-`ensuresql lsp` を標準入出力で起動するように設定する。`initializationOptions` に `{"projects": [...], "dialect": "duckdb"}` を渡せる。
+`sqpt lsp` を標準入出力で起動するように設定する。`initializationOptions` に `{"projects": [...], "dialect": "duckdb"}` を渡せる。
 
 ## テスト
 
 ```sh
 cargo test                                                      # 規則と CLI のテスト
-cargo run --release -p ensuresql-testing -- random 10000        # ランダム試験
-cargo run --release -p ensuresql-testing -- faults              # 壊す試験
+cargo run --release -p sqpt-testing -- random 10000        # ランダム試験
+cargo run --release -p sqpt-testing -- faults              # 壊す試験
 
 # VS Code の拡張機能。普段の設定とは分けて、VS Code の画面を一時的に開く
 cargo build && npm --prefix editors/vscode test
 
 # PostgreSQL との照合（Node.js が必要）
 npm install --ignore-scripts --prefix crates/testing/postgres
-cargo run --release -p ensuresql-testing -- export 1000 | node crates/testing/postgres/check.mjs
+cargo run --release -p sqpt-testing -- export 1000 | node crates/testing/postgres/check.mjs
 ```
 
-`ensuresql-testing` は DuckDB をソースからビルドするので、初回は5分ほどかかる。
+`sqpt-testing` は DuckDB をソースからビルドするので、初回は5分ほどかかる。
 証明器の規則を変えたら、ランダム試験と壊す試験を両方実行する。
 
 ### DuckDB の不具合

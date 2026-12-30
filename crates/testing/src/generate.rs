@@ -1,9 +1,9 @@
 //! ランダムな source / CTE / モデルと契約を、この言語の文章として作る。
 //! 構文解析から証明まで、利用者と同じ経路を通すため。
 
-use ensuresql_core::ir::*;
-use ensuresql_core::search::Rng;
-use ensuresql_syntax::ast::Type;
+use sqpt_core::ir::*;
+use sqpt_core::search::Rng;
+use sqpt_syntax::ast::Type;
 
 #[derive(Clone)]
 struct Table {
@@ -83,8 +83,8 @@ pub fn program(rng: &mut Rng) -> (String, Program) {
         text += &s;
     }
     let resolve = |text: &str| {
-        let items = ensuresql_syntax::parse(0, text).unwrap_or_else(|e| panic!("{text}\n{e:?}"));
-        ensuresql_core::resolve(items).unwrap_or_else(|e| panic!("{text}\n{e:?}"))
+        let items = sqpt_syntax::parse(0, text).unwrap_or_else(|e| panic!("{text}\n{e:?}"));
+        sqpt_core::resolve(items).unwrap_or_else(|e| panic!("{text}\n{e:?}"))
     };
     let expanded = choose(&text, true);
     let text = choose(&text, false);

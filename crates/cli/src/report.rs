@@ -1,11 +1,11 @@
 //! 証明の結果を表示する。
 
 use crate::render;
-use ensuresql_core::dialect::{self, Dialect};
-use ensuresql_core::ir::*;
-use ensuresql_core::prove::{Explanation, Fix, Outcome, Proof, Unit as RowUnit, explain, grain_candidates, prove_for};
-use ensuresql_core::search::{Counterexample, counterexample};
-use ensuresql_syntax::{Diagnostic, SourceFile, Span};
+use sqpt_core::dialect::{self, Dialect};
+use sqpt_core::ir::*;
+use sqpt_core::prove::{Explanation, Fix, Outcome, Proof, Unit as RowUnit, explain, grain_candidates, prove_for};
+use sqpt_core::search::{Counterexample, counterexample};
+use sqpt_syntax::{Diagnostic, SourceFile, Span};
 
 #[derive(Default)]
 pub struct Summary {
@@ -444,7 +444,7 @@ fn failure(p: &Program, proof: &Proof, r: RelId, c: &Claim, mut notes: Vec<Strin
 }
 
 fn example(p: &Program, r: RelId, c: &Claim, ce: &Counterexample) -> String {
-    let show = |r: RelId, rows: &[Vec<ensuresql_core::eval::Value>]| {
+    let show = |r: RelId, rows: &[Vec<sqpt_core::eval::Value>]| {
         let h: Vec<&str> = p.rels[r].cols.iter().map(|c| c.name.as_str()).collect();
         let rows: Vec<Vec<String>> = rows.iter().map(|r| r.iter().map(|v| v.to_string()).collect()).collect();
         render::table(&h, &rows)

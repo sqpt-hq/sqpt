@@ -1,7 +1,7 @@
 //! 名前と型を解決した後の表現。位置情報は契約だけが持つ。
 
-use ensuresql_syntax::ast::{AggFunc, BinOp, JoinKind, Type};
-use ensuresql_syntax::{Dec, Span};
+use sqpt_syntax::ast::{AggFunc, BinOp, JoinKind, Type};
+use sqpt_syntax::{Dec, Span};
 
 /// `Program::rels` の番号。名前ではなく番号で区別するので、別モデルの同名 CTE と混ざらない。
 pub type RelId = usize;

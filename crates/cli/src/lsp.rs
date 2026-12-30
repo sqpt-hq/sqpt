@@ -5,11 +5,11 @@
 
 use crate::report::{self, Finding};
 use crate::{compile, walk};
-use ensuresql_core::dialect::{self, Dialect};
-use ensuresql_core::prove::{self, Outcome, Proof};
-use ensuresql_core::{EXTENSION, NAME, ir::*};
-use ensuresql_syntax::{SourceFile, Span};
 use serde_json::{Value, json};
+use sqpt_core::dialect::{self, Dialect};
+use sqpt_core::prove::{self, Outcome, Proof};
+use sqpt_core::{EXTENSION, NAME, ir::*};
+use sqpt_syntax::{SourceFile, Span};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{self, BufRead, Write};
 use std::path::{Component, Path, PathBuf};
@@ -705,9 +705,9 @@ mod tests {
 
     #[test]
     fn uris() {
-        let p = PathBuf::from("/tmp/売上 #1/a.esql");
+        let p = PathBuf::from("/tmp/売上 #1/a.sqpt");
         assert_eq!(to_path(&to_uri(&p)), Some(p));
-        assert_eq!(to_path("file:///a%20b.esql"), Some("/a b.esql".into()));
+        assert_eq!(to_path("file:///a%20b.sqpt"), Some("/a b.sqpt".into()));
         assert_eq!(normalize(Path::new("/a/./b/../c")).to_str(), Some("/a/c"));
         assert_eq!(to_path("untitled:Untitled-1"), None);
     }

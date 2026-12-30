@@ -2,12 +2,12 @@
 
 use crate::sql::{create_tables, insert_rows, owners};
 use duckdb::Connection;
-use ensuresql_core::dialect::DuckDb;
-use ensuresql_core::emit::Emitter;
-use ensuresql_core::eval::{Db, Row, Value, holds};
-use ensuresql_core::ir::*;
-use ensuresql_core::prove::Proof;
-use ensuresql_core::search::Rng;
+use sqpt_core::dialect::DuckDb;
+use sqpt_core::emit::Emitter;
+use sqpt_core::eval::{Db, Row, Value, holds};
+use sqpt_core::ir::*;
+use sqpt_core::prove::Proof;
+use sqpt_core::search::Rng;
 
 pub struct Duck {
     c: Connection,

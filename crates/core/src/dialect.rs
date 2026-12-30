@@ -12,8 +12,8 @@
 //! 新しい方言は `Dialect` を実装し、`ALL` に加える。
 
 use crate::ir::*;
-use ensuresql_syntax::ast::{BinOp, Type};
-use ensuresql_syntax::{Dec, Diagnostic};
+use sqpt_syntax::ast::{BinOp, Type};
+use sqpt_syntax::{Dec, Diagnostic};
 
 pub trait Dialect: Sync {
     fn name(&self) -> &'static str;

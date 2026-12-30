@@ -1,0 +1,30 @@
+{
+  "scopeName": "source.sqpt",
+  "patterns": [
+    { "name": "comment.line.double-dash.sqpt", "match": "--.*$" },
+    { "name": "comment.block.sqpt", "begin": "/\\*", "end": "\\*/" },
+    {
+      "name": "string.quoted.single.sqpt",
+      "begin": "'",
+      "end": "'(?!')",
+      "patterns": [{ "name": "constant.character.escape.sqpt", "match": "''" }]
+    },
+    {
+      "match": "(?i)\\b(source|model|function)\\s+([\\p{L}_][\\p{L}\\p{N}_]*)",
+      "captures": {
+        "1": { "name": "keyword.declaration.sqpt" },
+        "2": { "name": "entity.name.type.sqpt" }
+      }
+    },
+    { "name": "keyword.control.contract.sqpt", "match": "(?i)\\b(grain|ensures|tested|because|implies|check|unknown|returns)\\b" },
+    { "name": "storage.type.sqpt", "match": "(?i)\\b(int|decimal|text|date|bool|float)\\b" },
+    { "name": "constant.language.sqpt", "match": "(?i)\\b(null|true|false)\\b" },
+    { "name": "support.function.sqpt", "match": "(?i)\\b(sum|count|min|max|avg|coalesce|row_number)\\b(?=\\s*\\()" },
+    {
+      "name": "keyword.other.sqpt",
+      "match": "(?i)\\b(select|distinct|from|where|group|by|having|with|as|join|inner|left|cross|outer|on|and|or|not|is|in|between|case|when|then|else|end|over|partition|order|asc|desc|nulls|first|last)\\b"
+    },
+    { "name": "constant.numeric.sqpt", "match": "\\b\\d+(\\.\\d+)?\\b" },
+    { "name": "keyword.operator.sqpt", "match": "<>|!=|<=|>=|[-+*/=<>]" }
+  ]
+}

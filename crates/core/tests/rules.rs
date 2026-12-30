@@ -1,8 +1,8 @@
 //! 4章の規則ごとの単体テスト。
 
-use ensuresql_core::ir::Program;
-use ensuresql_core::prove::{Outcome, prove};
-use ensuresql_core::search::counterexample;
+use sqpt_core::ir::Program;
+use sqpt_core::prove::{Outcome, prove};
+use sqpt_core::search::counterexample;
 
 const SOURCES: &str = "
 source a (id int not null, k int, v int check (v >= 0)) grain id;
@@ -14,8 +14,8 @@ source u (x int not null, d decimal check (d > 0)) grain unknown;
 fn compile(models: &str) -> Program {
     // source に実テーブルを補う
     let src = SOURCES.replace(" (", " from raw.t (").replace("check from raw.t (", "check (");
-    let items = ensuresql_syntax::parse(0, &format!("{src}{models}")).unwrap_or_else(|e| panic!("{models}: {e:?}"));
-    ensuresql_core::resolve(items).unwrap_or_else(|e| panic!("{models}: {e:?}"))
+    let items = sqpt_syntax::parse(0, &format!("{src}{models}")).unwrap_or_else(|e| panic!("{models}: {e:?}"));
+    sqpt_core::resolve(items).unwrap_or_else(|e| panic!("{models}: {e:?}"))
 }
 
 /// 最後のモデルの、最後の契約の結果
@@ -261,7 +261,7 @@ fn name_errors() {
         ),
     ] {
         let src = SOURCES.replace(" (", " from raw.t (").replace("check from raw.t (", "check (");
-        let e = ensuresql_core::resolve(ensuresql_syntax::parse(0, &format!("{src}{m}")).unwrap()).expect_err(m);
+        let e = sqpt_core::resolve(sqpt_syntax::parse(0, &format!("{src}{m}")).unwrap()).expect_err(m);
         assert!(e[0].message.contains(want), "{m}: {}", e[0].message);
     }
 }
@@ -431,7 +431,7 @@ fn possible_values_and_gaps() {
         ("coalesce(n, 'z')", "x in ('x', 'y', 'z')", true, None),
     ] {
         let src = format!("{STATUS} model m grain id ensures {c} as select id, {e} as x from o;");
-        let p = ensuresql_core::resolve(ensuresql_syntax::parse(0, &src).unwrap()).unwrap();
+        let p = sqpt_core::resolve(sqpt_syntax::parse(0, &src).unwrap()).unwrap();
         let proof = prove(&p);
         let o = proof.outcomes[1].last().unwrap();
         assert_eq!(matches!(o, Outcome::Proven(_)), want, "{e} / {c}: {o:?}");
@@ -450,9 +450,7 @@ fn possible_values_and_gaps() {
 fn gaps_consider_filters_and_places() {
     let gaps = |q: &str| {
         let src = format!("{STATUS} model m grain c tested because 'x' as {q};");
-        prove(&ensuresql_core::resolve(ensuresql_syntax::parse(0, &src).unwrap()).unwrap())
-            .gaps
-            .len()
+        prove(&sqpt_core::resolve(sqpt_syntax::parse(0, &src).unwrap()).unwrap()).gaps.len()
     };
     let case = "case when s = 'new' then 1 when s = 'paid' then 2 end";
     assert_eq!(gaps(&format!("select {case} as c from o")), 1);
@@ -472,7 +470,7 @@ fn possible_values_pass_through_models() {
          model m2 grain id ensures v in (0, 1) as select id, case l when 'ok' then 1 when 'ng' then 0 end as v from m1;
          model m3 grain id ensures v in (0, 1) as select o.id, case m1.l when 'ok' then 1 when 'ng' then 0 end as v from o left join m1 on o.r = m1.id;"
     );
-    let proof = prove(&ensuresql_core::resolve(ensuresql_syntax::parse(0, &src).unwrap()).unwrap());
+    let proof = prove(&sqpt_core::resolve(sqpt_syntax::parse(0, &src).unwrap()).unwrap());
     assert!(matches!(proof.outcomes[2][1], Outcome::Proven(_)));
     // LEFT JOIN で相手がない行は、どの条件にも当てはまらない
     assert!(matches!(proof.outcomes[3][1], Outcome::Unproven(_)));
@@ -486,8 +484,8 @@ const F: &str = "source o from raw.o (id int not null, amount int check (amount 
     as case when cancelled_at is not null then 0 else amount end;";
 
 fn resolve(src: &str) -> Result<Program, String> {
-    let items = ensuresql_syntax::parse(0, src).map_err(|e| e.message)?;
-    ensuresql_core::resolve(items).map_err(|e| e.iter().map(|d| d.message.clone()).collect::<Vec<_>>().join(" / "))
+    let items = sqpt_syntax::parse(0, src).map_err(|e| e.message)?;
+    sqpt_core::resolve(items).map_err(|e| e.iter().map(|d| d.message.clone()).collect::<Vec<_>>().join(" / "))
 }
 
 #[test]
@@ -748,7 +746,7 @@ fn fix_does_not_rely_on_moved_conditions() {
         model m grain v as select b.v from a join b on a.id = b.k and b.k = b.v;";
     let p = resolve(src).unwrap();
     let proof = prove(&p);
-    let e = ensuresql_core::prove::explain(&p, &proof, 2, &p.rels[2].claims[0].kind).unwrap();
+    let e = sqpt_core::prove::explain(&p, &proof, 2, &p.rels[2].claims[0].kind).unwrap();
     assert_eq!(e.fanouts.len(), 1);
     assert_eq!(e.fanouts[0].fix, None);
 }

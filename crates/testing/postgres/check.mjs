@@ -1,4 +1,4 @@
-// `ensuresql-testing export` の出力を読み、PostgreSQL（PGlite）で実行して期待値と照合する。
+// `sqpt-testing export` の出力を読み、PostgreSQL（PGlite）で実行して期待値と照合する。
 import { PGlite } from '@electric-sql/pglite'
 import { createInterface } from 'node:readline'
 

@@ -1,5 +1,5 @@
 [package]
-name = "ensuresql-syntax"
+name = "sqpt-syntax"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

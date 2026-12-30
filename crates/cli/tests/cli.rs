@@ -17,7 +17,7 @@ impl Dir {
         fs::write(self.0.join(name), text).unwrap();
     }
     fn run(&self, args: &[&str]) -> (i32, String) {
-        let o = Command::new(env!("CARGO_BIN_EXE_ensuresql"))
+        let o = Command::new(env!("CARGO_BIN_EXE_sqpt"))
             .args(args)
             .current_dir(&self.0)
             .output()
@@ -28,7 +28,7 @@ impl Dir {
         )
     }
     fn files(&self, sub: &str) -> Vec<String> {
-        let mut v: Vec<_> = fs::read_dir(self.0.join("ensuresql-out").join(sub))
+        let mut v: Vec<_> = fs::read_dir(self.0.join("sqpt-out").join(sub))
             .map(|d| d.map(|e| e.unwrap().file_name().into_string().unwrap()).collect())
             .unwrap_or_default();
         v.sort();
@@ -48,7 +48,7 @@ fn exit_codes() {
         ("model m grain id as select id from orders order by id;", 2),
         ("model m grain id as select nope from orders;", 2),
     ] {
-        d.write("a.esql", &format!("{SOURCE}{body}"));
+        d.write("a.sqpt", &format!("{SOURCE}{body}"));
         assert_eq!(d.run(&["check"]).0, code, "{body}");
     }
 }
@@ -56,18 +56,18 @@ fn exit_codes() {
 #[test]
 fn missing_grain_is_an_error_with_candidates() {
     let d = Dir::new("missing_grain");
-    d.write("a.esql", &format!("{SOURCE}model m as\nselect id, amount from orders;"));
+    d.write("a.sqpt", &format!("{SOURCE}model m as\nselect id, amount from orders;"));
     let (code, out) = d.run(&["check"]);
     assert_eq!(code, 2);
     assert!(out.contains("証明できる候補: grain id"), "{out}");
-    assert!(out.contains("a.esql:2:7"), "{out}");
+    assert!(out.contains("a.sqpt:2:7"), "{out}");
 }
 
 #[test]
 fn strict_rejects_tested_claims() {
     let d = Dir::new("strict");
     d.write(
-        "a.esql",
+        "a.sqpt",
         &format!("{SOURCE}model m grain id tested amount > 0 because 'x' as select id, amount from orders;"),
     );
     assert_eq!(d.run(&["build"]).0, 0);
@@ -80,13 +80,13 @@ fn strict_rejects_tested_claims() {
 fn failed_build_removes_only_generated_sql() {
     let d = Dir::new("stale");
     // モデルとファイルの順番に関係なく、依存順に出力する
-    d.write("a.esql", "model z grain id as select id from y;");
-    d.write("b.esql", &format!("{SOURCE}model y grain id as select id from orders;"));
+    d.write("a.sqpt", "model z grain id as select id from y;");
+    d.write("b.sqpt", &format!("{SOURCE}model y grain id as select id from orders;"));
     assert_eq!(d.run(&["build"]).0, 0);
     assert_eq!(d.files("models"), ["001_y.sql", "002_z.sql"]);
-    fs::write(d.0.join("ensuresql-out/models/mine.sql"), "select 1;").unwrap();
+    fs::write(d.0.join("sqpt-out/models/mine.sql"), "select 1;").unwrap();
 
-    d.write("b.esql", "これは構文エラー");
+    d.write("b.sqpt", "これは構文エラー");
     let (code, out) = d.run(&["build"]);
     assert_eq!(code, 2);
     assert!(out.contains("消しました"), "{out}");
@@ -97,18 +97,18 @@ fn failed_build_removes_only_generated_sql() {
 #[test]
 fn never_overwrites_user_files() {
     let d = Dir::new("overwrite");
-    d.write("a.esql", &format!("{SOURCE}model m grain id as select id from orders;"));
-    fs::create_dir_all(d.0.join("ensuresql-out/models")).unwrap();
-    fs::write(d.0.join("ensuresql-out/models/001_m.sql"), "-- mine").unwrap();
+    d.write("a.sqpt", &format!("{SOURCE}model m grain id as select id from orders;"));
+    fs::create_dir_all(d.0.join("sqpt-out/models")).unwrap();
+    fs::write(d.0.join("sqpt-out/models/001_m.sql"), "-- mine").unwrap();
     assert_eq!(d.run(&["build"]).0, 2);
-    assert_eq!(fs::read_to_string(d.0.join("ensuresql-out/models/001_m.sql")).unwrap(), "-- mine");
+    assert_eq!(fs::read_to_string(d.0.join("sqpt-out/models/001_m.sql")).unwrap(), "-- mine");
     assert_eq!(d.files("models"), ["001_m.sql"]);
 }
 
 #[test]
 fn fanout_shows_cause_and_data() {
     let d = Dir::new("fanout");
-    d.write("a.esql", include_str!("../../../examples/fanout/sales.esql"));
+    d.write("a.sqpt", include_str!("../../../examples/fanout/sales.sqpt"));
     let (code, out) = d.run(&["check"]);
     assert_eq!(code, 1);
     for want in [
@@ -126,14 +126,14 @@ fn fanout_shows_cause_and_data() {
 fn dialect_option() {
     let d = Dir::new("dialect");
     d.write(
-        "a.esql",
+        "a.sqpt",
         &format!("{SOURCE}model m grain id as select id, amount / 2 as half from orders;"),
     );
     assert_eq!(d.run(&["build", "--dialect", "oracle"]).0, 2);
     assert_eq!(d.run(&["build", "--schema", "a;b"]).0, 2);
 
     assert_eq!(d.run(&["build", "--dialect", "postgres", "--schema", "marts"]).0, 0);
-    let sql = fs::read_to_string(d.0.join("ensuresql-out/models/001_m.sql")).unwrap();
+    let sql = fs::read_to_string(d.0.join("sqpt-out/models/001_m.sql")).unwrap();
     assert!(
         sql.contains("view marts.m as") && sql.contains("cast(orders.amount as double precision)"),
         "{sql}"
@@ -146,7 +146,7 @@ fn dialect_option() {
     let (code, out) = d.run(&["build", "--dialect", "bigquery", "--schema", "my-project.marts"]);
     assert_eq!(code, 0, "{out}");
     assert!(out.contains("まだ動かしていません"), "{out}");
-    let sql = fs::read_to_string(d.0.join("ensuresql-out/models/001_m.sql")).unwrap();
+    let sql = fs::read_to_string(d.0.join("sqpt-out/models/001_m.sql")).unwrap();
     assert!(sql.contains("view `my-project`.marts.m as"), "{sql}");
 }
 
@@ -155,7 +155,7 @@ fn compare_dialects() {
     let d = Dir::new("compare");
     let source = "source o from raw.o (id int not null, price decimal not null check (price >= 0.0000001), rate decimal not null check (rate >= 0.0000001)) grain id;\n";
     let model = |claim: &str| format!("{source}model m grain id ensures {claim} as select id, price * rate as tax from o;");
-    d.write("a.esql", &model("tax >= 0"));
+    d.write("a.sqpt", &model("tax >= 0"));
     let (code, out) = d.run(&["check", "--dialect", "all"]);
     assert_eq!(code, 0, "{out}");
     assert!(
@@ -165,7 +165,7 @@ fn compare_dialects() {
     assert!(!out.contains("警告: postgres"), "{out}");
 
     // 小数14桁の境界は、12桁に丸める方言では守れない
-    d.write("a.esql", &model("tax >= 0.00000000000001"));
+    d.write("a.sqpt", &model("tax >= 0.00000000000001"));
     assert_eq!(d.run(&["check"]).0, 0);
     let (code, out) = d.run(&["check", "--dialect", "snowflake"]);
     assert_eq!(code, 1, "{out}");
@@ -186,7 +186,7 @@ fn warn_about_case_gaps() {
              model m grain id as select id, case when s = 'new' then 1 {els} end as label from o;"
         )
     };
-    d.write("a.esql", &model(""));
+    d.write("a.sqpt", &model(""));
     let (code, out) = d.run(&["build"]);
     assert_eq!(code, 0, "{out}");
     assert!(out.contains("警告: `m` の列 `label` の case に漏れがあります"), "{out}");
@@ -195,7 +195,7 @@ fn warn_about_case_gaps() {
     let (_, out) = d.run(&["check", "--dialect", "all"]);
     assert_eq!(out.matches("case に漏れがあります").count(), 1, "{out}");
 
-    d.write("a.esql", &model("else null"));
+    d.write("a.sqpt", &model("else null"));
     let (code, out) = d.run(&["check"]);
     assert_eq!(code, 0, "{out}");
     assert!(!out.contains("警告"), "{out}");
@@ -204,8 +204,8 @@ fn warn_about_case_gaps() {
 #[test]
 fn grain_explains_the_real_unit_and_the_fix_works() {
     let d = Dir::new("grain");
-    let text = include_str!("../../../examples/grain/grain.esql");
-    d.write("a.esql", text);
+    let text = include_str!("../../../examples/grain/grain.sqpt");
+    d.write("a.sqpt", text);
     let (code, out) = d.run(&["check"]);
     assert_eq!(code, 1);
     let fix = "with payments_by_order_id
@@ -234,14 +234,14 @@ fn grain_explains_the_real_unit_and_the_fix_works() {
         )
         .replace("left join payments p on", "left join payments_by_order_id p on")
         .replace(" and p.status = 'done';", ";");
-    d.write("a.esql", &fixed);
+    d.write("a.sqpt", &fixed);
     let (code, out) = d.run(&["check"]);
     assert_eq!(code, 0, "{out}");
     // 宣言のほうを直しても証明できる
     let declared = text
         .replace("grain order_id\nas", "grain order_id, payment_id\nas")
         .replace("p.paid\n", "p.paid, p.payment_id\n");
-    d.write("a.esql", &declared);
+    d.write("a.sqpt", &declared);
     let (code, out) = d.run(&["check"]);
     assert_eq!(code, 0, "{out}");
 }
@@ -251,13 +251,13 @@ fn grain_units_without_fanout() {
     let d = Dir::new("units");
     let source = "source o from raw.o (id int not null, c int not null, m int not null, v int) grain id;\n";
     // 元の表のほうが細かい
-    d.write("a.esql", &format!("{source}model m grain c as select c, v from o;"));
+    d.write("a.sqpt", &format!("{source}model m grain c as select c, v from o;"));
     let (_, out) = d.run(&["check"]);
     assert!(out.contains("実際は `o` の1行につき1行です"), "{out}");
     assert!(out.contains("GROUP BY で c ごとに1行に"), "{out}");
     // GROUP BY のキーのほうが細かい
     d.write(
-        "a.esql",
+        "a.sqpt",
         &format!("{source}model m grain c as select c, m, sum(v) as v from o group by c, m;"),
     );
     let (_, out) = d.run(&["check"]);
@@ -268,7 +268,7 @@ fn grain_units_without_fanout() {
 #[test]
 fn build_mentions_duckdb_bugs() {
     let d = Dir::new("note");
-    d.write("a.esql", &format!("{SOURCE}model m grain id as select id from orders;"));
+    d.write("a.sqpt", &format!("{SOURCE}model m grain id as select id from orders;"));
     assert!(d.run(&["build"]).1.contains("disabled_optimizers"));
     assert!(!d.run(&["build", "--dialect", "postgres"]).1.contains("disabled_optimizers"));
 }
@@ -276,16 +276,16 @@ fn build_mentions_duckdb_bugs() {
 #[test]
 fn functions_are_proven_and_expanded() {
     let d = Dir::new("functions");
-    let text = include_str!("../../../examples/function/net_amount.esql");
-    d.write("a.esql", text);
+    let text = include_str!("../../../examples/function/net_amount.sqpt");
+    d.write("a.sqpt", text);
     let (code, out) = d.run(&["build", "--dialect", "postgres"]);
     assert_eq!(code, 0, "{out}");
     assert!(out.contains("関数 net_amount") && out.contains("model sales"), "{out}");
-    let sql = fs::read_to_string(d.0.join("ensuresql-out/models/001_sales.sql")).unwrap();
+    let sql = fs::read_to_string(d.0.join("sqpt-out/models/001_sales.sql")).unwrap();
     assert!(sql.contains("case when") && !sql.contains("net_amount"), "{sql}");
 
     // 関数の契約が破れていれば、SQL は出力しない
-    d.write("a.esql", &text.replace("then 0 else amount end", "then amount else 0 end"));
+    d.write("a.sqpt", &text.replace("then 0 else amount end", "then amount else 0 end"));
     let (code, out) = d.run(&["build"]);
     assert_eq!(code, 1, "{out}");
     assert!(out.contains("引数") && out.contains("→ net_amount の結果"), "{out}");
@@ -293,7 +293,7 @@ fn functions_are_proven_and_expanded() {
     assert_eq!(d.run(&["check", "--dialect", "all"]).0, 1);
 
     // 引数のない関数でも、失敗を表示できる
-    d.write("a.esql", "function f() returns int ensures result > 1 as 1;");
+    d.write("a.sqpt", "function f() returns int ensures result > 1 as 1;");
     let (code, out) = d.run(&["check"]);
     assert_eq!(code, 1, "{out}");
     assert!(out.contains("→ f の結果"), "{out}");
@@ -302,16 +302,16 @@ fn functions_are_proven_and_expanded() {
 #[test]
 fn latest_row_per_group() {
     let d = Dir::new("latest");
-    let text = include_str!("../../../examples/latest/current_plan.esql");
-    d.write("a.esql", text);
+    let text = include_str!("../../../examples/latest/current_plan.sqpt");
+    d.write("a.sqpt", text);
     let (code, out) = d.run(&["build", "--dialect", "postgres"]);
     assert_eq!(code, 0, "{out}");
     assert!(!out.contains("警告"), "{out}");
-    let sql = fs::read_to_string(d.0.join("ensuresql-out/models/001_current_plan.sql")).unwrap();
+    let sql = fs::read_to_string(d.0.join("sqpt-out/models/001_current_plan.sql")).unwrap();
     assert!(sql.contains("changed_at desc nulls last"), "{sql}");
 
     // 同点がありうるときは、直し方を付けて警告する。ビルドは止めない
-    d.write("a.esql", &text.replace("changed_at desc, change_id desc", "changed_at desc"));
+    d.write("a.sqpt", &text.replace("changed_at desc, change_id desc", "changed_at desc"));
     let (code, out) = d.run(&["check"]);
     assert_eq!(code, 0, "{out}");
     assert!(
