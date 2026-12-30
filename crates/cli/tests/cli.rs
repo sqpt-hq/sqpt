@@ -119,3 +119,31 @@ fn fanout_shows_cause_and_data() {
         assert!(out.contains(want), "{want}\n{out}");
     }
 }
+
+#[test]
+fn dialect_option() {
+    let d = Dir::new("dialect");
+    d.write(
+        "a.esql",
+        &format!("{SOURCE}model m grain id as select id, amount / 2 as half from orders;"),
+    );
+    assert_eq!(d.run(&["build", "--dialect", "oracle"]).0, 2);
+    assert_eq!(d.run(&["build", "--schema", "a;b"]).0, 2);
+
+    assert_eq!(d.run(&["build", "--dialect", "postgres", "--schema", "marts"]).0, 0);
+    let sql = fs::read_to_string(d.0.join("ensuresql-out/models/001_m.sql")).unwrap();
+    assert!(
+        sql.contains("view marts.m as") && sql.contains("cast(orders.amount as double precision)"),
+        "{sql}"
+    );
+
+    // BigQuery は出力先が必須。失敗したら、別の方言で作った古い SQL も残さない
+    assert_eq!(d.run(&["check", "--dialect", "bigquery"]).0, 0);
+    assert_eq!(d.run(&["build", "--dialect", "bigquery"]).0, 2);
+    assert!(d.files("models").is_empty());
+    let (code, out) = d.run(&["build", "--dialect", "bigquery", "--schema", "my-project.marts"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("まだ動かしていません"), "{out}");
+    let sql = fs::read_to_string(d.0.join("ensuresql-out/models/001_m.sql")).unwrap();
+    assert!(sql.contains("view `my-project`.marts.m as"), "{sql}");
+}

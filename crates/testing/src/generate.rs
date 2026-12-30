@@ -267,13 +267,17 @@ impl Gen<'_> {
             let Some((c, t)) = g.column(pool, None) else {
                 return ("count(*)".into(), Type::Int);
             };
-            match g.rng.below(9) {
+            let any = g.column(&cols, None).unwrap();
+            match g.rng.below(11) {
                 0 => ("count(*)".into(), Type::Int),
                 1 => (format!("count({c})"), Type::Int),
                 2 => (format!("count(distinct {c})"), Type::Int),
                 3 => (format!("min({c})"), t),
                 4 => (format!("max({c})"), t),
                 5 => (format!("avg({c})"), Type::Float),
+                // 数値以外の min / max（bool は方言によって関数が違う）
+                9 => (format!("min({})", any.0), any.1),
+                10 => (format!("max({})", any.0), any.1),
                 6 => (format!("sum(distinct {c})"), t),
                 _ => (format!("sum({c})"), t),
             }

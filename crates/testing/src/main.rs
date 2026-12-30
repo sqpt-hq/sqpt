@@ -1,10 +1,13 @@
 //! ランダム試験と壊す試験。
 //!
 //! - `random [件数] [種]`: 「証明済み」の契約を、前提を満たすデータで実行して破れないか確かめる
+//! - `export [件数] [種]`: PostgreSQL で照合するための SQL と期待値を出力する（postgres/check.mjs が読む）
 //! - `faults`: 証明器にわざと誤りを入れ、ランダム試験で見つかるか確かめる
 
 mod duck;
+mod export;
 mod generate;
+mod sql;
 
 use ensuresql_core::eval::{Db, compute, holds};
 use ensuresql_core::ir::*;
@@ -24,8 +27,9 @@ fn main() -> ExitCode {
     let ok = match args.first().map(String::as_str) {
         Some("random") => random(num(1, 10_000), num(2, 1)),
         Some("faults") => faults(),
+        Some("export") => export::postgres(num(1, 1_000), num(2, 1)),
         _ => {
-            eprintln!("使い方: random [件数] [種] | faults");
+            eprintln!("使い方: random [件数] [種] | faults | export [件数] [種]");
             false
         }
     };

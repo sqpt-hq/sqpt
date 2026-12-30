@@ -19,12 +19,37 @@ cargo run -- check examples/fanout   # 失敗する例。原因と、契約が�
 
 証明は、source の宣言が実際のデータと合っていることを前提にしている。`tests/` を実行して確かめる。
 
+## SQL の方言
+
+`--dialect` で出力先を選ぶ（省略時は `duckdb`）。証明の結果は、どの方言でも同じになる。
+
+```sh
+cargo run -- build --dialect postgres --schema marts examples/ok
+```
+
+| 方言 | 実際に動かした検証 | 注意 |
+|---|---|---|
+| `duckdb` | 済み（2.0.1） | |
+| `postgres` | 済み（PGlite、PostgreSQL 19） | 列の構成や型を変えたビューは、先に手で削除する。`create or replace view` では置き換えられず、エラーになって古いビューが残る |
+| `bigquery` | **まだ** | `--schema データセット` が必須。decimal 同士の積はエラーにする |
+| `snowflake` | **まだ** | decimal 同士の積はエラーにする |
+
+decimal 同士の積をエラーにするのは、小数の桁が丸められ、証明した契約が破れることがあるため。
+
+方言を増やすには、`crates/core/src/dialect.rs` の `Dialect` を実装して `ALL` に加える。
+アダプタの役割は表記の変換だけではない。割り算が切り捨てられないことなど、証明器が前提にしている意味を再現する。
+再現できない構文は、出力せずエラーにする。
+
 ## テスト
 
 ```sh
 cargo test                                                      # 規則と CLI のテスト
 cargo run --release -p ensuresql-testing -- random 10000        # ランダム試験
 cargo run --release -p ensuresql-testing -- faults              # 壊す試験
+
+# PostgreSQL との照合（Node.js が必要）
+npm install --ignore-scripts --prefix crates/testing/postgres
+cargo run --release -p ensuresql-testing -- export 1000 | node crates/testing/postgres/check.mjs
 ```
 
 `ensuresql-testing` は DuckDB をソースからビルドするので、初回は5分ほどかかる。

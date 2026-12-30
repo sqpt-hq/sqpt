@@ -6,6 +6,8 @@ use crate::{Dec, Span};
 pub struct Ident {
     /// ASCII は小文字に揃えてある
     pub name: String,
+    /// 書かれたとおりの名前
+    pub raw: String,
     pub span: Span,
 }
 

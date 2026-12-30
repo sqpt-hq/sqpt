@@ -27,19 +27,15 @@ pub fn resolve(items: Vec<Item>) -> std::result::Result<Program, Vec<Diagnostic>
         .collect();
     for it in &items {
         let Item::Model(m) = it else { continue };
-        for s in &items {
-            if let Item::Source(s) = s {
-                let own = s.table.last().unwrap().name == m.name.name;
-                if own && (s.table.len() == 1 || s.table[s.table.len() - 2].name == "main") {
-                    errors.push(Diagnostic::new(
-                        m.name.span,
-                        format!(
-                            "model `{}` は、source `{}` の実テーブルと同じ名前です。出力するビューと衝突します",
-                            m.name.name, s.name.name
-                        ),
-                    ));
-                }
-            }
+        // スキーマまで書かれた実テーブルとの衝突は、方言と出力先で決まるので dialect::check で調べる
+        if bare.contains(&m.name.name) {
+            errors.push(Diagnostic::new(
+                m.name.span,
+                format!(
+                    "model `{}` は、source の実テーブルと同じ名前です。出力するビューと衝突します",
+                    m.name.name
+                ),
+            ));
         }
         for c in &m.query.ctes {
             if names.contains_key(&c.name.name) || bare.contains(&c.name.name) {
@@ -169,7 +165,7 @@ impl Builder<'_> {
             }
         }
         let not_null = s.columns.iter().map(|c| c.not_null.is_some()).collect();
-        let table = s.table.iter().map(|t| t.name.clone()).collect();
+        let table = s.table.iter().map(|t| t.raw.clone()).collect();
         Ok(self.push(Rel {
             name: s.name.name.clone(),
             span: s.name.span,

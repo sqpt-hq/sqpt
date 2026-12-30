@@ -1,5 +1,6 @@
 //! 名前解決、型検査、証明器、反例探索、SQL 出力。
 
+pub mod dialect;
 pub mod emit;
 pub mod eval;
 pub mod ir;

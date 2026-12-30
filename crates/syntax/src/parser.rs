@@ -63,7 +63,12 @@ const RESERVED: &[&str] = &[
 /// 1ファイルを構文解析する。`file` は位置情報に入る番号。
 pub fn parse(file: usize, src: &str) -> Result<Vec<Item>> {
     let toks = lex(file, src)?;
-    let mut p = Parser { toks, pos: 0, depth: 0 };
+    let mut p = Parser {
+        src,
+        toks,
+        pos: 0,
+        depth: 0,
+    };
     let mut items = vec![];
     while p.peek().tok != Tok::Eof {
         items.push(p.item()?);
@@ -71,7 +76,8 @@ pub fn parse(file: usize, src: &str) -> Result<Vec<Item>> {
     Ok(items)
 }
 
-struct Parser {
+struct Parser<'a> {
+    src: &'a str,
     toks: Vec<Token>,
     pos: usize,
     depth: usize,
@@ -93,7 +99,7 @@ fn unsupported(word: &str) -> Option<&'static str> {
     })
 }
 
-impl Parser {
+impl Parser<'_> {
     fn peek(&self) -> &Token {
         &self.toks[self.pos]
     }
@@ -165,9 +171,11 @@ impl Parser {
             && !RESERVED.contains(&w.as_str())
         {
             let name = w.clone();
+            let span = self.next().span;
             return Ok(Ident {
                 name,
-                span: self.next().span,
+                raw: self.src[span.start..span.end].into(),
+                span,
             });
         }
         if let Tok::Word(w) = &self.peek().tok

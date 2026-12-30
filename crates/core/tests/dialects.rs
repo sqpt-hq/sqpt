@@ -1,0 +1,107 @@
+//! 方言ごとに、証明と同じ意味の SQL になっているか。
+
+use ensuresql_core::dialect::{self, Dialect};
+use ensuresql_core::emit::Emitter;
+use ensuresql_core::ir::{Program, RelKind};
+
+fn compile(model: &str) -> Program {
+    let src = format!("source a from Raw.T (id int not null, k int, d decimal not null, e decimal, b bool, \"\" text) grain id; {model}")
+        .replace(", \"\" text", ", s text");
+    ensuresql_core::resolve(ensuresql_syntax::parse(0, &src).unwrap()).unwrap()
+}
+
+fn d(name: &str) -> &'static dyn Dialect {
+    dialect::find(name).unwrap()
+}
+
+/// 最後のモデルのビュー
+fn view(dialect: &str, model: &str) -> String {
+    let p = compile(model);
+    let r = p.rels.iter().rposition(|r| matches!(r.kind, RelKind::Model { .. })).unwrap();
+    Emitter {
+        p: &p,
+        d: d(dialect),
+        schema: Some("marts"),
+    }
+    .view_sql(r)
+}
+
+#[test]
+fn division_and_avg_are_floating_point() {
+    let m = "model m grain k as select k, sum(id) / 2 as h, avg(d) as v from a group by k;";
+    assert!(view("duckdb", m).contains("sum(a.id) / 2 as h"));
+    for (n, t) in [("postgres", "double precision"), ("bigquery", "float64"), ("snowflake", "double")] {
+        let sql = view(n, m);
+        assert!(sql.contains(&format!("cast(sum(a.id) as {t}) / cast(2 as {t}) as h")), "{sql}");
+        assert!(sql.contains(&format!("cast(avg(a.d) as {t}) as v")), "{sql}");
+    }
+}
+
+#[test]
+fn decimal_literals_are_exact() {
+    let m = "model m grain id as select id, d + 1.0 as x from a where d > -1.5;";
+    assert!(view("postgres", m).contains("a.d + 1.0"));
+    let sql = view("bigquery", m);
+    assert!(sql.contains("a.d + numeric '1'") && sql.contains("numeric '-1.5'"), "{sql}");
+}
+
+#[test]
+fn strings_cannot_escape_their_quotes() {
+    let m = r"model m grain id as select id from a where s = 'it''s \';";
+    assert!(view("duckdb", m).contains(r"'it''s \'"));
+    assert!(view("postgres", m).contains(r"'it''s \'"));
+    assert!(view("bigquery", m).contains(r"'it\'s \\'"));
+    assert!(view("snowflake", m).contains(r"'it''s \\'"));
+}
+
+#[test]
+fn names_follow_each_dialect() {
+    let m = "model m grain rows as select id as rows, k as 売上 from a;";
+    for (n, want) in [
+        ("duckdb", "\"rows\""),
+        ("postgres", "\"rows\""),
+        ("bigquery", "`rows`"),
+        ("snowflake", "\"ROWS\""),
+    ] {
+        let sql = view(n, m);
+        assert!(sql.contains(&format!("a.id as {want}")), "{sql}");
+        // 実テーブルの名前は書いたとおりに渡す（BigQuery は大文字と小文字を区別する）
+        assert!(sql.contains("from Raw.T as a"), "{sql}");
+        assert!(sql.contains("view marts.m as"), "{sql}");
+    }
+}
+
+#[test]
+fn bool_min_max() {
+    let m = "model m grain k as select k, min(b) as x, max(b) as y, min(s) as z from a group by k;";
+    assert!(view("duckdb", m).contains("min(a.b)"));
+    assert!(view("bigquery", m).contains("max(a.b)"));
+    let pg = view("postgres", m);
+    assert!(
+        pg.contains("bool_and(a.b)") && pg.contains("bool_or(a.b)") && pg.contains("min(a.s)"),
+        "{pg}"
+    );
+    assert!(view("snowflake", m).contains("booland_agg(a.b)"));
+}
+
+#[test]
+fn rejects_what_a_dialect_cannot_keep_exact() {
+    let errors = |n: &str, m: &str, schema| dialect::check(&compile(m), d(n), schema).len();
+    let product = "model m grain id as select id, d * e as x from a;";
+    let by_int = "model m grain id as select id, d * k as x from a;";
+    let small = "model m grain id as select id from a where d > 0.0000000001;";
+    for (m, bad) in [(product, &["bigquery", "snowflake"][..]), (by_int, &[]), (small, &["bigquery"])] {
+        for x in dialect::ALL {
+            assert_eq!(
+                errors(x.name(), m, Some("marts")),
+                bad.contains(&x.name()) as usize,
+                "{} {m}",
+                x.name()
+            );
+        }
+    }
+    // ビューが実テーブルと同じ場所、同じ名前になる
+    let clash = "model t grain id as select id from a;";
+    assert_eq!(errors("postgres", clash, Some("raw")), 1);
+    assert_eq!(errors("postgres", clash, None), 0);
+}

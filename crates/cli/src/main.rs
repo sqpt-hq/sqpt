@@ -1,7 +1,9 @@
 mod render;
 mod report;
 
-use ensuresql_core::{EXTENSION, NAME, emit, ir::*, prove, resolve};
+use ensuresql_core::dialect::{self, Dialect};
+use ensuresql_core::emit::{self, Emitter};
+use ensuresql_core::{EXTENSION, NAME, ir::*, prove, resolve};
 use ensuresql_syntax::{Diagnostic, SourceFile, parse};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -14,6 +16,8 @@ const ERROR: u8 = 2;
 struct Args {
     build: bool,
     strict: bool,
+    dialect: &'static dyn Dialect,
+    schema: Option<String>,
     out: PathBuf,
     paths: Vec<PathBuf>,
 }
@@ -21,15 +25,29 @@ struct Args {
 fn usage() -> String {
     format!(
         "使い方:
-  {NAME} check [--strict] [パス...]              契約を証明する
-  {NAME} build [--strict] [--out DIR] [パス...]  すべて証明できたら SQL を出力する
+  {NAME} check [オプション] [パス...]  契約を証明する
+  {NAME} build [オプション] [パス...]  すべて証明できたら SQL を出力する
 
 パスには .{EXTENSION} ファイルかディレクトリを指定する（省略時は今のディレクトリ）
-  --strict   `tested` の契約が1件でもあれば失敗にする
-  --out DIR  出力先（省略時は {NAME}-out）
+  --strict        `tested` の契約が1件でもあれば失敗にする
+  --dialect NAME  SQL の方言: {}（省略時は {}）
+  --schema NAME   ビューを作るスキーマ（BigQuery ではデータセット。build に必須）
+  --out DIR       出力先（build だけ。省略時は {NAME}-out）
 
-終了コード: 0 成功 / 1 未証明 / 2 構文・型などのエラー"
+終了コード: 0 成功 / 1 未証明 / 2 構文・型などのエラー",
+        dialect_names(),
+        dialect::ALL[0].name()
     )
+}
+
+fn dialect_names() -> String {
+    dialect::ALL.map(|d| d.name()).join(" / ")
+}
+
+fn valid_schema(s: &str) -> bool {
+    s.split('.').count() <= 2
+        && s.split('.')
+            .all(|p| !p.is_empty() && p.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-'))
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -46,12 +64,25 @@ fn parse_args() -> Result<Args, String> {
     let mut a = Args {
         build,
         strict: false,
+        dialect: dialect::ALL[0],
+        schema: None,
         out: format!("{NAME}-out").into(),
         paths: vec![],
     };
     while let Some(s) = it.next() {
         match s.to_str() {
             Some("--strict") => a.strict = true,
+            Some("--dialect") => {
+                let name = it.next().and_then(|s| s.into_string().ok()).unwrap_or_default();
+                a.dialect = dialect::find(&name).ok_or(format!("方言 `{name}` はありません。使える方言: {}", dialect_names()))?;
+            }
+            Some("--schema") => {
+                let name = it.next().and_then(|s| s.into_string().ok()).unwrap_or_default();
+                if !valid_schema(&name) {
+                    return Err(format!("--schema の `{name}` は、スキーマの名前として使えません"));
+                }
+                a.schema = Some(name);
+            }
             Some("--out") if build => a.out = it.next().ok_or("--out には出力先が必要です")?.into(),
             Some(o) if o.starts_with('-') => return Err(format!("オプション `{o}` はありません\n\n{}", usage())),
             _ => a.paths.push(s.into()),
@@ -107,6 +138,22 @@ fn run(args: &Args) -> u8 {
             return ERROR;
         }
     };
+    let mut errors = dialect::check(&program, args.dialect, args.schema.as_deref());
+    errors.sort_by_key(|d| (d.span.file, d.span.start));
+    if !errors.is_empty() {
+        for d in &errors {
+            eprintln!("{}", render::diagnostic("エラー", &files, d));
+        }
+        eprintln!("エラー {} 件", errors.len());
+        return ERROR;
+    }
+    if args.build && args.dialect.requires_schema() && args.schema.is_none() {
+        eprintln!(
+            "エラー: {} では、ビューを作る場所を --schema で指定してください",
+            args.dialect.name()
+        );
+        return ERROR;
+    }
     let proof = prove::prove(&program);
     if !proof.missing_grain.is_empty() {
         for (r, candidates) in &proof.missing_grain {
@@ -130,12 +177,25 @@ fn run(args: &Args) -> u8 {
         return UNPROVEN;
     }
     if args.build {
-        match write_sql(&program, &args.out) {
+        match write_sql(
+            &Emitter {
+                p: &program,
+                d: args.dialect,
+                schema: args.schema.as_deref(),
+            },
+            &args.out,
+        ) {
             Ok((models, tests)) => {
                 println!(
                     "{} に SQL を出力しました（モデル {models} 件、テスト {tests} 件）",
                     args.out.display()
                 );
+                if !args.dialect.verified() {
+                    eprintln!(
+                        "注意: {} 向けの出力は公式文書をもとに作ったもので、実際のデータベースではまだ動かしていません",
+                        args.dialect.name()
+                    );
+                }
             }
             Err(e) => {
                 eprintln!("エラー: SQL を出力できませんでした: {e}");
@@ -232,7 +292,8 @@ fn clean(out: &Path) -> std::io::Result<usize> {
     Ok(n)
 }
 
-fn write_sql(p: &Program, out: &Path) -> std::io::Result<(usize, usize)> {
+fn write_sql(sql: &Emitter, out: &Path) -> std::io::Result<(usize, usize)> {
+    let p = sql.p;
     clean(out)?;
     for sub in SUBDIRS {
         fs::create_dir_all(out.join(sub))?;
@@ -247,7 +308,7 @@ fn write_sql(p: &Program, out: &Path) -> std::io::Result<(usize, usize)> {
     for (r, rel) in p.rels.iter().enumerate() {
         match &rel.kind {
             RelKind::Source { .. } => {
-                for (name, what, sql) in p.source_tests(r) {
+                for (name, what, sql) in sql.source_tests(r) {
                     tests += 1;
                     write(
                         "tests",
@@ -260,7 +321,7 @@ fn write_sql(p: &Program, out: &Path) -> std::io::Result<(usize, usize)> {
             RelKind::Model { ctes, .. } => {
                 models += 1;
                 // 番号順に実行すれば、参照先が先に作られる
-                write("models", format!("{models:03}_{}.sql", rel.name), p.view_sql(r))?;
+                write("models", format!("{models:03}_{}.sql", rel.name), sql.view_sql(r))?;
                 for &x in ctes.iter().chain([&r]) {
                     for (n, c) in p.rels[x].claims.iter().enumerate().filter(|(_, c)| c.tested.is_some()) {
                         tests += 1;
@@ -275,7 +336,7 @@ fn write_sql(p: &Program, out: &Path) -> std::io::Result<(usize, usize)> {
                             format!(
                                 "-- {who}: {}\n-- 0行なら合格\n{};\n",
                                 p.claim_text(x, c),
-                                p.claim_test_sql(r, x, &c.kind)
+                                sql.claim_test_sql(r, x, &c.kind)
                             ),
                         )?;
                     }

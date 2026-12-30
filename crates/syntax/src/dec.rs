@@ -29,6 +29,11 @@ impl Dec {
         (s <= MAX_SCALE).then_some(Dec { m, s })
     }
 
+    /// 小数の桁数
+    pub fn scale(self) -> u32 {
+        self.s
+    }
+
     pub fn is_int(self) -> bool {
         self.s == 0
     }

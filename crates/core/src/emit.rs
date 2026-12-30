@@ -1,171 +1,118 @@
-//! 普通の SQL（DuckDB）を出力する。
+//! 普通の SQL を出力する。方言の違いは `Dialect` が受け持つ。
 
 use crate::NAME;
+use crate::dialect::{Dialect, DuckDb};
 use crate::ir::*;
-use ensuresql_syntax::ast::{JoinKind, Type};
+use ensuresql_syntax::Dec;
+use ensuresql_syntax::ast::{AggFunc, BinOp, JoinKind, Type};
 
-/// DuckDB で引用符なしでは使えない単語のうち、この言語で名前に使えるもの
-const QUOTED: &str = " unique trailing to summarize some returning primary placing pivot_wider pivot array variadic initially default \
-unpivot desc null analyse column fetch pivot_longer both collate constraint do foreign create cast describe check leading asymmetric \
-asc for deferrable symmetric references only show analyze into lambda tuple unpack tablesample verbose struct similar semi overlaps \
-positional collation map isnull try_cast authorization glob generated asof freeze notnull columns at binary concurrently anti xmltable \
-xmlnamespaces xmlforest xmlexists trim xmlparse xmlconcat timestamp substring setof row time precision position bit overlay xmlelement \
-out numeric interval nullif grouping_id values integer nchar struct national varchar grouping treat int char inout decimal dec \
-xmlserialize xmlattributes float xmlpi character real none extract bigint smallint xmlroot boolean coalesce user current_date \
-current_time current_timestamp localtime localtimestamp current_user session_user current_role current_schema current_catalog date text ";
+/// 式を SQL にする
+struct Printer<'a> {
+    d: &'a dyn Dialect,
+    /// 列の表示
+    col: &'a dyn Fn(usize, usize) -> String,
+    ty: &'a dyn Fn(usize, usize) -> Type,
+}
 
-pub fn ident(name: &str) -> String {
-    if !name.is_ascii() || QUOTED.split(' ').any(|w| w == name) {
-        format!("\"{name}\"")
-    } else {
-        name.into()
+impl Printer<'_> {
+    fn number(&self, value: Dec, decimal: bool) -> String {
+        if decimal || !value.is_int() {
+            self.d.decimal(value)
+        } else {
+            value.to_string()
+        }
+    }
+
+    /// 括弧が必要なら付ける
+    fn sub(&self, x: &Expr) -> String {
+        let bare = match x {
+            Expr::Num { value, .. } => !value.is_negative(),
+            Expr::Bin(BinOp::Div, ..) | Expr::Neg(_) | Expr::Not(_) | Expr::Bin(..) => false,
+            Expr::IsNull(..) | Expr::In(..) | Expr::Between(..) => false,
+            _ => true,
+        };
+        if bare { self.expr(x) } else { format!("({})", self.expr(x)) }
+    }
+
+    fn list(&self, l: &[Expr]) -> String {
+        l.iter().map(|x| self.expr(x)).collect::<Vec<_>>().join(", ")
+    }
+
+    fn expr(&self, e: &Expr) -> String {
+        let not = |n: bool| if n { "not " } else { "" };
+        match e {
+            Expr::Col(t, c) => (self.col)(*t, *c),
+            Expr::Num { value, decimal } => self.number(*value, *decimal),
+            Expr::Str(s) => self.d.string(s),
+            Expr::Date(d) => format!("date '{d}'"),
+            Expr::Bool(b) => b.to_string(),
+            Expr::Null => "null".into(),
+            Expr::Neg(x) => format!("-{}", self.sub(x)),
+            Expr::Not(x) => format!("not {}", self.sub(x)),
+            Expr::Bin(BinOp::Div, a, b) if self.d.float_type().is_some() => {
+                let f = self.d.float_type().unwrap();
+                format!("cast({} as {f}) / cast({} as {f})", self.expr(a), self.expr(b))
+            }
+            Expr::Bin(op, a, b) => {
+                // and / or の同じ演算子の左側と、and / or の中の比較には括弧を付けない
+                let logical = !op.is_arith() && !op.is_comparison();
+                let side = |x: &Expr, left: bool| match x {
+                    Expr::Bin(o, ..) if logical && (o.is_comparison() || (left && o == op)) => self.expr(x),
+                    Expr::IsNull(..) if logical => self.expr(x),
+                    _ => self.sub(x),
+                };
+                format!("{} {} {}", side(a, true), op.sql(), side(b, false))
+            }
+            Expr::IsNull(x, n) => format!("{} is {}null", self.sub(x), not(*n)),
+            Expr::In(x, l, n) => format!("{} {}in ({})", self.sub(x), not(*n), self.list(l)),
+            Expr::Between(x, a, b, n) => format!("{} {}between {} and {}", self.sub(x), not(*n), self.sub(a), self.sub(b)),
+            // 引数1つの coalesce を受け付けない方言がある
+            Expr::Coalesce(l) if l.len() == 1 => format!("({})", self.expr(&l[0])),
+            Expr::Coalesce(l) => format!("coalesce({})", self.list(l)),
+            Expr::Case(w, els) => {
+                let mut s = "case".to_string();
+                for (c, v) in w {
+                    s += &format!(" when {} then {}", self.expr(c), self.expr(v));
+                }
+                if let Some(x) = els {
+                    s += &format!(" else {}", self.expr(x));
+                }
+                s + " end"
+            }
+            Expr::Agg(_, _, None) => "count(*)".into(),
+            Expr::Agg(f, distinct, Some(a)) => {
+                let is_bool = || a.ty(&self.ty) == Some(Type::Bool);
+                let name = match (f, self.d.bool_min_max()) {
+                    (AggFunc::Min, Some((min, _))) if is_bool() => min,
+                    (AggFunc::Max, Some((_, max))) if is_bool() => max,
+                    _ => f.name(),
+                };
+                // min / max の distinct は結果を変えないので、書かない
+                let distinct = if *distinct && !matches!(f, AggFunc::Min | AggFunc::Max) {
+                    "distinct "
+                } else {
+                    ""
+                };
+                let s = format!("{name}({distinct}{})", self.expr(a));
+                match self.d.float_type() {
+                    Some(t) if *f == AggFunc::Avg => format!("cast({s} as {t})"),
+                    _ => s,
+                }
+            }
+        }
     }
 }
 
-fn string(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "''"))
-}
-
-/// 式を SQL にする。`col` は列の表示を決める。
-pub fn expr(e: &Expr, col: &dyn Fn(usize, usize) -> String) -> String {
-    let sub = |x: &Expr| match x {
-        Expr::Col(..) | Expr::Str(_) | Expr::Date(_) | Expr::Bool(_) | Expr::Null | Expr::Coalesce(_) | Expr::Case(..) | Expr::Agg(..) => {
-            expr(x, col)
-        }
-        Expr::Num { value, .. } if !value.is_negative() => expr(x, col),
-        _ => format!("({})", expr(x, col)),
-    };
-    let list = |l: &[Expr]| l.iter().map(|x| expr(x, col)).collect::<Vec<_>>().join(", ");
-    let not = |n: bool| if n { "not " } else { "" };
-    match e {
-        Expr::Col(t, c) => col(*t, *c),
-        Expr::Num { value, decimal } => {
-            if *decimal && value.is_int() {
-                format!("{value}.0")
-            } else {
-                value.to_string()
-            }
-        }
-        Expr::Str(s) => string(s),
-        Expr::Date(d) => format!("date '{d}'"),
-        Expr::Bool(b) => b.to_string(),
-        Expr::Null => "null".into(),
-        Expr::Neg(x) => format!("-{}", sub(x)),
-        Expr::Not(x) => format!("not {}", sub(x)),
-        Expr::Bin(op, a, b) => {
-            // and / or の同じ演算子の左側と、and / or の中の比較には括弧を付けない
-            let side = |x: &Expr, left: bool| match x {
-                Expr::Bin(o, ..) if !op.is_arith() && !op.is_comparison() && (o.is_comparison() || (left && o == op)) => expr(x, col),
-                Expr::IsNull(..) if !op.is_arith() && !op.is_comparison() => expr(x, col),
-                _ => sub(x),
-            };
-            format!("{} {} {}", side(a, true), op.sql(), side(b, false))
-        }
-        Expr::IsNull(x, n) => format!("{} is {}null", sub(x), not(*n)),
-        Expr::In(x, l, n) => format!("{} {}in ({})", sub(x), not(*n), list(l)),
-        Expr::Between(x, a, b, n) => format!("{} {}between {} and {}", sub(x), not(*n), sub(a), sub(b)),
-        Expr::Coalesce(l) => format!("coalesce({})", list(l)),
-        Expr::Case(w, els) => {
-            let mut s = "case".to_string();
-            for (c, v) in w {
-                s += &format!(" when {} then {}", expr(c, col), expr(v, col));
-            }
-            if let Some(x) = els {
-                s += &format!(" else {}", expr(x, col));
-            }
-            s + " end"
-        }
-        Expr::Agg(f, d, a) => match a {
-            None => "count(*)".into(),
-            Some(a) => format!("{}({}{})", f.name(), if *d { "distinct " } else { "" }, expr(a, col)),
-        },
-    }
+/// エラーや契約の表示に使う、方言によらない書き方
+fn display(e: &Expr, col: &dyn Fn(usize, usize) -> String, ty: &dyn Fn(usize, usize) -> Type) -> String {
+    Printer { d: &DuckDb, col, ty }.expr(e)
 }
 
 impl Program {
     /// クエリの中の列を `別名.列` で表示する
     pub fn show(&self, q: &Query, e: &Expr) -> String {
-        expr(e, &|t, c| {
-            format!("{}.{}", ident(&q.tables[t].alias), ident(&self.rels[q.tables[t].rel].cols[c].name))
-        })
-    }
-
-    /// SQL の中での参照名（source は実テーブル、ほかは名前）
-    fn physical(&self, r: RelId) -> String {
-        match &self.rels[r].kind {
-            RelKind::Source { table, .. } => table.iter().map(|p| ident(p)).collect::<Vec<_>>().join("."),
-            _ => ident(&self.rels[r].name),
-        }
-    }
-
-    pub fn select_sql(&self, r: RelId) -> String {
-        let rel = &self.rels[r];
-        let q = rel.query().expect("source には SELECT がない");
-        let items: Vec<_> = q
-            .items
-            .iter()
-            .zip(&rel.cols)
-            .map(|(e, c)| format!("  {} as {}", self.show(q, e), ident(&c.name)))
-            .collect();
-        let mut s = format!("select{}\n{}", if q.distinct { " distinct" } else { "" }, items.join(",\n"));
-        for t in &q.tables {
-            let kw = match t.join {
-                None => "from",
-                Some(JoinKind::Inner) => "join",
-                Some(JoinKind::Left) => "left join",
-                Some(JoinKind::Cross) => "cross join",
-            };
-            s += &format!("\n{kw} {} as {}", self.physical(t.rel), ident(&t.alias));
-            if let Some(on) = &t.on {
-                s += &format!(" on {}", self.show(q, on));
-            }
-        }
-        if let Some(w) = &q.where_ {
-            s += &format!("\nwhere {}", self.show(q, w));
-        }
-        if !q.group_by.is_empty() {
-            let keys: Vec<_> = q.group_by.iter().map(|k| self.show(q, k)).collect();
-            s += &format!("\ngroup by {}", keys.join(", "));
-        }
-        if let Some(h) = &q.having {
-            s += &format!("\nhaving {}", self.show(q, h));
-        }
-        s
-    }
-
-    fn with_sql(&self, ctes: &[RelId]) -> String {
-        if ctes.is_empty() {
-            return String::new();
-        }
-        let parts: Vec<_> = ctes
-            .iter()
-            .map(|c| {
-                format!(
-                    "{} as (\n  {}\n)",
-                    ident(&self.rels[*c].name),
-                    self.select_sql(*c).replace('\n', "\n  ")
-                )
-            })
-            .collect();
-        format!("with {}\n", parts.join(",\n"))
-    }
-
-    /// モデルの SELECT 文
-    pub fn model_sql(&self, r: RelId) -> String {
-        let RelKind::Model { ctes, .. } = &self.rels[r].kind else {
-            panic!("モデルではない")
-        };
-        format!("{}{}", self.with_sql(ctes), self.select_sql(r))
-    }
-
-    /// ビューを作る SQL。契約をコメントとして添える
-    pub fn view_sql(&self, r: RelId) -> String {
-        let rel = &self.rels[r];
-        let mut s = String::new();
-        for c in &rel.claims {
-            s += &format!("-- {}\n", self.claim_text(r, c));
-        }
-        s + &format!("create or replace view {} as\n{};\n", ident(&rel.name), self.model_sql(r))
+        let col = |t: usize, c: usize| format!("{}.{}", q.tables[t].alias, self.rels[q.tables[t].rel].cols[c].name);
+        display(e, &col, &self.query_col_ty(q))
     }
 
     /// 契約を元の言語の書き方で表示する
@@ -181,41 +128,168 @@ impl Program {
                     cols[*i].name, self.rels[*t].name, self.rels[*t].cols[*j].name
                 )
             }
-            ClaimKind::Row(e) => expr(e, &|_, c| cols[c].name.clone()),
+            ClaimKind::Row(e) => display(e, &|_, c| cols[c].name.clone(), &|_, c| cols[c].ty),
         };
         let grain = matches!(c.kind, ClaimKind::Grain(_));
         let s = match &c.tested {
-            Some(why) if grain => format!("{body} tested because {}", string(why)),
-            Some(why) => format!("tested {body} because {}", string(why)),
+            Some(why) if grain => format!("{body} tested because {}", DuckDb.string(why)),
+            Some(why) => format!("tested {body} because {}", DuckDb.string(why)),
             None if grain => body,
             None => format!("ensures {body}"),
         };
         s.replace(['\n', '\r'], " ")
     }
+}
+
+/// 1つの方言と出力先に向けて SQL を作る
+#[derive(Clone, Copy)]
+pub struct Emitter<'a> {
+    pub p: &'a Program,
+    pub d: &'a dyn Dialect,
+    /// ビューの出力先。None なら接続先の既定のスキーマ
+    pub schema: Option<&'a str>,
+}
+
+impl Emitter<'_> {
+    fn ident(&self, name: &str) -> String {
+        self.d.ident(name)
+    }
+
+    fn query_expr(&self, q: &Query, e: &Expr) -> String {
+        let col = |t: usize, c: usize| {
+            format!(
+                "{}.{}",
+                self.ident(&q.tables[t].alias),
+                self.ident(&self.p.rels[q.tables[t].rel].cols[c].name)
+            )
+        };
+        Printer {
+            d: self.d,
+            col: &col,
+            ty: &self.p.query_col_ty(q),
+        }
+        .expr(e)
+    }
+
+    /// 表の1行についての条件
+    fn row_expr(&self, r: RelId, e: &Expr) -> String {
+        let cols = &self.p.rels[r].cols;
+        Printer {
+            d: self.d,
+            col: &|_, c| self.ident(&cols[c].name),
+            ty: &|_, c| cols[c].ty,
+        }
+        .expr(e)
+    }
+
+    /// SQL の中での参照名（source は実テーブル、ほかは名前）
+    pub fn physical(&self, r: RelId) -> String {
+        match &self.p.rels[r].kind {
+            RelKind::Source { table, .. } => table.iter().map(|p| self.ident(p)).collect::<Vec<_>>().join("."),
+            RelKind::Cte { .. } => self.ident(&self.p.rels[r].name),
+            RelKind::Model { .. } => {
+                let schema: String = self.schema.iter().flat_map(|s| s.split('.')).map(|s| self.ident(s) + ".").collect();
+                schema + &self.ident(&self.p.rels[r].name)
+            }
+        }
+    }
+
+    pub fn select_sql(&self, r: RelId) -> String {
+        let rel = &self.p.rels[r];
+        let q = rel.query().expect("source には SELECT がない");
+        let items: Vec<_> = q
+            .items
+            .iter()
+            .zip(&rel.cols)
+            .map(|(e, c)| format!("  {} as {}", self.query_expr(q, e), self.ident(&c.name)))
+            .collect();
+        let mut s = format!("select{}\n{}", if q.distinct { " distinct" } else { "" }, items.join(",\n"));
+        for t in &q.tables {
+            let kw = match t.join {
+                None => "from",
+                Some(JoinKind::Inner) => "join",
+                Some(JoinKind::Left) => "left join",
+                Some(JoinKind::Cross) => "cross join",
+            };
+            s += &format!("\n{kw} {} as {}", self.physical(t.rel), self.ident(&t.alias));
+            if let Some(on) = &t.on {
+                s += &format!(" on {}", self.query_expr(q, on));
+            }
+        }
+        if let Some(w) = &q.where_ {
+            s += &format!("\nwhere {}", self.query_expr(q, w));
+        }
+        if !q.group_by.is_empty() {
+            let keys: Vec<_> = q.group_by.iter().map(|k| self.query_expr(q, k)).collect();
+            s += &format!("\ngroup by {}", keys.join(", "));
+        }
+        if let Some(h) = &q.having {
+            s += &format!("\nhaving {}", self.query_expr(q, h));
+        }
+        s
+    }
+
+    fn with_sql(&self, ctes: &[RelId]) -> String {
+        if ctes.is_empty() {
+            return String::new();
+        }
+        let parts: Vec<_> = ctes
+            .iter()
+            .map(|c| {
+                format!(
+                    "{} as (\n  {}\n)",
+                    self.ident(&self.p.rels[*c].name),
+                    self.select_sql(*c).replace('\n', "\n  ")
+                )
+            })
+            .collect();
+        format!("with {}\n", parts.join(",\n"))
+    }
+
+    /// モデルの SELECT 文
+    pub fn model_sql(&self, r: RelId) -> String {
+        let RelKind::Model { ctes, .. } = &self.p.rels[r].kind else {
+            panic!("モデルではない")
+        };
+        format!("{}{}", self.with_sql(ctes), self.select_sql(r))
+    }
+
+    /// ビューを作る SQL。契約をコメントとして添える
+    pub fn view_sql(&self, r: RelId) -> String {
+        let rel = &self.p.rels[r];
+        let mut s = String::new();
+        for c in &rel.claims {
+            s += &format!("-- {}\n", self.p.claim_text(r, c));
+        }
+        s + &format!("create or replace view {} as\n{};\n", self.physical(r), self.model_sql(r))
+    }
 
     /// 契約に違反する行を返す SQL（0行なら合格）。`owner` は CTE を持つモデル
     pub fn claim_test_sql(&self, owner: RelId, r: RelId, kind: &ClaimKind) -> String {
-        let with = match &self.rels[owner].kind {
+        let with = match &self.p.rels[owner].kind {
             RelKind::Model { ctes, .. } if owner != r || matches!(kind, ClaimKind::SumEq(_, t, _) if ctes.contains(t)) => {
                 self.with_sql(ctes)
             }
             _ => String::new(),
         };
-        let cols = &self.rels[r].cols;
+        let cols = &self.p.rels[r].cols;
         let from = self.physical(r);
         let row = |cond: String| format!("select * from {from} where not ({cond})");
         let body = match kind {
             ClaimKind::Grain(g) => {
-                let g = g.iter().map(|i| ident(&cols[*i].name)).collect::<Vec<_>>().join(", ");
+                let g = g.iter().map(|i| self.ident(&cols[*i].name)).collect::<Vec<_>>().join(", ");
                 format!("select {g}, count(*) as row_count from {from} group by {g} having count(*) > 1")
             }
-            ClaimKind::NotNull(i) => row(format!("{} is not null", ident(&cols[*i].name))),
-            ClaimKind::Cmp(i, op, v) => row(format!("{} {} {v}", ident(&cols[*i].name), op.sql())),
-            ClaimKind::Row(e) => row(expr(e, &|_, c| ident(&cols[c].name))),
+            ClaimKind::NotNull(i) => row(format!("{} is not null", self.ident(&cols[*i].name))),
+            ClaimKind::Cmp(i, op, v) => {
+                let v = Expr::Num { value: *v, decimal: false };
+                row(format!("{} {} {}", self.ident(&cols[*i].name), op.sql(), self.row_expr(r, &v)))
+            }
+            ClaimKind::Row(e) => row(self.row_expr(r, e)),
             ClaimKind::SumEq(i, t, j) => format!(
                 "select * from (\n  select\n    (select sum({}) from {from}) as actual,\n    (select sum({}) from {}) as expected\n) as t\nwhere actual is distinct from expected",
-                ident(&cols[*i].name),
-                ident(&self.rels[*t].cols[*j].name),
+                self.ident(&cols[*i].name),
+                self.ident(&self.p.rels[*t].cols[*j].name),
                 self.physical(*t)
             ),
         };
@@ -224,9 +298,13 @@ impl Program {
 
     /// source の宣言（証明の前提）を確かめる SQL。(名前, 内容, SQL)
     pub fn source_tests(&self, r: RelId) -> Vec<(String, String, String)> {
-        let rel = &self.rels[r];
+        let rel = &self.p.rels[r];
         let RelKind::Source {
-            grain, not_null, checks, ..
+            table,
+            grain,
+            not_null,
+            checks,
+            ..
         } = &rel.kind
         else {
             return vec![];
@@ -234,26 +312,12 @@ impl Program {
         let from = self.physical(r);
         let mut out = vec![];
         for c in &rel.cols {
-            let n = ident(&c.name);
-            let ok = match c.ty {
-                Type::Int => format!(
-                    "typeof({n}) in ('TINYINT', 'SMALLINT', 'INTEGER', 'BIGINT', 'HUGEINT', 'UTINYINT', 'USMALLINT', 'UINTEGER', 'UBIGINT', 'UHUGEINT')"
-                ),
-                Type::Decimal => format!("typeof({n}) like 'DECIMAL%'"),
-                Type::Text => format!("typeof({n}) = 'VARCHAR'"),
-                Type::Date => format!("typeof({n}) = 'DATE'"),
-                Type::Bool => format!("typeof({n}) = 'BOOLEAN'"),
-                Type::Float => unreachable!("source に浮動小数は宣言できない"),
-            };
-            out.push((
-                format!("{}_type", c.name),
-                format!("{} {}", c.name, c.ty.name()),
-                format!("select typeof({n}) as actual_type from {from} where not ({ok}) limit 1"),
-            ));
+            let sql = self.d.type_test(table, &from, &self.ident(&c.name), c.ty);
+            out.push((format!("{}_type", c.name), format!("{} {}", c.name, c.ty.name()), sql));
         }
         if let Some(g) = grain {
             let k = ClaimKind::Grain(g.clone());
-            let text = self.claim_text(
+            let text = self.p.claim_text(
                 r,
                 &Claim {
                     kind: k.clone(),
@@ -273,7 +337,7 @@ impl Program {
             }
         }
         for (i, e) in checks.iter().enumerate() {
-            let text = expr(e, &|_, c| rel.cols[c].name.clone()).replace(['\n', '\r'], " ");
+            let text = display(e, &|_, c| rel.cols[c].name.clone(), &|_, c| rel.cols[c].ty).replace(['\n', '\r'], " ");
             out.push((
                 format!("check_{}", i + 1),
                 format!("check ({text})"),

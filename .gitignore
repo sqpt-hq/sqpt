@@ -25,3 +25,5 @@ rustc-ice-*.txt
 
 # 既定の出力先
 /ensuresql-out/
+
+node_modules/

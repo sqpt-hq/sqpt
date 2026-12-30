@@ -1,32 +1,15 @@
 //! 出力した SQL を DuckDB で実行し、評価器の結果と照合する。
 
+use crate::sql::{create_tables, insert_rows, owners};
 use duckdb::Connection;
-use ensuresql_core::emit::ident;
+use ensuresql_core::dialect::DuckDb;
+use ensuresql_core::emit::Emitter;
 use ensuresql_core::eval::{Db, Row, Value, holds};
 use ensuresql_core::ir::*;
 use ensuresql_core::search::Rng;
-use ensuresql_syntax::ast::Type;
 
 pub struct Duck {
     c: Connection,
-}
-
-fn table(rel: &Rel) -> Option<String> {
-    match &rel.kind {
-        RelKind::Source { table, .. } => Some(table.iter().map(|t| ident(t)).collect::<Vec<_>>().join(".")),
-        _ => None,
-    }
-}
-
-fn literal(v: &Value) -> String {
-    match v {
-        Value::Null => "null".into(),
-        Value::Num(d) => d.to_string(),
-        Value::Text(s) => format!("'{s}'"),
-        Value::Date(s) => format!("date '{s}'"),
-        Value::Bool(b) => b.to_string(),
-        Value::Float(_) => unreachable!("source に浮動小数はない"),
-    }
 }
 
 /// DuckDB の文字列表現と評価器の値が同じか
@@ -52,6 +35,14 @@ fn same(v: &Value, s: &Option<String>) -> bool {
     }
 }
 
+fn emitter(p: &Program) -> Emitter<'_> {
+    Emitter {
+        p,
+        d: &DuckDb,
+        schema: None,
+    }
+}
+
 impl Duck {
     pub fn new() -> Duck {
         let c = Connection::open_in_memory().expect("DuckDB を開く");
@@ -63,28 +54,7 @@ impl Duck {
     }
 
     pub fn setup(&mut self, p: &Program) {
-        let mut sql = String::new();
-        for (r, rel) in p.rels.iter().enumerate() {
-            if let Some(t) = table(rel) {
-                let cols: Vec<_> = rel
-                    .cols
-                    .iter()
-                    .map(|c| {
-                        let ty = match c.ty {
-                            Type::Int => "integer",
-                            Type::Decimal => "decimal(12, 2)",
-                            Type::Text => "varchar",
-                            Type::Date => "date",
-                            _ => "boolean",
-                        };
-                        format!("{} {ty}", ident(&c.name))
-                    })
-                    .collect();
-                sql += &format!("create or replace table {t} ({});\n", cols.join(", "));
-            } else if matches!(rel.kind, RelKind::Model { .. }) {
-                sql += &p.view_sql(r);
-            }
-        }
+        let sql = create_tables(&emitter(p));
         self.c
             .execute_batch(&sql)
             .unwrap_or_else(|e| panic!("DuckDB で実行できない SQL: {e}\n{sql}"));
@@ -108,28 +78,12 @@ impl Duck {
     /// `percent` は、契約のテスト SQL を照合する割合（判定そのものは評価器が全件を確かめる）
     pub fn compare(&self, p: &Program, db: &Db, percent: usize, rng: &mut Rng) -> Result<u64, String> {
         let mut n = 0;
-        let mut sql = String::new();
-        for (r, rel) in p.rels.iter().enumerate() {
-            let Some(t) = table(rel) else { continue };
-            sql += &format!("delete from {t};");
-            let rows = db[r].as_ref().unwrap();
-            if !rows.is_empty() {
-                let v: Vec<_> = rows
-                    .iter()
-                    .map(|r| format!("({})", r.iter().map(literal).collect::<Vec<_>>().join(", ")))
-                    .collect();
-                sql += &format!("insert into {t} values {};", v.join(", "));
-            }
-        }
+        let e = emitter(p);
+        let sql = insert_rows(&e, db);
         self.c.execute_batch(&sql).map_err(|e| format!("{e}\n{sql}"))?;
-        let mut owner: Vec<RelId> = (0..p.rels.len()).collect();
+        let owner = owners(p);
         for (r, rel) in p.rels.iter().enumerate() {
-            if let RelKind::Model { ctes, .. } = &rel.kind {
-                ctes.iter().for_each(|c| owner[*c] = r);
-            }
-        }
-        for (r, rel) in p.rels.iter().enumerate() {
-            for (_, what, sql) in p.source_tests(r) {
+            for (_, what, sql) in e.source_tests(r) {
                 if !rng.chance(percent) {
                     continue;
                 }
@@ -140,8 +94,8 @@ impl Duck {
                 }
             }
             if matches!(rel.kind, RelKind::Model { .. }) {
-                let cols: Vec<_> = rel.cols.iter().map(|c| format!("{}::varchar", ident(&c.name))).collect();
-                let mut got = self.rows(&format!("select {} from {}", cols.join(", "), ident(&rel.name)))?;
+                let cols: Vec<_> = rel.cols.iter().map(|c| format!("{}::varchar", e.d.ident(&c.name))).collect();
+                let mut got = self.rows(&format!("select {} from {}", cols.join(", "), e.physical(r)))?;
                 let want: &Vec<Row> = db[r].as_ref().unwrap();
                 let total = got.len();
                 for w in want {
@@ -160,7 +114,7 @@ impl Duck {
                     continue;
                 }
                 let Ok(want) = holds(db, r, &c.kind) else { continue };
-                let sql = p.claim_test_sql(owner[r], r, &c.kind);
+                let sql = e.claim_test_sql(owner[r], r, &c.kind);
                 if self.empty(&sql)? != want {
                     return Err(format!(
                         "契約の判定が違う（評価器は {want}）: {}: {}\n{sql}",

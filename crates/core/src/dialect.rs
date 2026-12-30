@@ -1,0 +1,373 @@
+//! SQL の方言ごとのアダプタ。
+//!
+//! 証明器は1つの意味だけを前提にしている。アダプタの役割は、その意味を各方言の SQL で正確に再現すること。
+//! 再現できない構文は `check` でエラーにする。前提にしている意味は次のとおり。
+//!
+//! - 割り算と avg の結果は浮動小数。整数同士でも切り捨てない
+//! - int と decimal の足し算、引き算、掛け算、合計には誤差がない（桁あふれは実行時エラー）
+//! - `1.5` のような定数は decimal
+//! - 名前の大文字と小文字は区別しない（実テーブルの名前だけは、書いたとおりに渡す）
+//!
+//! 新しい方言は `Dialect` を実装し、`ALL` に加える。
+
+use crate::ir::*;
+use ensuresql_syntax::ast::{BinOp, Type};
+use ensuresql_syntax::{Dec, Diagnostic};
+
+pub trait Dialect: Sync {
+    fn name(&self) -> &'static str;
+
+    /// 実際のデータベースで動かして、証明器の意味と一致することを確かめたか
+    fn verified(&self) -> bool;
+
+    /// 出力先を指定しないとき、ビューが作られるスキーマ
+    fn default_schema(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// ビューの出力先のスキーマの指定が必須か
+    fn requires_schema(&self) -> bool {
+        false
+    }
+
+    /// 名前。必要なら引用符を付ける
+    fn ident(&self, name: &str) -> String {
+        if needs_quote(name) {
+            format!("\"{}\"", name.to_ascii_lowercase())
+        } else {
+            name.into()
+        }
+    }
+
+    fn string(&self, s: &str) -> String {
+        format!("'{}'", s.replace('\'', "''"))
+    }
+
+    /// 誤差のない小数の定数
+    fn decimal(&self, v: Dec) -> String {
+        if v.is_int() { format!("{v}.0") } else { v.to_string() }
+    }
+
+    /// 割り算と avg を浮動小数にするために変換する型。None なら変換しなくても浮動小数になる
+    fn float_type(&self) -> Option<&'static str>;
+
+    /// bool の min / max が使えないときの代わりの関数
+    fn bool_min_max(&self) -> Option<(&'static str, &'static str)> {
+        None
+    }
+
+    /// decimal 同士の積に誤差がないか
+    fn exact_decimal_product(&self) -> bool {
+        true
+    }
+
+    /// decimal の定数に書ける小数の桁数
+    fn max_scale(&self) -> u32 {
+        18
+    }
+
+    /// 列の型が宣言と違うときに行を返す SQL。`table` は実テーブルの名前、`from` はその SQL での表記
+    fn type_test(&self, table: &[String], from: &str, column: &str, ty: Type) -> String;
+}
+
+/// 使える方言。先頭が既定
+pub const ALL: [&dyn Dialect; 4] = [&DuckDb, &Postgres, &BigQuery, &Snowflake];
+
+pub fn find(name: &str) -> Option<&'static dyn Dialect> {
+    ALL.into_iter().find(|d| d.name() == name)
+}
+
+/// どれかの方言で、引用符なしでは名前に使えない単語。引用符が不要な方言で付けても害はない
+const RESERVED: &str = " unique trailing to summarize some returning primary placing pivot_wider pivot array variadic initially default \
+unpivot desc null analyse column fetch pivot_longer both collate constraint do foreign create cast describe check leading asymmetric \
+asc for deferrable symmetric references only show analyze into lambda tuple unpack tablesample verbose struct similar semi overlaps \
+positional collation map isnull try_cast authorization glob generated asof freeze notnull columns at binary concurrently anti xmltable \
+xmlnamespaces xmlforest xmlexists trim xmlparse xmlconcat timestamp substring setof row time precision position bit overlay xmlelement \
+out numeric interval nullif grouping_id values integer nchar struct national varchar grouping treat int char inout decimal dec \
+xmlserialize xmlattributes float xmlpi character real none extract bigint smallint xmlroot boolean coalesce user current_date \
+current_time current_timestamp localtime localtimestamp current_user session_user current_role current_schema current_catalog date text \
+table system_user merge_action json json_array json_object json_scalar json_serialize json_table json_query json_value json_exists normalize \
+greatest least \
+assert_rows_modified contains cube current define enum escape exclude following groups hash if ignore lookup merge new no nulls of \
+partition preceding proto range recursive respect rollup rows set unbounded unnest within \
+account alter connect connection database delete drop grant gscluster increment insert issue minus organization raise regexp revoke \
+rlike sample schema start trigger update view whenever ";
+
+fn needs_quote(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') || RESERVED.split(' ').any(|w| w == lower)
+}
+
+fn one_of(names: &[&str]) -> String {
+    names.iter().map(|n| format!("'{n}'")).collect::<Vec<_>>().join(", ")
+}
+
+pub struct DuckDb;
+
+impl Dialect for DuckDb {
+    fn name(&self) -> &'static str {
+        "duckdb"
+    }
+    fn verified(&self) -> bool {
+        true
+    }
+    fn default_schema(&self) -> Option<&'static str> {
+        Some("main")
+    }
+    fn ident(&self, name: &str) -> String {
+        if needs_quote(name) { format!("\"{name}\"") } else { name.into() }
+    }
+    fn float_type(&self) -> Option<&'static str> {
+        None
+    }
+    fn type_test(&self, _: &[String], from: &str, c: &str, ty: Type) -> String {
+        let ok = match ty {
+            Type::Int => format!(
+                "typeof({c}) in ({})",
+                one_of(&[
+                    "TINYINT",
+                    "SMALLINT",
+                    "INTEGER",
+                    "BIGINT",
+                    "HUGEINT",
+                    "UTINYINT",
+                    "USMALLINT",
+                    "UINTEGER",
+                    "UBIGINT",
+                    "UHUGEINT"
+                ])
+            ),
+            Type::Decimal => format!("typeof({c}) like 'DECIMAL%'"),
+            Type::Text => format!("typeof({c}) = 'VARCHAR'"),
+            Type::Date => format!("typeof({c}) = 'DATE'"),
+            Type::Bool => format!("typeof({c}) = 'BOOLEAN'"),
+            Type::Float => unreachable!("source に浮動小数は宣言できない"),
+        };
+        format!("select typeof({c}) as actual_type from {from} where not ({ok}) limit 1")
+    }
+}
+
+pub struct Postgres;
+
+impl Dialect for Postgres {
+    fn name(&self) -> &'static str {
+        "postgres"
+    }
+    fn verified(&self) -> bool {
+        true
+    }
+    fn default_schema(&self) -> Option<&'static str> {
+        Some("public")
+    }
+    fn float_type(&self) -> Option<&'static str> {
+        Some("double precision")
+    }
+    fn bool_min_max(&self) -> Option<(&'static str, &'static str)> {
+        Some(("bool_and", "bool_or"))
+    }
+    fn type_test(&self, _: &[String], from: &str, c: &str, ty: Type) -> String {
+        let names: &[&str] = match ty {
+            Type::Int => &["smallint", "integer", "bigint"],
+            Type::Decimal => &["numeric"],
+            Type::Text => &["text", "character varying"],
+            Type::Date => &["date"],
+            Type::Bool => &["boolean"],
+            Type::Float => unreachable!("source に浮動小数は宣言できない"),
+        };
+        let mut ok = format!("pg_typeof({c})::text in ({})", one_of(names));
+        if ty == Type::Decimal {
+            // numeric には NaN と無限大も入る。範囲の証明はこれらがないことを前提にしている
+            ok += &format!(" and ({c} is null or {c}::text not in ('NaN', 'Infinity', '-Infinity'))");
+        }
+        format!("select pg_typeof({c})::text as actual_type, {c} as actual_value from {from} where not ({ok}) limit 1")
+    }
+}
+
+pub struct BigQuery;
+
+impl Dialect for BigQuery {
+    fn name(&self) -> &'static str {
+        "bigquery"
+    }
+    fn verified(&self) -> bool {
+        false
+    }
+    /// ビューの中の参照には、データセットの名前が必須
+    fn requires_schema(&self) -> bool {
+        true
+    }
+    fn ident(&self, name: &str) -> String {
+        // 表の名前は大文字と小文字が区別されるので、変えない
+        if needs_quote(name) { format!("`{name}`") } else { name.into() }
+    }
+    fn string(&self, s: &str) -> String {
+        let s = s
+            .replace('\\', "\\\\")
+            .replace('\'', "\\'")
+            .replace('\n', "\\n")
+            .replace('\r', "\\r");
+        format!("'{s}'")
+    }
+    /// `1.5` と書くと浮動小数になる
+    fn decimal(&self, v: Dec) -> String {
+        format!("numeric '{v}'")
+    }
+    fn float_type(&self) -> Option<&'static str> {
+        Some("float64")
+    }
+    /// NUMERIC の小数は9桁まで
+    fn exact_decimal_product(&self) -> bool {
+        false
+    }
+    fn max_scale(&self) -> u32 {
+        9
+    }
+    fn type_test(&self, table: &[String], _: &str, c: &str, ty: Type) -> String {
+        let like = match ty {
+            Type::Int => "INT64",
+            Type::Decimal => "NUMERIC%",
+            Type::Text => "STRING%",
+            Type::Date => "DATE",
+            Type::Bool => "BOOL",
+            Type::Float => unreachable!("source に浮動小数は宣言できない"),
+        };
+        let (name, dataset) = table.split_last().expect("名前は1つ以上");
+        let dataset: String = dataset.iter().map(|p| self.ident(p) + ".").collect();
+        format!(
+            "select data_type as actual_type from {dataset}INFORMATION_SCHEMA.COLUMNS where table_name = {} and lower(column_name) = {} and data_type not like '{like}'",
+            self.string(name),
+            self.string(c.trim_matches('`'))
+        )
+    }
+}
+
+pub struct Snowflake;
+
+impl Dialect for Snowflake {
+    fn name(&self) -> &'static str {
+        "snowflake"
+    }
+    fn verified(&self) -> bool {
+        false
+    }
+    fn default_schema(&self) -> Option<&'static str> {
+        Some("public")
+    }
+    /// 引用符のない名前は大文字として扱われるので、引用符を付けるときは大文字に揃える
+    fn ident(&self, name: &str) -> String {
+        if needs_quote(name) {
+            format!("\"{}\"", name.to_ascii_uppercase())
+        } else {
+            name.into()
+        }
+    }
+    fn string(&self, s: &str) -> String {
+        format!("'{}'", s.replace('\\', "\\\\").replace('\'', "''"))
+    }
+    fn float_type(&self) -> Option<&'static str> {
+        Some("double")
+    }
+    fn bool_min_max(&self) -> Option<(&'static str, &'static str)> {
+        Some(("booland_agg", "boolor_agg"))
+    }
+    /// 積の小数は12桁まで
+    fn exact_decimal_product(&self) -> bool {
+        false
+    }
+    fn type_test(&self, _: &[String], from: &str, c: &str, ty: Type) -> String {
+        let like = match ty {
+            Type::Int => "NUMBER(%,0)%",
+            Type::Decimal => "NUMBER(%",
+            Type::Text => "VARCHAR%",
+            Type::Date => "DATE%",
+            Type::Bool => "BOOLEAN%",
+            Type::Float => unreachable!("source に浮動小数は宣言できない"),
+        };
+        format!(
+            "select system$typeof({c}) as actual_type from {from} where {c} is not null and system$typeof({c}) not like '{like}' limit 1"
+        )
+    }
+}
+
+/// この方言で、証明と同じ意味の SQL を出力できるか
+pub fn check(p: &Program, d: &dyn Dialect, schema: Option<&str>) -> Vec<Diagnostic> {
+    let mut errors = vec![];
+    let target = schema.or(d.default_schema());
+    for rel in &p.rels {
+        let mut exprs: Vec<&Expr> = vec![];
+        let row_ty = |_: usize, c: usize| rel.cols[c].ty;
+        for c in &rel.claims {
+            match &c.kind {
+                ClaimKind::Row(e) => problems(e, &row_ty, d)
+                    .into_iter()
+                    .for_each(|m| errors.push(Diagnostic::new(c.span, m))),
+                ClaimKind::Cmp(_, _, v) if v.scale() > d.max_scale() => errors.push(Diagnostic::new(c.span, scale_error(d))),
+                _ => {}
+            }
+        }
+        match &rel.kind {
+            RelKind::Source { table, checks, .. } => {
+                for m in checks.iter().flat_map(|e| problems(e, &row_ty, d)) {
+                    errors.push(Diagnostic::new(rel.span, format!("source `{}` の check: {m}", rel.name)));
+                }
+                if d.requires_schema() && table.len() < 2 {
+                    errors.push(
+                        Diagnostic::new(
+                            rel.span,
+                            format!(
+                                "{} では、source `{}` の実テーブルにデータセットの名前が必要です",
+                                d.name(),
+                                rel.name
+                            ),
+                        )
+                        .note("`source 名前 from データセット.表 (...)` の形で書いてください"),
+                    );
+                }
+                let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+                if let [.., s, t] = &table[..]
+                    && target.is_some_and(|x| same(x, s))
+                    && let Some(m) = p.rels.iter().find(|m| matches!(m.kind, RelKind::Model { .. }) && same(&m.name, t))
+                {
+                    errors.push(Diagnostic::new(
+                        m.span,
+                        format!(
+                            "model `{}` のビューは、source `{}` の実テーブル {s}.{t} と同じ名前になり、衝突します",
+                            m.name, rel.name
+                        ),
+                    ));
+                }
+            }
+            RelKind::Model { query, .. } | RelKind::Cte { query } => {
+                exprs.extend(query.tables.iter().filter_map(|t| t.on.as_ref()));
+                exprs.extend(query.items.iter().chain(&query.where_).chain(&query.group_by).chain(&query.having));
+                let ty = p.query_col_ty(query);
+                for e in exprs {
+                    for m in problems(e, &ty, d) {
+                        errors.push(Diagnostic::new(rel.span, format!("`{}` の `{}`: {m}", rel.name, p.show(query, e))));
+                    }
+                }
+            }
+        }
+    }
+    errors
+}
+
+fn scale_error(d: &dyn Dialect) -> String {
+    format!("{} の小数は{}桁までなので、この定数を正確に表せません", d.name(), d.max_scale())
+}
+
+fn problems(e: &Expr, ty: &impl Fn(usize, usize) -> Type, d: &dyn Dialect) -> Vec<String> {
+    let mut v: Vec<String> = e.children().into_iter().flat_map(|c| problems(c, ty, d)).collect();
+    let decimal = |x: &Expr| x.ty(ty) == Some(Type::Decimal);
+    match e {
+        Expr::Bin(BinOp::Mul, a, b) if !d.exact_decimal_product() && decimal(a) && decimal(b) => {
+            v.push(format!(
+                "{} では decimal 同士の積が丸められることがあり、証明した契約が破れうるので出力できません",
+                d.name()
+            ));
+        }
+        Expr::Num { value, .. } if value.scale() > d.max_scale() => v.push(scale_error(d)),
+        _ => {}
+    }
+    v
+}
