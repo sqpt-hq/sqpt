@@ -248,6 +248,7 @@ fn name_errors() {
         ("model m grain id as select id from a where sum(v) > 1;", "集計関数"),
         ("model m grain id as select id, v + 1 from a;", "名前が必要"),
         ("model m grain q as select id from a;", "`q`"),
+        ("model m grain id ensures id in (1, id) as select id from a;", "対象外"),
         ("model m grain id ensures id <> 3 as select id from a;", "対象外"),
         ("model m grain id as select id from zz;", "`zz`"),
         (
@@ -370,4 +371,110 @@ fn implications_pass_through_models() {
     assert!(!proven(
         "model m2 grain id ensures s = 'c' implies n = 0 as select a.id, coalesce(x.s, 'c') as s, x.n from a left join m1 x on a.k = x.id;"
     ));
+}
+
+const STATUS: &str = "source o from raw.o (id int not null, s text not null check (s in ('new', 'paid', 'cancelled')),
+    n text check (n in ('x', 'y')), f bool not null, r int not null check (r between 1 and 3)) grain id;";
+
+#[test]
+fn possible_values_and_gaps() {
+    // (式, 契約, 証明できるか, 漏れの警告に含まれる文字。None なら警告なし)
+    for (e, c, want, gap) in [
+        (
+            "case when s in ('new', 'paid') then 'ok' when s = 'cancelled' then 'ng' end",
+            "x in ('ok', 'ng')",
+            true,
+            None,
+        ),
+        (
+            "case s when 'new' then 1 when 'paid' then 2 else 3 end",
+            "x in (1, 2, 3)",
+            true,
+            None,
+        ),
+        (
+            "case when s = 'new' then 'ok' when s = 'paid' then 'ng' end",
+            "x in ('ok', 'ng')",
+            false,
+            Some("'cancelled' のとき"),
+        ),
+        (
+            "case when s = 'new' then 'ok' when s = 'paid' then 'ng' end",
+            "x is null or x in ('ok', 'ng')",
+            true,
+            Some("'cancelled'"),
+        ),
+        ("case when s = 'new' then 'ok' else null end", "x is null or x = 'ok'", true, None),
+        // 候補をすべて並べても、NULL が残る
+        ("case when n in ('x', 'y') then 1 end", "x is not null", false, Some("NULL のとき")),
+        (
+            "case when n in ('x', 'y') then 1 when n is null then 0 end",
+            "x is not null",
+            true,
+            None,
+        ),
+        ("case when f then 'a' when not f then 'b' end", "x in ('a', 'b')", true, None),
+        ("case when r = 1 then 'a' when r >= 2 then 'b' end", "x in ('a', 'b')", true, None),
+        (
+            "case when r = 1 then 'a' when r = 2 then 'b' end",
+            "x is not null",
+            false,
+            Some("が 3 のとき"),
+        ),
+        (
+            "case when s <> 'new' then s else 'paid' end",
+            "x in ('paid', 'cancelled')",
+            true,
+            None,
+        ),
+        ("s", "x in ('new', 'paid')", false, None),
+        ("coalesce(n, 'z')", "x in ('x', 'y', 'z')", true, None),
+    ] {
+        let src = format!("{STATUS} model m grain id ensures {c} as select id, {e} as x from o;");
+        let p = ensuresql_core::resolve(ensuresql_syntax::parse(0, &src).unwrap()).unwrap();
+        let proof = prove(&p);
+        let o = proof.outcomes[1].last().unwrap();
+        assert_eq!(matches!(o, Outcome::Proven(_)), want, "{e} / {c}: {o:?}");
+        if !want {
+            assert!(counterexample(&p, 1, &p.rels[1].claims[1].kind).is_some(), "反例なし: {e} / {c}");
+        }
+        let notes = proof.gaps.iter().flat_map(|g| g.notes.clone()).collect::<Vec<_>>().join("\n");
+        match gap {
+            None => assert!(proof.gaps.is_empty(), "{e}: {notes}"),
+            Some(g) => assert!(notes.contains(g), "{e}: {notes}"),
+        }
+    }
+}
+
+#[test]
+fn gaps_consider_filters_and_places() {
+    let gaps = |q: &str| {
+        let src = format!("{STATUS} model m grain c tested because 'x' as {q};");
+        prove(&ensuresql_core::resolve(ensuresql_syntax::parse(0, &src).unwrap()).unwrap())
+            .gaps
+            .len()
+    };
+    let case = "case when s = 'new' then 1 when s = 'paid' then 2 end";
+    assert_eq!(gaps(&format!("select {case} as c from o")), 1);
+    // WHERE で除いた値は漏れにならない
+    assert_eq!(gaps(&format!("select {case} as c from o where s <> 'cancelled'")), 0);
+    // WHERE の中の case は、行を除く前に計算される
+    assert_eq!(gaps(&format!("select id as c from o where {case} = 1")), 1);
+    // 集計の中の case と、GROUP BY と SELECT の同じ case（1回だけ警告）
+    assert_eq!(gaps(&format!("select sum({case}) as c from o")), 1);
+    assert_eq!(gaps(&format!("select {case} as c, count(*) as n from o group by {case}")), 1);
+}
+
+#[test]
+fn possible_values_pass_through_models() {
+    let src = format!(
+        "{STATUS} model m1 grain id ensures l in ('ok', 'ng') as select id, case when s = 'cancelled' then 'ng' else 'ok' end as l from o;
+         model m2 grain id ensures v in (0, 1) as select id, case l when 'ok' then 1 when 'ng' then 0 end as v from m1;
+         model m3 grain id ensures v in (0, 1) as select o.id, case m1.l when 'ok' then 1 when 'ng' then 0 end as v from o left join m1 on o.r = m1.id;"
+    );
+    let proof = prove(&ensuresql_core::resolve(ensuresql_syntax::parse(0, &src).unwrap()).unwrap());
+    assert!(matches!(proof.outcomes[2][1], Outcome::Proven(_)));
+    // LEFT JOIN で相手がない行は、どの条件にも当てはまらない
+    assert!(matches!(proof.outcomes[3][1], Outcome::Unproven(_)));
+    assert_eq!(proof.gaps.len(), 1);
 }

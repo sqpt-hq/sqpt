@@ -100,6 +100,12 @@ pub enum ClaimKind {
     Cmp(usize, BinOp, Dec),
     /// `列 is null or 列 >= 0`: 未設定（NULL）か、比較が成り立つ
     NullOr(usize, BinOp, Dec),
+    /// 値がこの中のどれか。`null` なら未設定（NULL）も許す
+    OneOf {
+        col: usize,
+        values: Vec<Expr>,
+        null: bool,
+    },
     /// 左の条件が真の行では、右の契約が成り立つ。左が偽か NULL の行は対象外
     Implies(Expr, Box<ClaimKind>),
     /// sum(出力列) = sum(参照元.列)
@@ -147,6 +153,16 @@ impl ClaimKind {
             ClaimKind::NotNull(c) => Expr::IsNull(col(c), true),
             ClaimKind::Cmp(c, op, v) => cmp(c, op, v),
             ClaimKind::NullOr(c, op, v) => Expr::Bin(BinOp::Or, Box::new(Expr::IsNull(col(c), false)), Box::new(cmp(c, op, v))),
+            ClaimKind::OneOf { col: c, values, null } => {
+                let listed = match &values[..] {
+                    [one] => Expr::Bin(BinOp::Eq, col(c), Box::new(one.clone())),
+                    all => Expr::In(col(c), all.to_vec(), false),
+                };
+                if !null {
+                    return Some(listed);
+                }
+                Expr::Bin(BinOp::Or, Box::new(Expr::IsNull(col(c), false)), Box::new(listed))
+            }
             ClaimKind::Implies(_, k) => return k.row_condition(),
             ClaimKind::Row(e) => e.clone(),
         })

@@ -97,6 +97,8 @@ impl Gen<'_> {
                     s += &match self.rng.below(6) {
                         0 => format!(" check ({n} is not null)"),
                         1 if t.is_numeric() => format!(" check ({n} between {} and 3)", self.num()),
+                        3 | 4 if *t == Type::Text => " check (C in ('a', 'b'))".replace('C', n),
+                        3 if *t == Type::Int => format!(" check ({n} in (1, 2, {}))", self.num()),
                         2 => format!(" check ({n} = {} or {n} >= {})", self.constant(*t), self.constant(*t)),
                         _ => {
                             let op = *self.rng.pick(&[">=", ">", "<=", "<>"]);
@@ -173,7 +175,7 @@ impl Gen<'_> {
 
     fn value(&mut self, cols: &[Column]) -> Column {
         let (c, t) = self.column(cols, None).unwrap();
-        match self.rng.below(12) {
+        match self.rng.below(13) {
             0 => (format!("coalesce({c}, {})", self.constant(t)), t),
             1 if t == Type::Int => (format!("{c} + {}", self.num()), t),
             2 if t == Type::Int => {
@@ -206,6 +208,18 @@ impl Gen<'_> {
                 ),
                 Type::Text,
             ),
+            // 候補をすべて並べる形（漏れることもある）
+            11 if t != Type::Bool => {
+                let (a, b) = (self.constant(t), self.constant(t));
+                let els = if self.rng.chance(30) { " else 'c'" } else { "" };
+                (
+                    format!(
+                        "case when {c} in ({a}, {b}) then 'a' when {c} = {} then 'b'{els} end",
+                        self.constant(t)
+                    ),
+                    Type::Text,
+                )
+            }
             10 => (format!("case when {} then 0 else 1 end", self.condition(cols)), Type::Int),
             5 if t.is_numeric() => (format!("{c} / 2"), Type::Float),
             6 | 7 | 8 if t == Type::Decimal => {
@@ -391,6 +405,8 @@ impl Gen<'_> {
         };
         let then = match self.rng.below(5) {
             0 | 1 => format!("{c} is not null"),
+            2 if t == Type::Text => format!("{c} = {}", self.constant(t)),
+            _ if t == Type::Text => format!("{c} in ({}, {})", self.constant(t), self.constant(t)),
             _ if !t.is_numeric() => format!("{c} is not null"),
             2 => format!("({c} is null or {c} >= {})", self.num()),
             _ => format!("{c} {} {}", self.rng.pick(&["=", ">=", ">=", "<=", ">"]), self.num()),
@@ -423,6 +439,11 @@ impl Gen<'_> {
             if matches!(t, Type::Int | Type::Decimal) {
                 for (b, bc) in bases {
                     claims.push(format!("sum({c}) = sum({b}.{bc})"));
+                }
+            }
+            if matches!(t, Type::Text | Type::Int) {
+                for null in [String::new(), format!("{c} is null or ")] {
+                    claims.push(format!("{null}{c} in ({}, {})", self.constant(*t), self.constant(*t)));
                 }
             }
             if t.is_numeric() {

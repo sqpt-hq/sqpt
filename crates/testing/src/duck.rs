@@ -53,8 +53,9 @@ impl Duck {
     pub fn new(optimize: bool) -> Duck {
         let c = Connection::open_in_memory().expect("DuckDB を開く");
         // DuckDB 2.0.1 は、結合した後の sum を HAVING などで絞ると、この最適化が誤って行を消すことがある。
-        // 最小の例は docs/duckdb-sum-statistics.sql。直った版に上げたら、この設定を外す
-        c.execute_batch("set threads = 1; set disabled_optimizers = 'statistics_propagation'; create schema raw;")
+        // common_subplan は、同じ表を2回結合したときに集計の値を変えることがある。
+        // 小さな例は docs/duckdb-sum-statistics.sql と docs/duckdb-common-subplan.sql。直った版に上げたら、この設定を外す
+        c.execute_batch("set threads = 1; set disabled_optimizers = 'statistics_propagation,common_subplan'; create schema raw;")
             .unwrap();
         if !optimize {
             c.execute_batch("pragma disable_optimizer;").unwrap();

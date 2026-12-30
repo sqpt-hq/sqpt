@@ -444,6 +444,16 @@ pub fn check_holds(db: &Db, r: RelId, check: &Expr) -> R<bool> {
     Ok(true)
 }
 
+/// 定数だけの条件の値。計算できなければ外側の None
+pub fn constant_truth(e: &Expr) -> Option<Option<bool>> {
+    let env = Env {
+        rounding: None,
+        row: &[],
+        group: None,
+    };
+    eval(e, &env).ok().map(as_bool)
+}
+
 /// 定数同士の比較
 pub fn compare_constants(op: BinOp, a: &Expr, b: &Expr) -> Option<bool> {
     let env = Env {

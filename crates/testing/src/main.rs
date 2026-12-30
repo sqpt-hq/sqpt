@@ -9,9 +9,9 @@ mod export;
 mod generate;
 mod sql;
 
-use ensuresql_core::eval::{Db, Rounding, compute, holds};
+use ensuresql_core::eval::{Db, Rounding, Value, compute, holds};
 use ensuresql_core::ir::*;
-use ensuresql_core::prove::{Fault, Outcome, prove, prove_for, prove_with};
+use ensuresql_core::prove::{Fault, Outcome, Proof, prove, prove_for, prove_with};
 use ensuresql_core::search::{Pool, Rng, random_sources};
 use ensuresql_syntax::Round;
 use std::process::ExitCode;
@@ -75,6 +75,44 @@ fn proven(outcomes: &[Vec<Outcome>]) -> Vec<(RelId, usize, &Outcome)> {
     all.filter(|(_, _, o)| matches!(o, Outcome::Proven(_))).collect()
 }
 
+/// 漏れた行に現れる目印
+const MARK: &str = "<漏れ>";
+
+/// 出力の列にある、else のない `case` に目印の else を付けたもの。(表, 列, 漏れを警告したか, プログラム)
+fn marked(p: &Program, proof: &Proof) -> Vec<(RelId, usize, bool, Program)> {
+    let mut out = vec![];
+    for (r, rel) in p.rels.iter().enumerate() {
+        let Some(q) = rel.query() else { continue };
+        for (c, case) in q.items.iter().enumerate() {
+            let Expr::Case(whens, None) = case else { continue };
+            // 同じ `case` は1回しか警告しない
+            let same = |g: &ensuresql_core::prove::Gap| g.rel == r && g.column.is_some_and(|i| q.items[i] == *case);
+            let warned = proof.gaps.iter().any(same);
+            let mark = Expr::Case(whens.clone(), Some(Box::new(Expr::Str(MARK.into()))));
+            let put = |e: &Expr| e.replace(&|x| (x == case).then(|| mark.clone()));
+            let mut q = q.clone();
+            q.items[c] = mark.clone();
+            q.group_by = q.group_by.iter().map(put).collect();
+            q.items = q.items.iter().map(put).collect();
+            let mut p = p.clone();
+            match &mut p.rels[r].kind {
+                RelKind::Model { query, .. } | RelKind::Cte { query } => *query = q,
+                RelKind::Source { .. } => unreachable!(),
+            }
+            out.push((r, c, warned, p));
+        }
+    }
+    out
+}
+
+/// `tested` の契約がすべて成り立っているか
+fn tested_hold(p: &Program, db: &Db) -> bool {
+    p.rels.iter().enumerate().all(|(r, rel)| {
+        let mut tested = rel.claims.iter().filter(|c| c.tested.is_some());
+        tested.all(|c| holds(db, r, &c.kind).unwrap_or(false))
+    })
+}
+
 fn describe(text: &str, p: &Program, db: &Db, r: RelId, n: usize) -> String {
     let mut s = format!(
         "{text}\n破れた契約: {}: {}\n",
@@ -105,10 +143,12 @@ fn parallel(f: impl Fn() + Sync) {
 
 fn random(count: u64, seed: u64) -> bool {
     let next = AtomicU64::new(0);
-    let kinds: [AtomicU64; 5] = Default::default();
+    let kinds: [AtomicU64; 6] = Default::default();
     let conditional = AtomicU64::new(0);
     let (executed, skipped, compared) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
     let (rounded, overflowed, crashed) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
+    // 漏れなしと判定した case、警告した case、そのうち実際に漏れたもの
+    let (complete, warned, leaked) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
     let failures = Mutex::new(vec![]);
     parallel(|| {
         let mut duck = duck::Duck::new(true);
@@ -126,12 +166,17 @@ fn random(count: u64, seed: u64) -> bool {
                     ClaimKind::NotNull(_) => 1,
                     ClaimKind::Cmp(..) | ClaimKind::NullOr(..) => 2,
                     ClaimKind::Implies(..) => 4,
+                    ClaimKind::OneOf { .. } => 5,
                     _ => 3,
                 };
                 kinds[k].fetch_add(1, Relaxed);
                 conditional.fetch_add(matches!(o, Outcome::Proven(d) if !d.is_empty()) as u64, Relaxed);
             }
             let pool = Pool::new(&p, &(0..p.rels.len()).collect::<Vec<_>>());
+            let mut marked = marked(&p, &proof);
+            for (_, _, w, _) in &marked {
+                if *w { &warned } else { &complete }.fetch_add(1, Relaxed);
+            }
             let mut in_duck = 0;
             for _ in 0..DATASETS {
                 let Some(db) = dataset(&p, &pool, &mut rng, None) else {
@@ -145,6 +190,25 @@ fn random(count: u64, seed: u64) -> bool {
                         .unwrap()
                         .push(format!("【反例】\n{}", describe(&text, &p, &db, *r, *n)));
                     break;
+                }
+                if !marked.is_empty() && tested_hold(&p, &db) {
+                    marked.retain(|(r, c, w, m)| {
+                        let mut db = db.clone();
+                        if compute(m, &mut db, &[*r], None).is_err() {
+                            return true;
+                        }
+                        let leak = db[*r].iter().flatten().any(|row| matches!(&row[*c], Value::Text(s) if s == MARK));
+                        if leak && *w {
+                            leaked.fetch_add(1, Relaxed);
+                        } else if leak {
+                            let what = format!("【警告しなかった case の漏れ】 {} 列 {c}", p.rels[*r].name);
+                            failures
+                                .lock()
+                                .unwrap()
+                                .push(format!("{what}\n{}", describe(&text, &p, &db, *r, 0)));
+                        }
+                        !leak
+                    });
                 }
                 if in_duck < DUCK {
                     if in_duck == 0 {
@@ -197,17 +261,23 @@ fn random(count: u64, seed: u64) -> bool {
     });
     let failures = failures.into_inner().unwrap();
     failures.iter().for_each(|f| println!("{f}\n"));
-    let [g, nn, c, s, i] = kinds.map(|k| k.into_inner());
+    let [g, nn, c, s, i, v] = kinds.map(|k| k.into_inner());
     println!("生成 {count} 件（種 {seed}）");
     println!(
-        "証明された契約 {} 件（grain {g} / NOT NULL {nn} / 範囲 {c} / 合計 {s} / 含意 {i}、うち条件付き {}）",
-        g + nn + c + s + i,
+        "証明された契約 {} 件（grain {g} / NOT NULL {nn} / 範囲 {c} / 合計 {s} / 含意 {i} / 値の候補 {v}、うち条件付き {}）",
+        g + nn + c + s + i + v,
         conditional.into_inner()
     );
     println!(
         "実行したデータ {} 組、計算をあきらめたデータ {} 組",
         executed.into_inner(),
         skipped.into_inner()
+    );
+    println!(
+        "else のない case: 漏れなしと判定 {} 個、漏れを警告 {} 個（うち実際に漏れたもの {} 個）",
+        complete.into_inner(),
+        warned.into_inner(),
+        leaked.into_inner()
     );
     println!("積を丸めて実行したデータ {} 組", rounded.into_inner());
     println!(

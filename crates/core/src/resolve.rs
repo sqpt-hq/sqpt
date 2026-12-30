@@ -389,7 +389,7 @@ impl Builder<'_> {
             None => {
                 return Err(Some(
                     Diagnostic::new(e.span, "この形の契約は証明の対象外です")
-                        .note("証明できる形: `列 is not null`、`列 (= < <= > >=) 数値`、`列 is null or 列 >= 数値`、`sum(出力列) = sum(参照元の表.列)`、これらの `and` と、`条件 implies` を付けた形")
+                        .note("証明できる形: `列 is not null`、`列 (= < <= > >=) 数値`、`列 in (値, ...)`、`列 is null or 列 >= 数値`、`sum(出力列) = sum(参照元の表.列)`、これらの `and` と、`条件 implies` を付けた形")
                         .note("実行時に確かめるなら `tested 条件 because '理由'` と書けます"),
                 ));
             }
@@ -410,9 +410,37 @@ fn classify(x: &Expr, cols: &[Col]) -> Option<ClaimKind> {
             let Expr::IsNull(n, false) = &**null else { return None };
             match (&**n, classify(cmp, cols)?) {
                 (Expr::Col(_, c), ClaimKind::Cmp(d, op, v)) if *c == d => Some(ClaimKind::NullOr(d, op, v)),
+                (Expr::Col(_, c), ClaimKind::OneOf { col, values, null: false }) if *c == col => {
+                    Some(ClaimKind::OneOf { col, values, null: true })
+                }
                 _ => None,
             }
         }
+        Expr::In(x, l, false) if l.iter().all(Expr::is_const) => match **x {
+            Expr::Col(_, col) if cols[col].ty != Type::Float => Some(ClaimKind::OneOf {
+                col,
+                values: l.clone(),
+                null: false,
+            }),
+            _ => None,
+        },
+        // 数値以外の `=` は、候補が1つの `in` と同じ
+        Expr::Bin(BinOp::Eq, a, b) if matches!(**b, Expr::Str(_) | Expr::Date(_) | Expr::Bool(_)) => match **a {
+            Expr::Col(_, col) => Some(ClaimKind::OneOf {
+                col,
+                values: vec![(**b).clone()],
+                null: false,
+            }),
+            _ => None,
+        },
+        Expr::Bin(BinOp::Eq, a, b) if matches!(**a, Expr::Str(_) | Expr::Date(_) | Expr::Bool(_)) => match **b {
+            Expr::Col(_, col) => Some(ClaimKind::OneOf {
+                col,
+                values: vec![(**a).clone()],
+                null: false,
+            }),
+            _ => None,
+        },
         Expr::Bin(op, a, b) if op.is_comparison() && *op != BinOp::Ne => {
             let (c, op, v) = match (&**a, &**b) {
                 (Expr::Col(_, c), Expr::Num { value, .. }) => (*c, *op, *value),

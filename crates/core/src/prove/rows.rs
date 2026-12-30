@@ -6,7 +6,6 @@
 //! GROUP BY のキーと集計結果についての条件だけ。キーの式の中の分岐は、同じグループでも行ごとに違いうるので追わない。
 
 use super::*;
-use crate::eval::compare_constants;
 
 /// 条件がとりうる値
 #[derive(Debug, Clone)]
@@ -35,7 +34,7 @@ impl Truth {
         }
     }
     /// 必ず真か
-    fn certain(&self) -> bool {
+    pub(super) fn certain(&self) -> bool {
         self.t && !self.f && !self.n
     }
     fn not(self) -> Truth {
@@ -86,7 +85,7 @@ fn canonical(e: &Expr) -> Expr {
     }
 }
 
-impl Prover<'_> {
+impl<'a> Prover<'a> {
     fn know_not_null(&mut self, x: Expr, deps: &Deps) {
         let d = better(self.not_null.remove(&x), Some(deps.clone())).unwrap();
         self.not_null.insert(x, d);
@@ -190,8 +189,13 @@ impl Prover<'_> {
     }
 
     /// `e` は真ではない（偽か NULL）
-    fn assume_not_true(&mut self, e: &Expr, deps: &Deps) {
+    pub(super) fn assume_not_true(&mut self, e: &Expr, deps: &Deps) {
         self.truths.push((canonical(e), false, deps.clone()));
+        if self.fault == Fault::CoverageIgnoresNull
+            && let Some((x, _)) = values::listed(e)
+        {
+            self.know_not_null(x.clone(), deps);
+        }
         if let Expr::Bin(BinOp::Or, a, b) = e {
             self.assume_not_true(a, deps);
             self.assume_not_true(b, deps);
@@ -323,6 +327,7 @@ impl Prover<'_> {
                 _ => Truth::unknown(),
             },
         };
+        self.truth_by_values(e, &mut out);
         for (x, is_true, deps) in &self.truths {
             if x == e {
                 if *is_true && (out.f || out.n) {
@@ -344,24 +349,32 @@ impl Prover<'_> {
         out
     }
 
-    /// `case` の結果になりうる式。None は else がないときの NULL
-    pub(super) fn reachable<'e>(&self, whens: &'e [(Expr, Expr)], els: &'e Option<Box<Expr>>) -> (Vec<Option<&'e Expr>>, Deps) {
+    /// `case` の結果になりうる式と、その分岐に来たときにわかること。式の None は else がないときの NULL
+    pub(super) fn reachable<'e>(
+        &self,
+        whens: &'e [(Expr, Expr)],
+        els: &'e Option<Box<Expr>>,
+    ) -> (Vec<(Option<&'e Expr>, Prover<'a>)>, Deps) {
         let mut out = vec![];
         let mut deps = Deps::new();
+        let mut rest = self.clone();
         for (c, v) in whens {
-            let truth = self.truth(c);
-            if truth.t {
-                out.push(Some(v));
-            }
+            let truth = rest.truth(c);
             let certain = truth.certain();
+            if truth.t {
+                let mut here = rest.clone();
+                here.assume(c, &Deps::new());
+                out.push((Some(v), here));
+            }
             if !truth.t || certain {
                 deps.extend(truth.deps);
             }
             if certain {
                 return (out, deps);
             }
+            rest.assume_not_true(c, &Deps::new());
         }
-        out.push(els.as_deref());
+        out.push((els.as_deref(), rest));
         (out, deps)
     }
 
@@ -380,7 +393,7 @@ impl Prover<'_> {
 
     /// すべての行で、`when` が真なら `target`（NULL でない / 比較が成り立つ）が成り立つか
     pub(super) fn row_claim(&self, when: Option<&Expr>, target: &ClaimKind) -> Result<Deps, Vec<String>> {
-        let (ClaimKind::NotNull(i) | ClaimKind::Cmp(i, ..) | ClaimKind::NullOr(i, ..)) = target else {
+        let (ClaimKind::NotNull(i) | ClaimKind::Cmp(i, ..) | ClaimKind::NullOr(i, ..) | ClaimKind::OneOf { col: i, .. }) = target else {
             return Err(vec!["この形の契約は証明の対象外です".into()]);
         };
         let when = when.map(|a| {
@@ -546,6 +559,29 @@ impl Prover<'_> {
                     why
                 })?;
                 Ok(&r | &n)
+            }
+            ClaimKind::OneOf { values, null, .. } => {
+                let Some((possible, d)) = p.domain(value) else {
+                    return Err(vec![format!("{place}`{show}` がとりうる値を絞り込めません")]);
+                };
+                let extra: Vec<_> = possible
+                    .iter()
+                    .filter(|v| !values.iter().any(|w| values::same(v, w)))
+                    .map(|v| p.p.show(p.q, v))
+                    .collect();
+                if !extra.is_empty() {
+                    return Err(vec![format!("{place}`{show}` は {} になりえます", extra.join("、"))]);
+                }
+                if *null || self.fault == Fault::ComparisonIgnoresNull {
+                    return Ok(d);
+                }
+                let n = not_null().map_err(|mut why| {
+                    why.push(
+                        "候補を並べる契約でも、NULL（未設定）は違反です。許すなら `列 is null or 列 in (...)` の形で書いてください".into(),
+                    );
+                    why
+                })?;
+                Ok(&d | &n)
             }
             _ => unreachable!("row_claim で確認済み"),
         }

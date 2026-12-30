@@ -33,6 +33,14 @@ source の `check` だけは、データベースの CHECK 制約と同じ意味
 
 `implies` は、`case` と `coalesce` の分岐をたどって証明する。
 
+`ensures label in ('有効', '取消')` は、とりうる値がこの中に限られることを証明する。候補は、source の `check (status in (...))`、整数の範囲、上流の契約から求める。
+
+### `case` の漏れ
+
+`else` のない `case` で、どの条件にも当てはまらない行がありうるときは、契約がなくても警告する（終了コードは変わらない）。わざと NULL にするときは `else null` と書く。`else 'その他'` のように受け皿があるものは、漏れとはみなさない。
+
+例: `cargo run -- check examples/status`
+
 ## SQL の方言
 
 `--dialect` で出力先を選ぶ（省略時は `duckdb`）。
@@ -75,6 +83,8 @@ cargo run --release -p ensuresql-testing -- export 1000 | node crates/testing/po
 
 DuckDB 2.0.1 には、最適化によって正しい行が消えることがある。
 再現する例は [docs/duckdb-sum-statistics.sql](docs/duckdb-sum-statistics.sql) にあり、ランダム試験ではこの最適化を切っている。
+
+`common_subplan` の最適化でも、集計した表を2回結合すると、値が黙って変わることがある。再現する例は [docs/duckdb-common-subplan.sql](docs/duckdb-common-subplan.sql) にあり、これも試験では切っている。
 
 ## 構成
 

@@ -177,6 +177,22 @@ pub fn print(p: &Program, proof: &Proof, exact: &Proof, d: &dyn Dialect, files: 
         }
         eprintln!("{}", failure(p, proof, files, r, c, why));
     }
+    for gap in &proof.gaps {
+        let place = match gap.column {
+            Some(c) => format!("の列 `{}` ", p.rels[gap.rel].cols[c].name),
+            None => String::new(),
+        };
+        let mut d = Diagnostic::new(
+            p.rels[gap.rel].span,
+            format!(
+                "`{}` {place}の case に漏れがあります。その行の結果は NULL になります",
+                full_name(p, gap.rel)
+            ),
+        );
+        d.notes = gap.notes.clone();
+        d.notes.push("意図したものなら、`else null` と書けばこの警告は出ません".into());
+        eprintln!("{}", render::diagnostic("警告", files, &d));
+    }
     println!(
         "証明済み {} 件、条件付きの証明 {} 件、テストに回した契約 {} 件、未証明 {} 件",
         s.proven, s.conditional, s.tested, s.unproven

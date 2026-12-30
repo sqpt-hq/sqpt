@@ -4,12 +4,16 @@
 //! 迷ったら未証明にする。前提にしてよいのは、source の宣言、証明済みの契約、`tested` の契約だけ。
 
 mod rows;
+mod values;
 
+use crate::eval::compare_constants;
 use crate::ir::*;
 use ensuresql_syntax::ast::{AggFunc, BinOp, JoinKind, Type};
 use ensuresql_syntax::{Dec, Round};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
+use values::Domain;
+pub use values::Gap;
 
 /// 証明が頼っている `tested` の契約（表, 契約の番号）。空なら無条件の証明。
 pub type Deps = BTreeSet<(RelId, usize)>;
@@ -74,6 +78,8 @@ pub enum Fault {
     SplitsGroupKeys,
     /// 比較の契約で NULL を合格とみなす
     ComparisonIgnoresNull,
+    /// `case` の条件が候補をすべて含んでいれば、NULL の行も含めて漏れがないとみなす
+    CoverageIgnoresNull,
     /// 未証明の契約を後続の前提に使う
     UsesUnproven,
 }
@@ -103,6 +109,7 @@ impl Fault {
         Fault::FirstBranchOnly,
         Fault::SplitsGroupKeys,
         Fault::ComparisonIgnoresNull,
+        Fault::CoverageIgnoresNull,
         Fault::UsesUnproven,
     ];
 }
@@ -294,6 +301,22 @@ impl Range {
         self.hi = self.hi.map(|b| widen(b, Round::Ceil));
         self
     }
+    /// 含まれる整数をすべて並べる。`max` 個を超えるか、限りがなければ None
+    fn integers(&self, max: usize) -> Option<Vec<Expr>> {
+        let ((lo, a), (hi, b)) = (self.lo?, self.hi?);
+        let mut out = vec![];
+        let mut x = lo.round(0, Round::Ceil);
+        while x < hi || (x == hi && !b) {
+            if !(a && x == lo) {
+                out.push(Expr::Num { value: x, decimal: false });
+            }
+            x = x.add(Dec::ONE)?;
+            if out.len() > max {
+                return None;
+            }
+        }
+        Some(out)
+    }
     fn implies(&self, op: BinOp, v: Dec) -> bool {
         let ge = self.lo.is_some_and(|(x, _)| x >= v);
         let gt = self.lo.is_some_and(|(x, s)| x > v || (x == v && s));
@@ -325,6 +348,8 @@ struct Facts {
 #[derive(Debug, Clone)]
 struct ColFacts {
     not_null: Option<Deps>,
+    /// NULL でないときの値の候補
+    domain: Option<Domain>,
     range: Range,
     /// この列の合計と等しい、参照元の列の合計
     totals: Vec<((RelId, usize), Deps)>,
@@ -438,19 +463,9 @@ struct Prover<'a> {
 
 impl<'a> Prover<'a> {
     fn new(p: &'a Program, q: &'a Query, all: &'a [Facts], product_scale: Option<u32>, fault: Fault) -> Self {
-        let mut s = Prover {
-            p,
-            q,
-            facts: q.tables.iter().map(|t| &all[t.rel]).collect(),
-            product_scale,
-            fault,
-            not_null: HashMap::new(),
-            nulls: HashMap::new(),
-            ranges: vec![],
-            values: HashMap::new(),
-            truths: vec![],
-            fds: Rc::new(vec![]),
-        };
+        let mut s = Prover::unfiltered(p, q, all);
+        s.product_scale = product_scale;
+        s.fault = fault;
         for e in s.row_conditions().into_iter().chain(&q.having) {
             s.assume(e, &Deps::new());
         }
@@ -458,6 +473,23 @@ impl<'a> Prover<'a> {
         s.apply_upstream();
         s.collect_fds();
         s
+    }
+
+    /// 結合や WHERE で行を絞る前の、参照先の表からわかることだけを使う
+    fn unfiltered(p: &'a Program, q: &'a Query, all: &'a [Facts]) -> Self {
+        Prover {
+            p,
+            q,
+            facts: q.tables.iter().map(|t| &all[t.rel]).collect(),
+            product_scale: None,
+            fault: Fault::None,
+            not_null: HashMap::new(),
+            nulls: HashMap::new(),
+            ranges: vec![],
+            values: HashMap::new(),
+            truths: vec![],
+            fds: Rc::new(vec![]),
+        }
     }
 
     fn ty(&self, e: &Expr) -> Option<Type> {
@@ -717,8 +749,8 @@ impl<'a> Prover<'a> {
             Expr::Coalesce(l) => l.iter().fold(None, |d, x| better(d, self.non_null(x))),
             Expr::Case(w, els) => {
                 let (values, deps) = self.reachable(w, els);
-                values.into_iter().try_fold(deps, |d, v| match v {
-                    Some(v) => Some(&d | &self.non_null(v)?),
+                values.into_iter().try_fold(deps, |d, (v, p)| match v {
+                    Some(v) => Some(&d | &p.non_null(v)?),
                     None if self.fault == Fault::CaseIgnoresMissingElse => Some(d),
                     None => None,
                 })
@@ -762,9 +794,8 @@ impl<'a> Prover<'a> {
             Expr::Case(w, els) => {
                 let (values, deps) = self.reachable(w, els);
                 let mut r = values
-                    .into_iter()
-                    .flatten()
-                    .map(|v| self.range(v))
+                    .iter()
+                    .filter_map(|(v, p)| Some(p.range((*v)?)))
                     .reduce(Range::hull)
                     .unwrap_or(Range::empty());
                 r.deps.extend(deps);
@@ -864,6 +895,7 @@ impl<'a> Prover<'a> {
                 let e = &self.q.items[i];
                 ColFacts {
                     not_null: self.non_null(e),
+                    domain: self.domain(e),
                     range: self.range(e),
                     totals: self.totals(i).0,
                 }
@@ -881,7 +913,7 @@ impl<'a> Prover<'a> {
         let row = |when, k| self.row_claim(when, k).map_or_else(Outcome::Unproven, Outcome::Proven);
         match kind {
             ClaimKind::Grain(g) => proven(self.grain(g), self.grain_reasons(g)),
-            ClaimKind::NotNull(_) | ClaimKind::Cmp(..) | ClaimKind::NullOr(..) => row(None, kind),
+            ClaimKind::NotNull(_) | ClaimKind::Cmp(..) | ClaimKind::NullOr(..) | ClaimKind::OneOf { .. } => row(None, kind),
             ClaimKind::Implies(a, k) => row(Some(a), k),
             ClaimKind::SumEq(i, t, j) => {
                 let (v, mut why) = self.totals(*i);
@@ -936,6 +968,8 @@ pub struct Proof {
     pub outcomes: Vec<Vec<Outcome>>,
     /// grain を書き忘れた表と、証明できる候補
     pub missing_grain: Vec<(RelId, Vec<Vec<usize>>)>,
+    /// `case` の漏れ（警告）
+    pub gaps: Vec<Gap>,
     facts: Vec<Facts>,
 }
 
@@ -953,6 +987,7 @@ pub fn prove_with(p: &Program, product_scale: Option<u32>, fault: Fault) -> Proo
     let mut proof = Proof {
         outcomes: vec![],
         missing_grain: vec![],
+        gaps: vec![],
         facts: vec![],
     };
     for (id, rel) in p.rels.iter().enumerate() {
@@ -987,6 +1022,9 @@ pub fn prove_with(p: &Program, product_scale: Option<u32>, fault: Fault) -> Proo
             };
             assume(rel, &mut facts, &c.kind, deps);
         }
+        if let Some(q) = rel.query() {
+            proof.gaps.extend(values::find_gaps(p, id, q, &proof.facts));
+        }
         proof.outcomes.push(outcomes);
         proof.facts.push(facts);
         if rel.query().is_some() && rel.grain_claim().is_none() {
@@ -1013,9 +1051,10 @@ fn assume(rel: &Rel, f: &mut Facts, kind: &ClaimKind, deps: Deps) {
         ClaimKind::SumEq(i, t, j) => return f.cols[*i].totals.push(((*t, *j), deps)),
         // LEFT JOIN の右側でも、NULL でないときの範囲は使える
         ClaimKind::Cmp(i, op, v) | ClaimKind::NullOr(i, op, v) => range(*i, *op, *v),
-        ClaimKind::NotNull(_) | ClaimKind::Implies(..) | ClaimKind::Row(_) => {}
+        ClaimKind::OneOf { col, values, .. } if rel.cols[*col].ty != Type::Float => values::narrow(&mut f.cols[*col].domain, values, &deps),
+        ClaimKind::NotNull(_) | ClaimKind::OneOf { .. } | ClaimKind::Implies(..) | ClaimKind::Row(_) => {}
     }
-    if let ClaimKind::NotNull(i) | ClaimKind::Cmp(i, ..) = kind {
+    if let ClaimKind::NotNull(i) | ClaimKind::Cmp(i, ..) | ClaimKind::OneOf { col: i, null: false, .. } = kind {
         f.cols[*i].not_null = better(f.cols[*i].not_null.take(), Some(deps.clone()));
     }
     if let Some(e) = kind.row_condition() {
@@ -1031,6 +1070,7 @@ fn source_facts(rel: &Rel, grain: &Option<Vec<usize>>, not_null: &[bool], checks
             .iter()
             .map(|n| ColFacts {
                 not_null: n.then(Deps::new),
+                domain: None,
                 range: Range::any(),
                 totals: vec![],
             })
@@ -1038,6 +1078,9 @@ fn source_facts(rel: &Rel, grain: &Option<Vec<usize>>, not_null: &[bool], checks
     };
     // check は「偽でない」ことの保証。`and` で分けた各条件も偽でないので、NULL でない値については真になる
     for e in checks.iter().flat_map(|c| c.conjuncts()) {
+        if let Some((Expr::Col(_, c), v)) = values::listed(e) {
+            values::narrow(&mut f.cols[*c].domain, &v, &Deps::new());
+        }
         let int = |c: usize| rel.cols[c].ty == Type::Int;
         match e {
             Expr::IsNull(x, true) => {

@@ -174,3 +174,27 @@ fn compare_dialects() {
     assert!(out.contains("未証明: snowflake では"), "{out}");
     assert_eq!(d.run(&["build", "--dialect", "all"]).0, 2);
 }
+
+#[test]
+fn warn_about_case_gaps() {
+    let d = Dir::new("gaps");
+    let model = |els: &str| {
+        format!(
+            "source o from raw.o (id int not null, s text not null check (s in ('new', 'refunded'))) grain id;
+             model m grain id as select id, case when s = 'new' then 1 {els} end as label from o;"
+        )
+    };
+    d.write("a.esql", &model(""));
+    let (code, out) = d.run(&["build"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("警告: `m` の列 `label` の case に漏れがあります"), "{out}");
+    assert!(out.contains("'refunded' のとき"), "{out}");
+    // 方言を比べるときも、警告は1回だけ
+    let (_, out) = d.run(&["check", "--dialect", "all"]);
+    assert_eq!(out.matches("case に漏れがあります").count(), 1, "{out}");
+
+    d.write("a.esql", &model("else null"));
+    let (code, out) = d.run(&["check"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(!out.contains("警告"), "{out}");
+}
