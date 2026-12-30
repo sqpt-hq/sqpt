@@ -1,6 +1,6 @@
 //! 反例探索。前提を満たす小さなデータを作り、契約が破れるものを探す。
 
-use crate::eval::{Db, GiveUp, Row, Value, compute, holds, total};
+use crate::eval::{Db, GiveUp, Row, Value, check_holds, compute, holds, total};
 use crate::ir::*;
 use ensuresql_syntax::Dec;
 use ensuresql_syntax::ast::Type;
@@ -73,11 +73,7 @@ impl Pool {
                     .for_each(|e| walk(e, &mut add));
             }
             for c in &rel.claims {
-                match &c.kind {
-                    ClaimKind::Cmp(_, _, v) => add(&Expr::Num { value: *v, decimal: false }),
-                    ClaimKind::Row(e) => walk(e, &mut add),
-                    _ => {}
-                }
+                c.kind.row_condition().iter().chain(c.kind.when()).for_each(|e| walk(e, &mut add));
             }
         }
         fn uniq<T: PartialEq>(v: Vec<T>) -> Vec<T> {
@@ -128,7 +124,7 @@ fn valid_source(db: &Db, p: &Program, r: RelId) -> Result<bool, GiveUp> {
         }
     }
     for e in checks {
-        if !holds(db, r, &ClaimKind::Row(e.clone()))? {
+        if !check_holds(db, r, e)? {
             return Ok(false);
         }
     }

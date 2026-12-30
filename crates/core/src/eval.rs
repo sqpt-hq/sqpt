@@ -426,6 +426,34 @@ pub fn total(db: &Db, r: RelId, c: usize) -> R<Value> {
         .unwrap_or(Ok(Value::Null))
 }
 
+/// source の check に違反する行がないか。CHECK 制約と同じく、NULL は合格
+pub fn check_holds(db: &Db, r: RelId, check: &Expr) -> R<bool> {
+    for row in db[r].as_ref().expect("計算済み") {
+        if as_bool(eval(
+            check,
+            &Env {
+                rounding: None,
+                row: &[row],
+                group: None,
+            },
+        )?) == Some(false)
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// 定数同士の比較
+pub fn compare_constants(op: BinOp, a: &Expr, b: &Expr) -> Option<bool> {
+    let env = Env {
+        rounding: None,
+        row: &[],
+        group: None,
+    };
+    cmp_op(op, &eval(a, &env).ok()?, &eval(b, &env).ok()?)
+}
+
 /// 契約がこのデータで成り立つか
 pub fn holds(db: &Db, r: RelId, kind: &ClaimKind) -> R<bool> {
     let rows = db[r].as_ref().expect("計算済み");
@@ -434,24 +462,25 @@ pub fn holds(db: &Db, r: RelId, kind: &ClaimKind) -> R<bool> {
             let mut seen = HashSet::new();
             rows.iter().all(|r| seen.insert(g.iter().map(|c| &r[*c]).collect::<Vec<_>>()))
         }
-        ClaimKind::NotNull(c) => rows.iter().all(|r| r[*c] != Value::Null),
-        ClaimKind::Cmp(c, op, v) => rows.iter().all(|r| cmp_op(*op, &r[*c], &Value::Num(*v)) != Some(false)),
-        ClaimKind::Row(e) => {
+        ClaimKind::SumEq(c, t, j) => total(db, r, *c)? == total(db, *t, *j)?,
+        _ => {
+            let cond = kind.row_condition().expect("1行ごとの契約");
             for r in rows {
-                if as_bool(eval(
-                    e,
-                    &Env {
-                        rounding: None,
-                        row: &[r],
-                        group: None,
-                    },
-                )?) == Some(false)
-                {
+                let is_true = |e: &Expr| {
+                    Ok(as_bool(eval(
+                        e,
+                        &Env {
+                            rounding: None,
+                            row: &[r],
+                            group: None,
+                        },
+                    )?) == Some(true))
+                };
+                if kind.when().map_or(Ok(true), is_true)? && !is_true(&cond)? {
                     return Ok(false);
                 }
             }
             true
         }
-        ClaimKind::SumEq(c, t, j) => total(db, r, *c)? == total(db, *t, *j)?,
     })
 }

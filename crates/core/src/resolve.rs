@@ -327,11 +327,21 @@ impl Builder<'_> {
         }
         for cl in &c.claims {
             for e in ast_conjuncts(&cl.expr) {
-                let kind = self.claim(e, cols, ctes, cl.tested.is_some())?;
+                let mut kind = self.claim(e, cols, ctes, cl.tested.is_some())?;
+                if let Some(a) = &cl.when {
+                    if matches!(kind, ClaimKind::SumEq(..)) {
+                        return Err(Some(Diagnostic::new(e.span, "`implies` には、1行ごとの条件だけを書けます")));
+                    }
+                    no_agg(a, "`implies`")?;
+                    let scope = Scope {
+                        tables: vec![(String::new(), cols)],
+                    };
+                    kind = ClaimKind::Implies(scope.boolean(a, "`implies` の左側")?.0, Box::new(kind));
+                }
                 out.push(Claim {
                     kind,
                     tested: cl.tested.clone(),
-                    span: e.span,
+                    span: if cl.when.is_some() { cl.span } else { e.span },
                 });
             }
         }
@@ -379,7 +389,7 @@ impl Builder<'_> {
             None => {
                 return Err(Some(
                     Diagnostic::new(e.span, "この形の契約は証明の対象外です")
-                        .note("証明できる形: `列 is not null`、`列 (= < <= > >=) 数値`、`sum(出力列) = sum(参照元の表.列)`、これらの `and`")
+                        .note("証明できる形: `列 is not null`、`列 (= < <= > >=) 数値`、`列 is null or 列 >= 数値`、`sum(出力列) = sum(参照元の表.列)`、これらの `and` と、`条件 implies` を付けた形")
                         .note("実行時に確かめるなら `tested 条件 because '理由'` と書けます"),
                 ));
             }
@@ -394,6 +404,15 @@ fn classify(x: &Expr, cols: &[Col]) -> Option<ClaimKind> {
             Expr::Col(_, c) => Some(ClaimKind::NotNull(*c)),
             _ => None,
         },
+        // 未設定を許す形。左右どちらに書いてもよい
+        Expr::Bin(BinOp::Or, a, b) => {
+            let (null, cmp) = if matches!(**a, Expr::IsNull(..)) { (a, b) } else { (b, a) };
+            let Expr::IsNull(n, false) = &**null else { return None };
+            match (&**n, classify(cmp, cols)?) {
+                (Expr::Col(_, c), ClaimKind::Cmp(d, op, v)) if *c == d => Some(ClaimKind::NullOr(d, op, v)),
+                _ => None,
+            }
+        }
         Expr::Bin(op, a, b) if op.is_comparison() && *op != BinOp::Ne => {
             let (c, op, v) = match (&**a, &**b) {
                 (Expr::Col(_, c), Expr::Num { value, .. }) => (*c, *op, *value),

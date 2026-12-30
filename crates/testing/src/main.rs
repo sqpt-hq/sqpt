@@ -105,13 +105,13 @@ fn parallel(f: impl Fn() + Sync) {
 
 fn random(count: u64, seed: u64) -> bool {
     let next = AtomicU64::new(0);
-    let kinds: [AtomicU64; 4] = Default::default();
+    let kinds: [AtomicU64; 5] = Default::default();
     let conditional = AtomicU64::new(0);
     let (executed, skipped, compared) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
-    let rounded = AtomicU64::new(0);
+    let (rounded, overflowed, crashed) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
     let failures = Mutex::new(vec![]);
     parallel(|| {
-        let mut duck = duck::Duck::new();
+        let mut duck = duck::Duck::new(true);
         loop {
             let i = next.fetch_add(1, Relaxed);
             if i >= count || failures.lock().unwrap().len() >= 5 {
@@ -124,7 +124,8 @@ fn random(count: u64, seed: u64) -> bool {
                 let k = match p.rels[*r].claims[*n].kind {
                     ClaimKind::Grain(_) => 0,
                     ClaimKind::NotNull(_) => 1,
-                    ClaimKind::Cmp(..) => 2,
+                    ClaimKind::Cmp(..) | ClaimKind::NullOr(..) => 2,
+                    ClaimKind::Implies(..) => 4,
                     _ => 3,
                 };
                 kinds[k].fetch_add(1, Relaxed);
@@ -150,8 +151,21 @@ fn random(count: u64, seed: u64) -> bool {
                         duck.setup(&p);
                     }
                     in_duck += 1;
-                    match duck.compare(&p, &db, 5, &mut rng) {
+                    let mut result = duck.compare(&p, &db, 5, &mut rng);
+                    if result.as_ref().is_err_and(|e| duck::is_internal_error(e)) {
+                        // 最適化を切って全件を照合し直す。それでも失敗すれば問題として扱う
+                        crashed.fetch_add(1, Relaxed);
+                        let mut plain = duck::Duck::new(false);
+                        plain.setup(&p);
+                        result = plain.compare(&p, &db, 100, &mut rng);
+                        // 内部エラーの後の接続は使えない
+                        duck = duck::Duck::new(true);
+                        duck.setup(&p);
+                    }
+                    match result {
                         Ok(n) => compared.fetch_add(n, Relaxed),
+                        // 桁あふれは、黙って違う値にはならず実行時エラーになる
+                        Err(e) if e.starts_with("Out of Range Error: Overflow") => overflowed.fetch_add(1, Relaxed),
                         Err(e) => {
                             failures.lock().unwrap().push(format!(
                                 "【DuckDB と評価器の不一致】\n{e}\n{}",
@@ -183,11 +197,11 @@ fn random(count: u64, seed: u64) -> bool {
     });
     let failures = failures.into_inner().unwrap();
     failures.iter().for_each(|f| println!("{f}\n"));
-    let [g, nn, c, s] = kinds.map(|k| k.into_inner());
+    let [g, nn, c, s, i] = kinds.map(|k| k.into_inner());
     println!("生成 {count} 件（種 {seed}）");
     println!(
-        "証明された契約 {} 件（grain {g} / NOT NULL {nn} / 範囲 {c} / 合計 {s}、うち条件付き {}）",
-        g + nn + c + s,
+        "証明された契約 {} 件（grain {g} / NOT NULL {nn} / 範囲 {c} / 合計 {s} / 含意 {i}、うち条件付き {}）",
+        g + nn + c + s + i,
         conditional.into_inner()
     );
     println!(
@@ -196,7 +210,15 @@ fn random(count: u64, seed: u64) -> bool {
         skipped.into_inner()
     );
     println!("積を丸めて実行したデータ {} 組", rounded.into_inner());
-    println!("DuckDB と照合した表と契約 {} 件", compared.into_inner());
+    println!(
+        "DuckDB と照合した表と契約 {} 件、桁あふれで実行時エラーになったデータ {} 組",
+        compared.into_inner(),
+        overflowed.into_inner()
+    );
+    println!(
+        "DuckDB の内部エラーで、最適化を切って照合し直したデータ {} 組",
+        crashed.into_inner()
+    );
     println!("問題 {} 件", failures.len());
     failures.is_empty()
 }
@@ -233,7 +255,7 @@ fn faults() -> bool {
                     if let Some((r, n)) = violations(&p, &db, &wrong).first() {
                         // DuckDB の積には誤差がないので、丸めの試験は照合できない
                         if rounding.is_none() {
-                            let mut duck = duck::Duck::new();
+                            let mut duck = duck::Duck::new(true);
                             duck.setup(&p);
                             duck.compare(&p, &db, 100, &mut rng).unwrap_or_else(|e| panic!("{e}\n{text}"));
                         }

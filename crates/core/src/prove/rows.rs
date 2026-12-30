@@ -1,0 +1,553 @@
+//! 1行ごとの契約の証明。
+//!
+//! 出力の列を元の式に戻し、`case` と `coalesce` の分岐を1つずつ仮定して、どの分岐でも成り立つことを確かめる。
+//!
+//! 集計クエリでは「1行」は1つのグループを表す。仮定してよいのは、グループのすべての行に共通すること、つまり
+//! GROUP BY のキーと集計結果についての条件だけ。キーの式の中の分岐は、同じグループでも行ごとに違いうるので追わない。
+
+use super::*;
+use crate::eval::compare_constants;
+
+/// 条件がとりうる値
+#[derive(Debug, Clone)]
+pub(super) struct Truth {
+    pub t: bool,
+    pub f: bool,
+    pub n: bool,
+    pub deps: Deps,
+}
+
+impl Truth {
+    fn unknown() -> Truth {
+        Truth {
+            t: true,
+            f: true,
+            n: true,
+            deps: Deps::new(),
+        }
+    }
+    fn only(v: Option<bool>, deps: Deps) -> Truth {
+        Truth {
+            t: v == Some(true),
+            f: v == Some(false),
+            n: v.is_none(),
+            deps,
+        }
+    }
+    /// 必ず真か
+    fn certain(&self) -> bool {
+        self.t && !self.f && !self.n
+    }
+    fn not(self) -> Truth {
+        Truth {
+            t: self.f,
+            f: self.t,
+            ..self
+        }
+    }
+    fn and(self, o: Truth) -> Truth {
+        Truth {
+            t: self.t && o.t,
+            f: self.f || o.f,
+            n: (self.n && (o.n || o.t)) || (o.n && self.t),
+            deps: &self.deps | &o.deps,
+        }
+    }
+}
+
+/// 場合分けの上限
+const MAX_CASES: usize = 256;
+
+fn is_null(x: &Expr, negated: bool) -> Expr {
+    Expr::IsNull(Box::new(x.clone()), negated)
+}
+
+fn compare(op: BinOp, a: &Expr, b: &Expr) -> Expr {
+    Expr::Bin(op, Box::new(a.clone()), Box::new(b.clone()))
+}
+
+fn negate(op: BinOp) -> BinOp {
+    match op {
+        BinOp::Eq => BinOp::Ne,
+        BinOp::Ne => BinOp::Eq,
+        BinOp::Lt => BinOp::Ge,
+        BinOp::Le => BinOp::Gt,
+        BinOp::Gt => BinOp::Le,
+        BinOp::Ge => BinOp::Lt,
+        _ => unreachable!("比較だけ"),
+    }
+}
+
+/// 比較の定数を右に揃える
+fn canonical(e: &Expr) -> Expr {
+    match e {
+        Expr::Bin(op, a, b) if op.is_comparison() && a.is_const() && !b.is_const() => compare(op.flip(), b, a),
+        e => e.clone(),
+    }
+}
+
+impl Prover<'_> {
+    fn know_not_null(&mut self, x: Expr, deps: &Deps) {
+        let d = better(self.not_null.remove(&x), Some(deps.clone())).unwrap();
+        self.not_null.insert(x, d);
+    }
+
+    fn know_range(&mut self, x: &Expr, op: BinOp, v: Dec, deps: &Deps) {
+        let ty = self.ty(x);
+        if matches!(ty, Some(Type::Int | Type::Decimal)) {
+            let r = Range {
+                deps: deps.clone(),
+                ..Range::from_cmp(op, v, ty == Some(Type::Int))
+            };
+            self.ranges.push((x.clone(), r));
+        }
+    }
+
+    /// `e` は真
+    pub(super) fn assume(&mut self, e: &Expr, deps: &Deps) {
+        let e = &canonical(e);
+        match e {
+            Expr::Bin(BinOp::And, a, b) => {
+                self.assume(a, deps);
+                self.assume(b, deps);
+                return;
+            }
+            Expr::Not(x) => return self.assume_false(x, deps),
+            _ => {}
+        }
+        self.truths.push((e.clone(), true, deps.clone()));
+        for x in non_null_if_true(e) {
+            self.know_not_null(x, deps);
+        }
+        match e {
+            Expr::Col(..) => {
+                self.values.insert(e.clone(), (Expr::Bool(true), deps.clone()));
+            }
+            Expr::IsNull(x, false) => {
+                self.nulls.insert((**x).clone(), deps.clone());
+            }
+            Expr::Bin(op, x, c) if op.is_comparison() && c.is_const() => {
+                if let Expr::Num { value, .. } = **c {
+                    self.know_range(x, *op, value, deps);
+                }
+                if *op == BinOp::Eq && self.exact(x, c) {
+                    self.values.insert((**x).clone(), ((**c).clone(), deps.clone()));
+                }
+            }
+            // 未設定を許す形からは、NULL でないときの範囲がわかる
+            Expr::Bin(BinOp::Or, a, b) => {
+                let (null, cmp) = if matches!(**a, Expr::IsNull(..)) { (a, b) } else { (b, a) };
+                if let (Expr::IsNull(n, false), Expr::Bin(op, x, c)) = (&**null, &canonical(cmp))
+                    && let Expr::Num { value, .. } = **c
+                    && op.is_comparison()
+                    && n == x
+                {
+                    self.know_range(x, *op, value, deps);
+                }
+            }
+            Expr::Between(x, lo, hi, false) => {
+                self.assume(&compare(BinOp::Ge, x, lo), deps);
+                self.assume(&compare(BinOp::Le, x, hi), deps);
+            }
+            Expr::In(x, l, false) => {
+                if let [one] = &l[..] {
+                    return self.assume(&compare(BinOp::Eq, x, one), deps);
+                }
+                let v: Option<Vec<Dec>> = l
+                    .iter()
+                    .map(|i| if let Expr::Num { value, .. } = i { Some(*value) } else { None })
+                    .collect();
+                if let Some(v) = v {
+                    self.know_range(x, BinOp::Ge, *v.iter().min().unwrap(), deps);
+                    self.know_range(x, BinOp::Le, *v.iter().max().unwrap(), deps);
+                }
+            }
+            Expr::In(x, l, true) => l.iter().for_each(|i| self.assume(&compare(BinOp::Ne, x, i), deps)),
+            _ => {}
+        }
+    }
+
+    /// `e` は偽（NULL ではない）
+    fn assume_false(&mut self, e: &Expr, deps: &Deps) {
+        let e = &canonical(e);
+        self.truths.push((e.clone(), false, deps.clone()));
+        match e {
+            Expr::Not(x) => self.assume(x, deps),
+            Expr::Bin(BinOp::Or, a, b) => {
+                self.assume_false(a, deps);
+                self.assume_false(b, deps);
+            }
+            Expr::Bin(op, a, b) if op.is_comparison() => self.assume(&compare(negate(*op), a, b), deps),
+            Expr::IsNull(x, n) => self.assume(&is_null(x, !n), deps),
+            Expr::In(x, l, n) => self.assume(&Expr::In(x.clone(), l.clone(), !n), deps),
+            Expr::Between(x, a, b, true) => self.assume(&Expr::Between(x.clone(), a.clone(), b.clone(), false), deps),
+            Expr::Col(..) => {
+                self.values.insert(e.clone(), (Expr::Bool(false), deps.clone()));
+                self.know_not_null(e.clone(), deps);
+            }
+            _ => {}
+        }
+    }
+
+    /// `e` は真ではない（偽か NULL）
+    fn assume_not_true(&mut self, e: &Expr, deps: &Deps) {
+        self.truths.push((canonical(e), false, deps.clone()));
+        if let Expr::Bin(BinOp::Or, a, b) = e {
+            self.assume_not_true(a, deps);
+            self.assume_not_true(b, deps);
+        } else if let Some(d) = self.non_null(e) {
+            // NULL でありえないなら偽
+            self.assume_false(e, &(deps | &d));
+        } else if self.fault == Fault::NotTrueMeansFalse {
+            self.assume_false(e, deps);
+        }
+    }
+
+    /// 後からわかった事実で、前の仮定から言えることを増やす
+    fn settle(&mut self) {
+        let not_true: Vec<_> = self.truths.iter().filter(|(_, is, _)| !is).cloned().collect();
+        for (e, _, deps) in not_true {
+            if let Some(d) = self.non_null(&e) {
+                self.assume_false(&e, &(&deps | &d));
+            }
+        }
+        self.apply_upstream();
+    }
+
+    /// 上流の1行ごとの契約を、参照している表の行に当てはめる
+    pub(super) fn apply_upstream(&mut self) {
+        for t in 0..self.facts.len() {
+            // LEFT JOIN で相手がない行は全列 NULL になり、上流の契約を満たすとは限らない
+            if self.is_left(t) && self.fault != Fault::LeftKeepsRowContracts {
+                continue;
+            }
+            let here = |e: &Expr| e.replace(&|x| if let Expr::Col(_, c) = x { Some(Expr::Col(t, *c)) } else { None });
+            for (when, then, deps) in &self.facts[t].rows {
+                let mut deps = deps.clone();
+                if let Some(a) = when {
+                    let truth = self.truth(&here(a));
+                    if !truth.certain() {
+                        continue;
+                    }
+                    deps.extend(truth.deps);
+                }
+                self.assume(&here(then), &deps);
+            }
+        }
+    }
+
+    fn known_null(&self, e: &Expr) -> Option<Deps> {
+        if *e == Expr::Null {
+            Some(Deps::new())
+        } else {
+            self.nulls.get(e).cloned()
+        }
+    }
+
+    fn value(&self, e: &Expr) -> Option<(Expr, Deps)> {
+        if e.is_const() {
+            Some((e.clone(), Deps::new()))
+        } else {
+            self.values.get(e).cloned()
+        }
+    }
+
+    fn compare_truth(&self, op: BinOp, a: &Expr, b: &Expr) -> Truth {
+        if let Some(d) = self.known_null(a).or_else(|| self.known_null(b)) {
+            return Truth::only(None, d);
+        }
+        if let (Some((x, d)), Some((y, e))) = (self.value(a), self.value(b)) {
+            return Truth::only(compare_constants(op, &x, &y), &d | &e);
+        }
+        let mut out = Truth::unknown();
+        if let Expr::Num { value, .. } = b
+            && matches!(self.ty(a), Some(Type::Int | Type::Decimal))
+        {
+            let r = self.range(a);
+            let implied = |op: BinOp| match op {
+                BinOp::Ne => r.implies(BinOp::Lt, *value) || r.implies(BinOp::Gt, *value),
+                op => r.implies(op, *value),
+            };
+            if implied(op) {
+                out.f = false;
+                out.deps.extend(r.deps.iter().copied());
+            }
+            if implied(negate(op)) {
+                out.t = false;
+                out.deps.extend(r.deps.iter().copied());
+            }
+        }
+        out
+    }
+
+    /// 条件がとりうる値。わからなければ広めに答える
+    pub(super) fn truth(&self, e: &Expr) -> Truth {
+        let e = &canonical(e);
+        let any = |op: BinOp, x: &Expr, l: &[Expr]| {
+            l.iter()
+                .map(|i| self.truth(&compare(op, x, i)).not())
+                .reduce(Truth::and)
+                .expect("1つ以上")
+                .not()
+        };
+        let mut out = match e {
+            Expr::Bool(b) => Truth::only(Some(*b), Deps::new()),
+            Expr::Null => Truth::only(None, Deps::new()),
+            Expr::Not(x) => self.truth(x).not(),
+            Expr::Bin(BinOp::And, a, b) => self.truth(a).and(self.truth(b)),
+            Expr::Bin(BinOp::Or, a, b) => self.truth(a).not().and(self.truth(b).not()).not(),
+            Expr::Bin(op, a, b) if op.is_comparison() => self.compare_truth(*op, a, b),
+            Expr::IsNull(x, negated) => {
+                let r = if let Some(d) = self.non_null(x) {
+                    Truth::only(Some(false), d)
+                } else if let Some(d) = self.known_null(x) {
+                    Truth::only(Some(true), d)
+                } else {
+                    Truth {
+                        n: false,
+                        ..Truth::unknown()
+                    }
+                };
+                if *negated { r.not() } else { r }
+            }
+            Expr::In(x, l, negated) => {
+                let r = any(BinOp::Eq, x, l);
+                if *negated { r.not() } else { r }
+            }
+            Expr::Between(x, a, b, negated) => {
+                let r = self.truth(&compare(BinOp::Ge, x, a)).and(self.truth(&compare(BinOp::Le, x, b)));
+                if *negated { r.not() } else { r }
+            }
+            e => match self.value(e) {
+                Some((Expr::Bool(b), d)) => Truth::only(Some(b), d),
+                _ => Truth::unknown(),
+            },
+        };
+        for (x, is_true, deps) in &self.truths {
+            if x == e {
+                if *is_true && (out.f || out.n) {
+                    out.f = false;
+                    out.n = false;
+                    out.deps.extend(deps.iter().copied());
+                } else if !is_true && out.t {
+                    out.t = false;
+                    out.deps.extend(deps.iter().copied());
+                }
+            }
+        }
+        if out.n
+            && let Some(d) = self.non_null(e)
+        {
+            out.n = false;
+            out.deps.extend(d);
+        }
+        out
+    }
+
+    /// `case` の結果になりうる式。None は else がないときの NULL
+    pub(super) fn reachable<'e>(&self, whens: &'e [(Expr, Expr)], els: &'e Option<Box<Expr>>) -> (Vec<Option<&'e Expr>>, Deps) {
+        let mut out = vec![];
+        let mut deps = Deps::new();
+        for (c, v) in whens {
+            let truth = self.truth(c);
+            if truth.t {
+                out.push(Some(v));
+            }
+            let certain = truth.certain();
+            if !truth.t || certain {
+                deps.extend(truth.deps);
+            }
+            if certain {
+                return (out, deps);
+            }
+        }
+        out.push(els.as_deref());
+        (out, deps)
+    }
+
+    /// 分岐のある部分式のうち、場合分けしてよいもの
+    fn branching(&self, e: &Expr) -> Option<Expr> {
+        if self.q.group_by.contains(e) && self.fault != Fault::SplitsGroupKeys {
+            return None;
+        }
+        match e {
+            Expr::Agg(..) => None,
+            // 浮動小数の式の分岐が decimal だと、分岐に置き換えたときに比較の意味が変わる（丸めが消える）
+            Expr::Case(..) | Expr::Coalesce(_) if self.ty(e) != Some(Type::Float) => Some(e.clone()),
+            e => e.children().into_iter().find_map(|c| self.branching(c)),
+        }
+    }
+
+    /// すべての行で、`when` が真なら `target`（NULL でない / 比較が成り立つ）が成り立つか
+    pub(super) fn row_claim(&self, when: Option<&Expr>, target: &ClaimKind) -> Result<Deps, Vec<String>> {
+        let (ClaimKind::NotNull(i) | ClaimKind::Cmp(i, ..) | ClaimKind::NullOr(i, ..)) = target else {
+            return Err(vec!["この形の契約は証明の対象外です".into()]);
+        };
+        let when = when.map(|a| {
+            a.replace(&|x| {
+                if let Expr::Col(_, c) = x {
+                    Some(self.q.items[*c].clone())
+                } else {
+                    None
+                }
+            })
+        });
+        let mut budget = MAX_CASES;
+        self.split(when, self.q.items[*i].clone(), target, &mut vec![], &mut budget)
+    }
+
+    fn split(
+        &self,
+        when: Option<Expr>,
+        value: Expr,
+        target: &ClaimKind,
+        path: &mut Vec<String>,
+        budget: &mut usize,
+    ) -> Result<Deps, Vec<String>> {
+        let Some(branch) = when.as_ref().and_then(|a| self.branching(a)).or_else(|| self.branching(&value)) else {
+            if *budget == 0 {
+                return Err(vec![format!("case と coalesce の場合分けが多すぎます（上限 {MAX_CASES} 通り）")]);
+            }
+            *budget -= 1;
+            return self.leaf(when, &value, target, path);
+        };
+        // (この分岐の前提になる「真でない」条件, 真である条件, 結果)
+        let cases: Vec<(Vec<Expr>, Option<Expr>, Expr)> = match &branch {
+            Expr::Case(whens, els) => {
+                let before = |n: usize| whens[..n].iter().map(|w| w.0.clone()).collect();
+                let mut v: Vec<_> = whens
+                    .iter()
+                    .enumerate()
+                    .map(|(n, (c, v))| (before(n), Some(c.clone()), v.clone()))
+                    .collect();
+                v.push((before(whens.len()), None, els.as_deref().cloned().unwrap_or(Expr::Null)));
+                v
+            }
+            Expr::Coalesce(l) => {
+                let rest = match &l[1..] {
+                    [] => Expr::Null,
+                    [one] => one.clone(),
+                    more => Expr::Coalesce(more.to_vec()),
+                };
+                vec![
+                    (vec![], Some(is_null(&l[0], true)), l[0].clone()),
+                    (vec![], Some(is_null(&l[0], false)), rest),
+                ]
+            }
+            _ => unreachable!("分岐のある式だけ"),
+        };
+        let mut deps = Deps::new();
+        for (n, (not_true, is_true, result)) in cases.into_iter().enumerate() {
+            if n > 0 && self.fault == Fault::FirstBranchOnly {
+                break;
+            }
+            let mut p = self.clone();
+            let mut skip = false;
+            for c in &not_true {
+                let truth = p.truth(c);
+                if truth.certain() {
+                    // 前の条件が必ず真なら、この分岐には来ない
+                    deps.extend(truth.deps);
+                    skip = true;
+                    break;
+                }
+                p.assume_not_true(c, &Deps::new());
+            }
+            if skip {
+                continue;
+            }
+            let label = match &is_true {
+                Some(c) => {
+                    let truth = p.truth(c);
+                    if !truth.t {
+                        deps.extend(truth.deps); // この分岐には来ない
+                        continue;
+                    }
+                    p.assume(c, &Deps::new());
+                    format!("`{}` のとき", self.p.show(self.q, c))
+                }
+                None => match &not_true[..] {
+                    [one] => format!("`{}` でないとき", self.p.show(self.q, one)),
+                    all => {
+                        let all: Vec<_> = all.iter().map(|c| format!("`{}`", self.p.show(self.q, c))).collect();
+                        format!("{} のどれでもないとき", all.join("、"))
+                    }
+                },
+            };
+            p.settle();
+            let put = |e: &Expr| e.replace(&|x| (*x == branch).then(|| result.clone()));
+            // 同じ条件の case が並ぶときに、同じ説明を繰り返さない
+            let repeated = path.contains(&label);
+            if !repeated {
+                path.push(label);
+            }
+            deps.extend(p.split(when.as_ref().map(put), put(&value), target, path, budget)?);
+            if !repeated {
+                path.pop();
+            }
+        }
+        Ok(deps)
+    }
+
+    fn leaf(&self, when: Option<Expr>, value: &Expr, target: &ClaimKind, path: &[String]) -> Result<Deps, Vec<String>> {
+        let mut p = self.clone();
+        let mut path = path.to_vec();
+        if let Some(a) = &when {
+            let truth = p.truth(a);
+            if !truth.t {
+                return Ok(truth.deps); // 左の条件が真にならないので対象外
+            }
+            p.assume(a, &Deps::new());
+            p.settle();
+            p.settle();
+            if !truth.certain() {
+                path.push(format!("`{}` のとき", self.p.show(self.q, a)));
+            }
+        }
+        let show = self.p.show(self.q, value);
+        let place = if path.is_empty() {
+            String::new()
+        } else {
+            format!("{}、", path.join("、"))
+        };
+        let not_null = || {
+            p.non_null(value).ok_or_else(|| {
+                let what = if *value == Expr::Null {
+                    "結果は NULL です".into()
+                } else {
+                    format!("`{show}` は NULL になりえます{}", p.null_hint(value))
+                };
+                vec![format!("{place}{what}")]
+            })
+        };
+        let range = |i: usize, op: BinOp, v: Dec| {
+            let r = p.range(value);
+            if r.implies(op, v) {
+                return Ok(r.deps);
+            }
+            let column = &p.p.query_col_ty(p.q);
+            let out = p.q.items[i].ty(column);
+            Err(vec![if out == Some(Type::Float) {
+                "浮動小数（割り算と avg の結果）の範囲は、丸め誤差があるので証明しません".to_string()
+            } else {
+                format!("{place}`{show}` についてわかる範囲は {} です", range_text(&r))
+            }])
+        };
+        match target {
+            ClaimKind::NotNull(_) => not_null(),
+            ClaimKind::NullOr(i, op, v) => range(*i, *op, *v),
+            ClaimKind::Cmp(i, op, v) => {
+                let r = range(*i, *op, *v)?;
+                if self.fault == Fault::ComparisonIgnoresNull {
+                    return Ok(r);
+                }
+                let n = not_null().map_err(|mut why| {
+                    why.push("比較の契約では、NULL（未設定）は違反です。許すなら `列 is null or 列 >= 0` の形で書いてください".into());
+                    why
+                })?;
+                Ok(&r | &n)
+            }
+            _ => unreachable!("row_claim で確認済み"),
+        }
+    }
+}

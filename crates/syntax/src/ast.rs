@@ -87,6 +87,8 @@ pub struct Grain {
 
 #[derive(Debug, Clone)]
 pub struct Claim {
+    /// `A implies B` の A
+    pub when: Option<Expr>,
     pub expr: Expr,
     /// `tested ... because '理由'` の理由。`ensures` なら None
     pub tested: Option<String>,

@@ -43,13 +43,22 @@ fn emitter(p: &Program) -> Emitter<'_> {
     }
 }
 
+/// DuckDB の内部のエラー（SQL の誤りや、結果の違いではない）
+pub fn is_internal_error(e: &str) -> bool {
+    e.starts_with("INTERNAL Error") || e.starts_with("Invalid Error: unordered_map")
+}
+
 impl Duck {
-    pub fn new() -> Duck {
+    /// `optimize` が偽なら、最適化をすべて切る
+    pub fn new(optimize: bool) -> Duck {
         let c = Connection::open_in_memory().expect("DuckDB を開く");
         // DuckDB 2.0.1 は、結合した後の sum を HAVING などで絞ると、この最適化が誤って行を消すことがある。
         // 最小の例は docs/duckdb-sum-statistics.sql。直った版に上げたら、この設定を外す
         c.execute_batch("set threads = 1; set disabled_optimizers = 'statistics_propagation'; create schema raw;")
             .unwrap();
+        if !optimize {
+            c.execute_batch("pragma disable_optimizer;").unwrap();
+        }
         Duck { c }
     }
 

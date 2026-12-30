@@ -3,10 +3,13 @@
 //! 最重要の性質は健全性: 「証明済み」とした契約は、前提を満たすどのデータでも破れてはならない。
 //! 迷ったら未証明にする。前提にしてよいのは、source の宣言、証明済みの契約、`tested` の契約だけ。
 
+mod rows;
+
 use crate::ir::*;
 use ensuresql_syntax::ast::{AggFunc, BinOp, JoinKind, Type};
 use ensuresql_syntax::{Dec, Round};
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::rc::Rc;
 
 /// 証明が頼っている `tested` の契約（表, 契約の番号）。空なら無条件の証明。
 pub type Deps = BTreeSet<(RelId, usize)>;
@@ -61,6 +64,16 @@ pub enum Fault {
     SumIgnoresDistinct,
     /// decimal 同士の積が丸められることを無視する
     IgnoresRounding,
+    /// 前の分岐の条件が真でないことを、偽とみなす（NULL を忘れる）
+    NotTrueMeansFalse,
+    /// LEFT JOIN の右側にも、上流の1行ごとの契約を当てはめる
+    LeftKeepsRowContracts,
+    /// case と coalesce の最初の分岐だけを確かめる
+    FirstBranchOnly,
+    /// GROUP BY のキーの式の中の分岐を、グループ全体で共通とみなす
+    SplitsGroupKeys,
+    /// 比較の契約で NULL を合格とみなす
+    ComparisonIgnoresNull,
     /// 未証明の契約を後続の前提に使う
     UsesUnproven,
 }
@@ -85,6 +98,11 @@ impl Fault {
         Fault::SumIgnoresFanout,
         Fault::SumIgnoresDistinct,
         Fault::IgnoresRounding,
+        Fault::NotTrueMeansFalse,
+        Fault::LeftKeepsRowContracts,
+        Fault::FirstBranchOnly,
+        Fault::SplitsGroupKeys,
+        Fault::ComparisonIgnoresNull,
         Fault::UsesUnproven,
     ];
 }
@@ -108,6 +126,12 @@ impl Range {
             hi: None,
             empty: false,
             deps: Deps::new(),
+        }
+    }
+    fn empty() -> Range {
+        Range {
+            empty: true,
+            ..Range::any()
         }
     }
     fn point(v: Dec) -> Range {
@@ -292,6 +316,8 @@ impl Range {
 /// 後続の証明で前提にしてよい、表の性質
 #[derive(Debug, Clone, Default)]
 struct Facts {
+    /// すべての行で成り立つ条件。(`implies` の左側, 真である条件, 前提)。列は `Col(0, 列番号)`
+    rows: Vec<(Option<Expr>, Expr, Deps)>,
     grains: Vec<(Vec<usize>, Deps)>,
     cols: Vec<ColFacts>,
 }
@@ -388,6 +414,7 @@ fn strict(e: &Expr) -> HashSet<Expr> {
 
 // ---------------------------------------------------------------- クエリの証明
 
+#[derive(Clone)]
 struct Prover<'a> {
     p: &'a Program,
     q: &'a Query,
@@ -395,11 +422,18 @@ struct Prover<'a> {
     /// decimal 同士の積が丸められる桁（方言による）
     product_scale: Option<u32>,
     fault: Fault,
-    /// WHERE / INNER JOIN / HAVING から NULL でないとわかる式
-    not_null: HashSet<Expr>,
-    /// WHERE / INNER JOIN / HAVING からわかる式の範囲
+    /// ここから下は、WHERE / INNER JOIN / HAVING、上流の契約、場合分けの仮定からわかること。
+    /// NULL でない式
+    not_null: HashMap<Expr, Deps>,
+    /// 必ず NULL の式
+    nulls: HashMap<Expr, Deps>,
+    /// 式の範囲
     ranges: Vec<(Expr, Range)>,
-    fds: Vec<Fd>,
+    /// 値が1つに決まっている式
+    values: HashMap<Expr, (Expr, Deps)>,
+    /// 真である条件と、真ではない条件
+    truths: Vec<(Expr, bool, Deps)>,
+    fds: Rc<Vec<Fd>>,
 }
 
 impl<'a> Prover<'a> {
@@ -410,11 +444,18 @@ impl<'a> Prover<'a> {
             facts: q.tables.iter().map(|t| &all[t.rel]).collect(),
             product_scale,
             fault,
-            not_null: HashSet::new(),
+            not_null: HashMap::new(),
+            nulls: HashMap::new(),
             ranges: vec![],
-            fds: vec![],
+            values: HashMap::new(),
+            truths: vec![],
+            fds: Rc::new(vec![]),
         };
-        s.collect_conditions();
+        for e in s.row_conditions().into_iter().chain(&q.having) {
+            s.assume(e, &Deps::new());
+        }
+        s.apply_upstream();
+        s.apply_upstream();
         s.collect_fds();
         s
     }
@@ -437,48 +478,6 @@ impl<'a> Prover<'a> {
             .chain(&q.where_)
             .flat_map(Expr::conjuncts)
             .collect()
-    }
-
-    fn collect_conditions(&mut self) {
-        for e in self
-            .row_conditions()
-            .into_iter()
-            .chain(self.q.having.iter().flat_map(Expr::conjuncts))
-        {
-            self.not_null.extend(non_null_if_true(e));
-            let mut add = |x: &Expr, op: BinOp, v: Dec| {
-                let ty = x.ty(&self.p.query_col_ty(self.q));
-                if matches!(ty, Some(Type::Int | Type::Decimal)) {
-                    self.ranges.push((x.clone(), Range::from_cmp(op, v, ty == Some(Type::Int))));
-                }
-            };
-            match e {
-                Expr::Bin(op, a, b) if op.is_comparison() => match (&**a, &**b) {
-                    (x, Expr::Num { value, .. }) => add(x, *op, *value),
-                    (Expr::Num { value, .. }, x) => add(x, op.flip(), *value),
-                    _ => {}
-                },
-                Expr::Between(x, a, b, false) => {
-                    if let Expr::Num { value, .. } = **a {
-                        add(x, BinOp::Ge, value);
-                    }
-                    if let Expr::Num { value, .. } = **b {
-                        add(x, BinOp::Le, value);
-                    }
-                }
-                Expr::In(x, l, false) => {
-                    let v: Option<Vec<Dec>> = l
-                        .iter()
-                        .map(|i| if let Expr::Num { value, .. } = i { Some(*value) } else { None })
-                        .collect();
-                    if let Some(v) = v {
-                        add(x, BinOp::Ge, *v.iter().min().unwrap());
-                        add(x, BinOp::Le, *v.iter().max().unwrap());
-                    }
-                }
-                _ => {}
-            }
-        }
     }
 
     /// 等式の両辺が、従属関係に使えるほど確かに「同じ値」になるか
@@ -618,7 +617,7 @@ impl<'a> Prover<'a> {
                 });
             }
         }
-        self.fds = fds;
+        self.fds = Rc::new(fds);
     }
 
     fn all(c: &Closure, want: impl IntoIterator<Item = Attr>) -> Option<Deps> {
@@ -705,8 +704,8 @@ impl<'a> Prover<'a> {
 
     /// 4.2: NULL でありえないか
     fn non_null(&self, e: &Expr) -> Option<Deps> {
-        if self.not_null.contains(e) {
-            return Some(Deps::new());
+        if let Some(d) = self.not_null.get(e) {
+            return Some(d.clone());
         }
         let all = |es: Vec<&Expr>| es.into_iter().try_fold(Deps::new(), |d, x| Some(&d | &self.non_null(x)?));
         match e {
@@ -716,8 +715,14 @@ impl<'a> Prover<'a> {
             Expr::Null | Expr::Bin(BinOp::Div, ..) => None,
             Expr::Neg(_) | Expr::Not(_) | Expr::Bin(..) | Expr::In(..) | Expr::Between(..) => all(e.children()),
             Expr::Coalesce(l) => l.iter().fold(None, |d, x| better(d, self.non_null(x))),
-            Expr::Case(_, None) if self.fault != Fault::CaseIgnoresMissingElse => None,
-            Expr::Case(w, els) => all(w.iter().map(|(_, v)| v).chain(els.as_deref()).collect()),
+            Expr::Case(w, els) => {
+                let (values, deps) = self.reachable(w, els);
+                values.into_iter().try_fold(deps, |d, v| match v {
+                    Some(v) => Some(&d | &self.non_null(v)?),
+                    None if self.fault == Fault::CaseIgnoresMissingElse => Some(d),
+                    None => None,
+                })
+            }
             Expr::Agg(AggFunc::Count, ..) => Some(Deps::new()),
             // GROUP BY がなければ、0行のとき NULL になる
             Expr::Agg(..) if self.q.group_by.is_empty() && self.fault != Fault::GlobalAggregateNotNull => None,
@@ -754,13 +759,17 @@ impl<'a> Prover<'a> {
                 }
             }
             Expr::Coalesce(l) => l.iter().map(|x| self.range(x)).reduce(Range::hull).unwrap_or(Range::any()),
-            Expr::Case(w, els) => w
-                .iter()
-                .map(|(_, v)| v)
-                .chain(els.as_deref())
-                .map(|x| self.range(x))
-                .reduce(Range::hull)
-                .unwrap_or(Range::any()),
+            Expr::Case(w, els) => {
+                let (values, deps) = self.reachable(w, els);
+                let mut r = values
+                    .into_iter()
+                    .flatten()
+                    .map(|v| self.range(v))
+                    .reduce(Range::hull)
+                    .unwrap_or(Range::empty());
+                r.deps.extend(deps);
+                r
+            }
             Expr::Agg(AggFunc::Count, _, a) => {
                 // グループには1行以上ある。数える値が NULL でなければ1以上
                 let one = if self.fault == Fault::CountAtLeastOne {
@@ -860,31 +869,20 @@ impl<'a> Prover<'a> {
                 }
             })
             .collect();
-        Facts { grains: vec![], cols }
+        Facts {
+            rows: vec![],
+            grains: vec![],
+            cols,
+        }
     }
 
-    fn claim(&self, rel: &Rel, derived: &Facts, kind: &ClaimKind) -> Outcome {
-        let q = self.q;
+    fn claim(&self, kind: &ClaimKind) -> Outcome {
         let proven = |d: Option<Deps>, why: Vec<String>| d.map_or(Outcome::Unproven(why), Outcome::Proven);
+        let row = |when, k| self.row_claim(when, k).map_or_else(Outcome::Unproven, Outcome::Proven);
         match kind {
             ClaimKind::Grain(g) => proven(self.grain(g), self.grain_reasons(g)),
-            ClaimKind::NotNull(i) => {
-                let show = self.p.show(q, &q.items[*i]);
-                proven(
-                    derived.cols[*i].not_null.clone(),
-                    vec![format!("`{show}` は NULL になりえます{}", self.null_hint(&q.items[*i]))],
-                )
-            }
-            ClaimKind::Cmp(i, op, v) => {
-                let r = &derived.cols[*i].range;
-                let ok = rel.cols[*i].ty != Type::Float && r.implies(*op, *v);
-                let why = if rel.cols[*i].ty == Type::Float {
-                    "浮動小数（割り算と avg の結果）の範囲は、丸め誤差があるので証明しません".to_string()
-                } else {
-                    format!("`{}` についてわかる範囲は {} です", self.p.show(q, &q.items[*i]), range_text(r))
-                };
-                proven(ok.then(|| r.deps.clone()), vec![why])
-            }
+            ClaimKind::NotNull(_) | ClaimKind::Cmp(..) | ClaimKind::NullOr(..) => row(None, kind),
+            ClaimKind::Implies(a, k) => row(Some(a), k),
             ClaimKind::SumEq(i, t, j) => {
                 let (v, mut why) = self.totals(*i);
                 let d = v
@@ -972,7 +970,7 @@ pub fn prove_with(p: &Program, product_scale: Option<u32>, fault: Fault) -> Proo
                         if c.tested.is_some() {
                             Outcome::Tested
                         } else {
-                            prover.claim(rel, &derived, &c.kind)
+                            prover.claim(&c.kind)
                         }
                     })
                     .collect();
@@ -999,24 +997,35 @@ pub fn prove_with(p: &Program, product_scale: Option<u32>, fault: Fault) -> Proo
     proof
 }
 
+/// 証明済みか `tested` の契約を、後続の証明の前提に加える
 fn assume(rel: &Rel, f: &mut Facts, kind: &ClaimKind, deps: Deps) {
-    match kind {
-        ClaimKind::Grain(g) => f.grains.push((g.clone(), deps)),
-        ClaimKind::NotNull(i) => f.cols[*i].not_null = better(f.cols[*i].not_null.take(), Some(deps)),
-        ClaimKind::Cmp(i, op, v) if rel.cols[*i].ty != Type::Float => {
+    let mut range = |i: usize, op: BinOp, v: Dec| {
+        if rel.cols[i].ty != Type::Float {
             let r = Range {
-                deps,
-                ..Range::from_cmp(*op, *v, rel.cols[*i].ty == Type::Int)
+                deps: deps.clone(),
+                ..Range::from_cmp(op, v, rel.cols[i].ty == Type::Int)
             };
-            f.cols[*i].range.meet(&r);
+            f.cols[i].range.meet(&r);
         }
-        ClaimKind::SumEq(i, t, j) => f.cols[*i].totals.push(((*t, *j), deps)),
-        ClaimKind::Cmp(..) | ClaimKind::Row(_) => {}
+    };
+    match kind {
+        ClaimKind::Grain(g) => return f.grains.push((g.clone(), deps)),
+        ClaimKind::SumEq(i, t, j) => return f.cols[*i].totals.push(((*t, *j), deps)),
+        // LEFT JOIN の右側でも、NULL でないときの範囲は使える
+        ClaimKind::Cmp(i, op, v) | ClaimKind::NullOr(i, op, v) => range(*i, *op, *v),
+        ClaimKind::NotNull(_) | ClaimKind::Implies(..) | ClaimKind::Row(_) => {}
+    }
+    if let ClaimKind::NotNull(i) | ClaimKind::Cmp(i, ..) = kind {
+        f.cols[*i].not_null = better(f.cols[*i].not_null.take(), Some(deps.clone()));
+    }
+    if let Some(e) = kind.row_condition() {
+        f.rows.push((kind.when().cloned(), e, deps));
     }
 }
 
 fn source_facts(rel: &Rel, grain: &Option<Vec<usize>>, not_null: &[bool], checks: &[Expr]) -> Facts {
     let mut f = Facts {
+        rows: vec![],
         grains: grain.iter().map(|g| (g.clone(), Deps::new())).collect(),
         cols: not_null
             .iter()

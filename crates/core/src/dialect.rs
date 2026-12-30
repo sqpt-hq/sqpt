@@ -297,10 +297,8 @@ pub fn check(p: &Program, d: &dyn Dialect, schema: Option<&str>) -> Vec<Diagnost
     for rel in &p.rels {
         let mut exprs: Vec<&Expr> = vec![];
         for c in &rel.claims {
-            match &c.kind {
-                ClaimKind::Row(e) => problems(e, d).into_iter().for_each(|m| errors.push(Diagnostic::new(c.span, m))),
-                ClaimKind::Cmp(_, _, v) if v.scale() > d.max_scale() => errors.push(Diagnostic::new(c.span, scale_error(d))),
-                _ => {}
+            for e in c.kind.row_condition().iter().chain(c.kind.when()) {
+                errors.extend(problems(e, d).into_iter().map(|m| Diagnostic::new(c.span, m)));
             }
         }
         match &rel.kind {

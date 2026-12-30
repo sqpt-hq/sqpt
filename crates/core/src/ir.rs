@@ -96,10 +96,15 @@ pub struct Claim {
 pub enum ClaimKind {
     Grain(Vec<usize>),
     NotNull(usize),
+    /// 値があり、比較が成り立つ
     Cmp(usize, BinOp, Dec),
+    /// `列 is null or 列 >= 0`: 未設定（NULL）か、比較が成り立つ
+    NullOr(usize, BinOp, Dec),
+    /// 左の条件が真の行では、右の契約が成り立つ。左が偽か NULL の行は対象外
+    Implies(Expr, Box<ClaimKind>),
     /// sum(出力列) = sum(参照元.列)
     SumEq(usize, RelId, usize),
-    /// 1行ごとの任意の条件（`tested` だけ）。列は `Col(0, 列番号)`
+    /// 1行ごとの任意の条件が真（`tested` だけ）。列は `Col(0, 列番号)`
     Row(Expr),
 }
 
@@ -126,7 +131,53 @@ pub enum Expr {
     Agg(AggFunc, bool, Option<Box<Expr>>),
 }
 
+impl ClaimKind {
+    /// 1行ごとの契約なら、すべての行で真になるべき条件（`implies` の右側だけ）。列は `Col(0, 列番号)`
+    pub fn row_condition(&self) -> Option<Expr> {
+        let col = |c: &usize| Box::new(Expr::Col(0, *c));
+        let cmp = |c: &usize, op: &BinOp, v: &Dec| {
+            let v = Expr::Num {
+                value: *v,
+                decimal: !v.is_int(),
+            };
+            Expr::Bin(*op, col(c), Box::new(v))
+        };
+        Some(match self {
+            ClaimKind::Grain(_) | ClaimKind::SumEq(..) => return None,
+            ClaimKind::NotNull(c) => Expr::IsNull(col(c), true),
+            ClaimKind::Cmp(c, op, v) => cmp(c, op, v),
+            ClaimKind::NullOr(c, op, v) => Expr::Bin(BinOp::Or, Box::new(Expr::IsNull(col(c), false)), Box::new(cmp(c, op, v))),
+            ClaimKind::Implies(_, k) => return k.row_condition(),
+            ClaimKind::Row(e) => e.clone(),
+        })
+    }
+    /// `implies` の左側
+    pub fn when(&self) -> Option<&Expr> {
+        if let ClaimKind::Implies(a, _) = self { Some(a) } else { None }
+    }
+}
+
 impl Expr {
+    /// 部分式を置き換える。`f` が None を返したら中を見る
+    pub fn replace(&self, f: &impl Fn(&Expr) -> Option<Expr>) -> Expr {
+        if let Some(x) = f(self) {
+            return x;
+        }
+        let go = |e: &Expr| Box::new(e.replace(f));
+        let list = |l: &[Expr]| l.iter().map(|e| e.replace(f)).collect();
+        match self {
+            Expr::Col(..) | Expr::Num { .. } | Expr::Str(_) | Expr::Date(_) | Expr::Bool(_) | Expr::Null => self.clone(),
+            Expr::Neg(e) => Expr::Neg(go(e)),
+            Expr::Not(e) => Expr::Not(go(e)),
+            Expr::Bin(op, a, b) => Expr::Bin(*op, go(a), go(b)),
+            Expr::IsNull(e, n) => Expr::IsNull(go(e), *n),
+            Expr::In(e, l, n) => Expr::In(go(e), list(l), *n),
+            Expr::Between(a, b, c, n) => Expr::Between(go(a), go(b), go(c), *n),
+            Expr::Coalesce(l) => Expr::Coalesce(list(l)),
+            Expr::Case(w, e) => Expr::Case(w.iter().map(|(a, b)| (a.replace(f), b.replace(f))).collect(), e.as_deref().map(go)),
+            Expr::Agg(g, d, a) => Expr::Agg(*g, *d, a.as_deref().map(go)),
+        }
+    }
     pub fn children(&self) -> Vec<&Expr> {
         match self {
             Expr::Col(..) | Expr::Num { .. } | Expr::Str(_) | Expr::Date(_) | Expr::Bool(_) | Expr::Null => vec![],

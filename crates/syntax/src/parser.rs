@@ -45,6 +45,7 @@ const RESERVED: &[&str] = &[
     "ensures",
     "tested",
     "because",
+    "implies",
     "natural",
     "using",
     "exists",
@@ -315,6 +316,22 @@ impl Parser<'_> {
         Ok(s)
     }
 
+    /// `B` または `A implies B`
+    fn claim(&mut self) -> Result<(Option<Expr>, Expr)> {
+        let e = self.expr()?;
+        if !self.eat("implies") {
+            return Ok((None, e));
+        }
+        let then = self.expr()?;
+        if self.at("implies") {
+            return Err(Diagnostic::new(
+                self.peek().span,
+                "`implies` を続けて書くことはできません。契約を分けてください",
+            ));
+        }
+        Ok((Some(e), then))
+    }
+
     fn contract(&mut self) -> Result<Contract> {
         let mut grain = None;
         let mut claims = vec![];
@@ -338,16 +355,18 @@ impl Parser<'_> {
                     span: start.to(self.prev_span()),
                 });
             } else if self.eat("ensures") {
-                let expr = self.expr()?;
+                let (when, expr) = self.claim()?;
                 claims.push(Claim {
+                    when,
                     expr,
                     tested: None,
                     span: start.to(self.prev_span()),
                 });
             } else if self.eat("tested") {
-                let expr = self.expr()?;
+                let (when, expr) = self.claim()?;
                 let reason = self.because()?;
                 claims.push(Claim {
+                    when,
                     expr,
                     tested: Some(reason),
                     span: start.to(self.prev_span()),

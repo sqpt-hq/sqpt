@@ -197,6 +197,16 @@ impl Gen<'_> {
                 )
             }
             4 if t == Type::Int => (format!("-{c}"), t),
+            // 分類のラベルを付ける形
+            9 => (
+                format!(
+                    "case when {} then 'a' when {} then 'b' else '' end",
+                    self.condition(cols),
+                    self.condition(cols)
+                ),
+                Type::Text,
+            ),
+            10 => (format!("case when {} then 0 else 1 end", self.condition(cols)), Type::Int),
             5 if t.is_numeric() => (format!("{c} / 2"), Type::Float),
             6 | 7 | 8 if t == Type::Decimal => {
                 let (d, _) = self.column(cols, Some(t)).unwrap();
@@ -258,6 +268,24 @@ impl Gen<'_> {
                 from += &format!(" and {}", self.condition(&cols));
             }
         }
+        // キーの case が、違う条件で同じ値を返す形。1つのグループに、違う分岐の行が混ざる
+        let ints: Vec<Column> = cols.iter().filter(|c| c.1 == Type::Int).cloned().collect();
+        if !ints.is_empty() && self.rng.chance(5) {
+            let c = self.rng.pick(&ints).0.clone();
+            let key = format!("case when {c} > {} then 1 when {c} < {} then 1 else 0 end", self.num(), self.num());
+            let out: Vec<Column> = ["c0", "c1", "c2"].map(|n| (n.to_string(), Type::Int)).to_vec();
+            let sql = format!("select {key} as c0, min({c}) as c1, max({c}) as c2 {from} group by {key}");
+            let contract = self.contract(&out, &[]);
+            return (
+                Table {
+                    name,
+                    cols: out,
+                    bases: vec![],
+                },
+                contract,
+                sql,
+            );
+        }
         // 結合した側の列だけを選ぶ形も作る
         let usable = if self.rng.chance(25) { last } else { cols.clone() };
         let mut items: Vec<Column> = vec![];
@@ -311,7 +339,7 @@ impl Gen<'_> {
                 let mut keys = vec![];
                 for _ in 0..1 + self.rng.below(2) {
                     let k = self.value(&usable);
-                    if k.0.starts_with('t') || k.0.starts_with("coalesce") {
+                    if k.0.starts_with('t') || k.0.starts_with("coalesce") || k.0.starts_with("case") {
                         keys.push(k);
                     }
                 }
@@ -353,6 +381,23 @@ impl Gen<'_> {
         (Table { name, cols: out, bases }, contract, sql)
     }
 
+    /// `条件 implies 契約`
+    fn implication(&mut self, out: &[Column], c: &str, t: Type) -> String {
+        let (w, wt) = self.column(out, None).unwrap();
+        let when = match self.rng.below(4) {
+            0 => self.condition(out),
+            1 => format!("{w} {} {}", self.cmp(), self.constant(wt)),
+            _ => format!("{w} = {}", self.constant(wt)),
+        };
+        let then = match self.rng.below(5) {
+            0 | 1 => format!("{c} is not null"),
+            _ if !t.is_numeric() => format!("{c} is not null"),
+            2 => format!("({c} is null or {c} >= {})", self.num()),
+            _ => format!("{c} {} {}", self.rng.pick(&["=", ">=", ">=", "<=", ">"]), self.num()),
+        };
+        format!("{when} implies {then}")
+    }
+
     fn contract(&mut self, out: &[Column], bases: &[(String, String)]) -> String {
         let mut g = self.rng.pick(out).0.clone();
         if out.len() > 1 && self.rng.chance(30) {
@@ -379,6 +424,16 @@ impl Gen<'_> {
                 for (b, bc) in bases {
                     claims.push(format!("sum({c}) = sum({b}.{bc})"));
                 }
+            }
+            if t.is_numeric() {
+                claims.push(format!(
+                    "{c} is null or {c} {} {}",
+                    self.rng.pick(&[">=", ">=", ">", "<="]),
+                    self.num()
+                ));
+            }
+            for _ in 0..3 {
+                claims.push(self.implication(out, c, *t));
             }
             for x in claims {
                 s += &if self.rng.chance(6) {

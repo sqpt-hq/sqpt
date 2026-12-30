@@ -59,6 +59,7 @@ impl Printer<'_> {
                 let side = |x: &Expr, left: bool| match x {
                     Expr::Bin(o, ..) if logical && (o.is_comparison() || (left && o == op)) => self.expr(x),
                     Expr::IsNull(..) if logical => self.expr(x),
+                    Expr::Num { .. } if op.is_comparison() => self.expr(x),
                     _ => self.sub(x),
                 };
                 format!("{} {} {}", side(a, true), op.sql(), side(b, false))
@@ -115,21 +116,25 @@ impl Program {
         display(e, &col, &self.query_col_ty(q))
     }
 
-    /// 契約を元の言語の書き方で表示する
-    pub fn claim_text(&self, r: RelId, c: &Claim) -> String {
+    fn kind_text(&self, r: RelId, kind: &ClaimKind) -> String {
         let cols = &self.rels[r].cols;
-        let body = match &c.kind {
+        let show = |e: &Expr| display(e, &|_, c| cols[c].name.clone(), &|_, c| cols[c].ty);
+        match kind {
             ClaimKind::Grain(g) => format!("grain {}", g.iter().map(|i| cols[*i].name.clone()).collect::<Vec<_>>().join(", ")),
-            ClaimKind::NotNull(i) => format!("{} is not null", cols[*i].name),
-            ClaimKind::Cmp(i, op, v) => format!("{} {} {v}", cols[*i].name, op.sql()),
             ClaimKind::SumEq(i, t, j) => {
                 format!(
                     "sum({}) = sum({}.{})",
                     cols[*i].name, self.rels[*t].name, self.rels[*t].cols[*j].name
                 )
             }
-            ClaimKind::Row(e) => display(e, &|_, c| cols[c].name.clone(), &|_, c| cols[c].ty),
-        };
+            ClaimKind::Implies(a, k) => format!("{} implies {}", show(a), self.kind_text(r, k)),
+            k => show(&k.row_condition().expect("1行ごとの契約")),
+        }
+    }
+
+    /// 契約を元の言語の書き方で表示する
+    pub fn claim_text(&self, r: RelId, c: &Claim) -> String {
+        let body = self.kind_text(r, &c.kind);
         let grain = matches!(c.kind, ClaimKind::Grain(_));
         let s = match &c.tested {
             Some(why) if grain => format!("{body} tested because {}", DuckDb.string(why)),
@@ -274,24 +279,28 @@ impl Emitter<'_> {
         };
         let cols = &self.p.rels[r].cols;
         let from = self.physical(r);
-        let row = |cond: String| format!("select * from {from} where not ({cond})");
+        // 条件が NULL になる行も違反にする
+        let is_true = |e: &Expr| format!("coalesce({}, false)", self.row_expr(r, e));
         let body = match kind {
             ClaimKind::Grain(g) => {
                 let g = g.iter().map(|i| self.ident(&cols[*i].name)).collect::<Vec<_>>().join(", ");
                 format!("select {g}, count(*) as row_count from {from} group by {g} having count(*) > 1")
             }
-            ClaimKind::NotNull(i) => row(format!("{} is not null", self.ident(&cols[*i].name))),
-            ClaimKind::Cmp(i, op, v) => {
-                let v = Expr::Num { value: *v, decimal: false };
-                row(format!("{} {} {}", self.ident(&cols[*i].name), op.sql(), self.row_expr(r, &v)))
-            }
-            ClaimKind::Row(e) => row(self.row_expr(r, e)),
             ClaimKind::SumEq(i, t, j) => format!(
                 "select * from (\n  select\n    (select sum({}) from {from}) as actual,\n    (select sum({}) from {}) as expected\n) as t\nwhere actual is distinct from expected",
                 self.ident(&cols[*i].name),
                 self.ident(&self.p.rels[*t].cols[*j].name),
                 self.physical(*t)
             ),
+            _ => {
+                let cond = match kind.row_condition().expect("1行ごとの契約") {
+                    // NULL にならない条件は、そのまま書く
+                    e @ Expr::IsNull(..) => format!("not ({})", self.row_expr(r, &e)),
+                    e => format!("not {}", is_true(&e)),
+                };
+                let when = kind.when().map_or(String::new(), |a| format!("{} and ", is_true(a)));
+                format!("select * from {from} where {when}{cond}")
+            }
         };
         format!("{with}{body}")
     }
@@ -341,7 +350,8 @@ impl Emitter<'_> {
             out.push((
                 format!("check_{}", i + 1),
                 format!("check ({text})"),
-                self.claim_test_sql(r, r, &ClaimKind::Row(e.clone())),
+                // check は CHECK 制約と同じく、偽のときだけ違反（NULL は合格）
+                format!("select * from {from} where not ({})", self.row_expr(r, e)),
             ));
         }
         out

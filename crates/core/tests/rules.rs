@@ -69,7 +69,9 @@ fn handoff_table() {
         ("select b.id from a left join b on a.k = b.id", "grain id", false),
         ("select distinct k from a", "grain k", true),
         ("select distinct b.id, b.w from a left join b on a.k = b.k", "grain id", false),
-        ("select k, sum(v) as s from a group by k", "ensures s >= 0", true),
+        // NULL は「未設定」なので、比較の契約では違反（2026-12-31 に決定）
+        ("select k, sum(v) as s from a group by k", "ensures s >= 0", false),
+        ("select k, sum(v) as s from a group by k", "ensures s is null or s >= 0", true),
         ("select k, sum(v) as s from a group by k", "ensures s is not null", false),
         ("select k, sum(w) as s from b where w >= -2 group by k", "ensures s >= -2", false),
         ("select a.id, a.v from a join b on a.k = b.id", "ensures sum(v) = sum(a.v)", false),
@@ -135,16 +137,16 @@ fn null_and_range_rules() {
         ("select count(*) as n from b", "ensures n >= 1", false),
         ("select k, count(*) as n from b group by k", "ensures n >= 1", true),
         ("select k, count(v) as n from a group by k", "ensures n >= 1", false),
-        ("select id, v * v + 1 as s from a", "ensures s >= 1", true),
+        ("select id, v * v + 1 as s from a", "ensures s is null or s >= 1", true),
         ("select id, v - 1 as s from a", "ensures s >= 0", false),
-        ("select id, -v as s from a", "ensures s <= 0", true),
-        ("select k, sum(-v) as s from a group by k", "ensures s <= 0", true),
+        ("select id, -v as s from a", "ensures s <= 0 or s is null", true),
+        ("select k, sum(-v) as s from a group by k", "ensures s is null or s <= 0", true),
         (
             "select id, w * k as s from b where w between 0 and 2 and k in (1, 3)",
             "ensures s <= 6 and s >= 0",
             true,
         ),
-        ("select x, d from u", "ensures d > 0", true),
+        ("select x, d from u", "ensures d is null or d > 0", true),
         (
             "select k, max(v) as s from a group by k having max(v) < 10",
             "ensures s is not null and s <= 9",
@@ -271,4 +273,101 @@ fn evaluator_treats_equal_numbers_of_different_kinds_as_equal() {
          model m grain f as select coalesce(m1.f, 1.0) as f from a left join m1 on a.k = m1.id where a.id <= 2 and coalesce(m1.f, 1.0) = 1;",
     );
     assert!(counterexample(&p, 5, &p.rels[5].claims[0].kind).is_some());
+}
+
+#[test]
+fn implications() {
+    let labeled =
+        "select id, case when k = 1 then 'x' when k > 5 then 'y' else 'z' end as l, case when k = 1 then 0 else v end as n from a";
+    for (q, c, want) in [
+        (
+            "select id, case when k = 1 then 0 else 5 end as n, k from a",
+            "ensures k = 1 implies n = 0",
+            true,
+        ),
+        (
+            "select id, case when k = 1 then 0 else 5 end as n, k from a",
+            "ensures k = 2 implies n = 5",
+            true,
+        ),
+        (
+            "select id, case when k = 1 then 0 else 5 end as n, k from a",
+            "ensures k = 2 implies n = 0",
+            false,
+        ),
+        // ラベルから、元の条件をたどる
+        (labeled, "ensures l = 'x' implies n = 0", true),
+        (labeled, "ensures l = 'y' implies n is not null", false),
+        (labeled, "ensures l = 'z' implies (n is null or n >= 0)", true),
+        (labeled, "ensures l = 'w' implies n = 100", true),
+        // 左が NULL の行は対象外
+        ("select id, k, v from a", "ensures k is null implies v is not null", false),
+        ("select id, k from a", "ensures k = 1 implies k is not null and k >= 1", true),
+        // 右が NULL なら違反
+        (
+            "select id, case when k = 1 then v else 0 end as n, k from a",
+            "ensures k = 1 implies n >= 0",
+            false,
+        ),
+        ("select id, coalesce(v, 0) as n, k from a", "ensures k = 1 implies n >= 0", true),
+        ("select id, v as n, v from a", "ensures v is not null implies n >= 0", true),
+        // 前の条件は「偽」ではなく「真でない」。k が NULL でも else に来る
+        (
+            "select id, case when k > 0 then 1 else 0 end as f, k from a",
+            "ensures f = 0 implies k <= 0",
+            false,
+        ),
+        (
+            "select id, case when w > 0 then 1 else 0 end as f, w from b",
+            "ensures f = 0 implies w <= 0",
+            true,
+        ),
+        // 集計: キーについての条件はグループ全体で共通
+        (
+            "select k, sum(case when k = 1 then 0 else 1 end) as s from a group by k",
+            "ensures k = 1 implies s = 0",
+            true,
+        ),
+        ("select k, count(*) as n from a group by k", "ensures n = 0 implies k = 5", true),
+        // キーの式の中の分岐は、グループの中でも行ごとに違う
+        (
+            "select max(w) - min(w) as d, case when w > 5 then 1 when w < 0 then 1 else 0 end as f from b where w between -3 and 8 group by case when w > 5 then 1 when w < 0 then 1 else 0 end",
+            "ensures f = 1 implies d <= 2",
+            false,
+        ),
+        (
+            "select a.id, b.w, b.id as b_id from a left join b on a.k = b.id",
+            "ensures b_id = 1 implies w is not null",
+            false,
+        ),
+    ] {
+        // 最後の例は正しい（相手がある行では w は NULL でない）が、まだ証明できない
+        if q.contains("b_id") {
+            let (_, o) = last(&format!("model m grain id {c} as {q};"));
+            assert!(matches!(o, Outcome::Unproven(_)));
+        } else {
+            check(q, c, want);
+        }
+    }
+}
+
+#[test]
+fn implications_pass_through_models() {
+    let first = "model m1 grain id ensures s = 'c' implies n = 0
+        as select id, case when k = 1 then 'c' else 'o' end as s, case when k = 1 then 0 else 7 end as n from a;";
+    let proven = |m: &str| matches!(last(&format!("{first} {m}")).1, Outcome::Proven(_));
+    assert!(proven(
+        "model m2 grain id ensures s = 'c' implies n = 0 as select id, s, n from m1;"
+    ));
+    assert!(proven("model m2 grain id ensures n = 0 as select id, n from m1 where s = 'c';"));
+    assert!(proven(
+        "model m2 grain s ensures s = 'c' implies t = 0 as select s, sum(n) as t from m1 group by s;"
+    ));
+    assert!(!proven(
+        "model m2 grain id ensures s = 'o' implies n = 0 as select id, s, n from m1;"
+    ));
+    // LEFT JOIN で相手がない行には当てはめない
+    assert!(!proven(
+        "model m2 grain id ensures s = 'c' implies n = 0 as select a.id, coalesce(x.s, 'c') as s, x.n from a left join m1 x on a.k = x.id;"
+    ));
 }

@@ -19,6 +19,20 @@ cargo run -- check examples/fanout   # 失敗する例。原因と、契約が�
 
 証明は、source の宣言が実際のデータと合っていることを前提にしている。`tests/` を実行して確かめる。
 
+## 契約の意味
+
+契約の条件は「値があり、条件を満たす」という意味になる。NULL は「未設定」であり、`0` とは区別する。
+
+| 契約 | NULL の行 |
+|---|---|
+| `ensures total >= 0` | 違反 |
+| `ensures total is null or total >= 0` | 合格（未設定を許す） |
+| `ensures status = 'cancelled' implies amount = 0` | `amount` が NULL なら違反。`status` が NULL の行は対象外 |
+
+source の `check` だけは、データベースの CHECK 制約と同じ意味になる（NULL は合格）。
+
+`implies` は、`case` と `coalesce` の分岐をたどって証明する。
+
 ## SQL の方言
 
 `--dialect` で出力先を選ぶ（省略時は `duckdb`）。
