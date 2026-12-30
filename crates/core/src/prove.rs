@@ -416,6 +416,8 @@ struct Fd {
 }
 
 type Closure = HashMap<Attr, Deps>;
+/// 合計が等しい参照元の列と、その根拠
+type Totals = Vec<((RelId, usize), Deps)>;
 
 fn closure(start: impl IntoIterator<Item = Attr>, fds: &[Fd]) -> Closure {
     let mut c: Closure = start.into_iter().map(|a| (a, Deps::new())).collect();
@@ -884,7 +886,7 @@ impl<'a> Prover<'a> {
     }
 
     /// 4.4: 出力の列の合計と等しい、参照元の列の合計
-    fn totals(&self, i: usize) -> (Vec<((RelId, usize), Deps)>, Vec<String>) {
+    fn totals(&self, i: usize) -> (Totals, Vec<String>) {
         let q = self.q;
         let mut why = vec![];
         let mut deps = Deps::new();

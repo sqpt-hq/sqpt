@@ -338,6 +338,7 @@ impl Expr {
 }
 
 /// 2つの型を1つに揃える。None は NULL だけの式。
+#[allow(clippy::result_unit_err)] // 失敗の理由は「型が違う」だけ。説明は呼び出す側が作る
 pub fn unify(a: Option<Type>, b: Option<Type>) -> Result<Option<Type>, ()> {
     match (a, b) {
         (None, t) | (t, None) => Ok(t),

@@ -228,7 +228,7 @@ fn run(args: &Args) -> u8 {
                     eprintln!(
                         "注意: DuckDB 2.0.1 には、正しい SQL でも結果が変わる不具合があります。避けるには、作ったビューを読む接続で次を実行してください\n  \
                          set disabled_optimizers = 'statistics_propagation,common_subplan,outer_join_simplification';\n  \
-                         詳しくは README の「DuckDB の不具合」にあります"
+                         詳しくは README の「DuckDB bugs」にあります"
                     );
                 }
                 if !args.dialects[0].verified() {
