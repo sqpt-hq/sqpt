@@ -5,7 +5,7 @@ use ensuresql_core::dialect::{self, Dialect};
 use ensuresql_core::ir::*;
 use ensuresql_core::prove::{Explanation, Fix, Outcome, Proof, Unit, explain, grain_candidates, prove_for};
 use ensuresql_core::search::{Counterexample, counterexample};
-use ensuresql_syntax::{Diagnostic, SourceFile};
+use ensuresql_syntax::{Diagnostic, SourceFile, Span};
 
 #[derive(Default)]
 pub struct Summary {
@@ -13,6 +13,47 @@ pub struct Summary {
     pub conditional: usize,
     pub tested: usize,
     pub unproven: usize,
+}
+
+/// 契約の違反に関わる、別の場所
+pub struct Place {
+    pub span: Span,
+    pub message: String,
+    /// 直し方の案。なければ空
+    pub advice: String,
+}
+
+/// 利用者に見せる1件。CLI とエディタで同じ内容を使う
+pub struct Finding {
+    pub level: &'static str,
+    pub diagnostic: Diagnostic,
+    pub places: Vec<Place>,
+    /// 契約が破れるデータの例。なければ空
+    pub example: String,
+}
+
+impl Finding {
+    pub fn new(level: &'static str, diagnostic: Diagnostic) -> Finding {
+        Finding {
+            level,
+            diagnostic,
+            places: vec![],
+            example: String::new(),
+        }
+    }
+    pub fn is_warning(&self) -> bool {
+        self.level == "警告"
+    }
+    pub fn render(&self, files: &[SourceFile]) -> String {
+        let mut s = render::diagnostic(self.level, files, &self.diagnostic);
+        for p in &self.places {
+            s += &format!("\n  {}\n{}\n{}", p.message, render::snippet(files, p.span).0, p.advice);
+        }
+        if !self.places.is_empty() {
+            s += "\n";
+        }
+        s + &self.example
+    }
 }
 
 fn candidates_note(p: &Program, r: RelId, candidates: &[Vec<usize>]) -> Option<String> {
@@ -85,23 +126,25 @@ fn grain_notes(p: &Program, r: RelId, declared: &[usize], e: &Explanation, wrong
 }
 
 /// 行を増やす JOIN の場所と、直し方の案
-fn fanouts(p: &Program, r: RelId, files: &[SourceFile], e: &Explanation) -> String {
-    let Some(q) = p.rels[r].query() else { return String::new() };
-    let mut s = String::new();
-    for f in &e.fanouts {
-        let t = &q.tables[f.table];
-        s += &format!(
-            "\n  行が増える場所: 左側の1行に、`{}` の行が複数つながります\n{}\n",
-            t.alias,
-            render::snippet(files, t.span).0
-        );
-        match &f.fix {
-            None => {}
-            Some(Fix::DropJoin) => s += &format!("  直し方の案: `{}` の列は使われていないので、この LEFT JOIN を消せます\n", t.alias),
-            Some(Fix::Aggregate { keys, filters, others }) => s += &aggregate(p, q, f.table, keys, filters, others),
-        }
-    }
-    s + if e.fanouts.is_empty() { "" } else { "\n" }
+fn fanouts(p: &Program, r: RelId, e: &Explanation) -> Vec<Place> {
+    let Some(q) = p.rels[r].query() else { return vec![] };
+    e.fanouts
+        .iter()
+        .map(|f| {
+            let t = &q.tables[f.table];
+            Place {
+                span: t.span,
+                message: format!("行が増える場所: 左側の1行に、`{}` の行が複数つながります", t.alias),
+                advice: match &f.fix {
+                    None => String::new(),
+                    Some(Fix::DropJoin) => {
+                        format!("  直し方の案: `{}` の列は使われていないので、この LEFT JOIN を消せます\n", t.alias)
+                    }
+                    Some(Fix::Aggregate { keys, filters, others }) => aggregate(p, q, f.table, keys, filters, others),
+                },
+            }
+        })
+        .collect()
 }
 
 fn aggregate(p: &Program, q: &Query, t: usize, keys: &[usize], filters: &[Expr], others: &[usize]) -> String {
@@ -133,7 +176,7 @@ fn aggregate(p: &Program, q: &Query, t: usize, keys: &[usize], filters: &[Expr],
     s
 }
 
-fn kind_name(p: &Program, r: RelId) -> &'static str {
+pub fn kind_name(p: &Program, r: RelId) -> &'static str {
     match p.rels[r].kind {
         RelKind::Cte { .. } => "CTE",
         RelKind::Model { .. } => "model",
@@ -155,7 +198,7 @@ pub fn missing_grain(p: &Program, r: RelId, candidates: &[Vec<usize>]) -> Diagno
 }
 
 /// CTE は `モデル.CTE` の形で表示する
-fn full_name(p: &Program, r: RelId) -> String {
+pub fn full_name(p: &Program, r: RelId) -> String {
     let owner = p
         .rels
         .iter()
@@ -235,13 +278,12 @@ pub fn compare(p: &Program, exact: &Proof, dialects: &[&'static dyn Dialect], sc
 pub fn print(p: &Program, proof: &Proof, exact: &Proof, d: &dyn Dialect, files: &[SourceFile]) -> Summary {
     let mut s = Summary::default();
     let name = |r: RelId| full_name(p, r);
-    let mut failures = vec![];
     for (r, rel) in p.rels.iter().enumerate() {
         if rel.query().is_none() {
             continue;
         }
         println!("{} {}", kind_name(p, r), name(r));
-        for (n, (c, o)) in rel.claims.iter().zip(&proof.outcomes[r]).enumerate() {
+        for (c, o) in rel.claims.iter().zip(&proof.outcomes[r]) {
             let text = p.claim_text(r, c);
             match o {
                 Outcome::Proven(d) if d.is_empty() => {
@@ -263,21 +305,36 @@ pub fn print(p: &Program, proof: &Proof, exact: &Proof, d: &dyn Dialect, files: 
                     s.tested += 1;
                     println!("  テスト      {text}");
                 }
-                Outcome::Unproven(why) => {
+                Outcome::Unproven(_) => {
                     s.unproven += 1;
                     println!("  未証明      {text}");
-                    failures.push((r, c, why, !is_unproven(&exact.outcomes[r][n])));
                 }
             }
         }
     }
     println!();
-    for (r, c, why, rounding) in failures {
-        let mut why: Vec<String> = why.iter().map(|w| format!("理由: {w}")).collect();
-        if rounding {
-            why.push(rounding_note(d));
+    for f in findings(p, proof, exact, d) {
+        eprintln!("{}", f.render(files));
+    }
+    println!(
+        "証明済み {} 件、条件付きの証明 {} 件、テストに回した契約 {} 件、未証明 {} 件",
+        s.proven, s.conditional, s.tested, s.unproven
+    );
+    s
+}
+
+/// 証明できなかった契約と、`case` の漏れ
+pub fn findings(p: &Program, proof: &Proof, exact: &Proof, d: &dyn Dialect) -> Vec<Finding> {
+    let mut out = vec![];
+    for (r, rel) in p.rels.iter().enumerate() {
+        for (n, (c, o)) in rel.claims.iter().zip(&proof.outcomes[r]).enumerate() {
+            let Outcome::Unproven(why) = o else { continue };
+            let mut why: Vec<String> = why.iter().map(|w| format!("理由: {w}")).collect();
+            if !is_unproven(&exact.outcomes[r][n]) {
+                why.push(rounding_note(d));
+            }
+            out.push(failure(p, proof, r, c, why));
         }
-        eprintln!("{}", failure(p, proof, files, r, c, why));
     }
     for gap in &proof.gaps {
         let place = match gap.column {
@@ -293,16 +350,12 @@ pub fn print(p: &Program, proof: &Proof, exact: &Proof, d: &dyn Dialect, files: 
         );
         d.notes = gap.notes.clone();
         d.notes.push("意図したものなら、`else null` と書けばこの警告は出ません".into());
-        eprintln!("{}", render::diagnostic("警告", files, &d));
+        out.push(Finding::new("警告", d));
     }
-    println!(
-        "証明済み {} 件、条件付きの証明 {} 件、テストに回した契約 {} 件、未証明 {} 件",
-        s.proven, s.conditional, s.tested, s.unproven
-    );
-    s
+    out
 }
 
-fn failure(p: &Program, proof: &Proof, files: &[SourceFile], r: RelId, c: &Claim, mut notes: Vec<String>) -> String {
+fn failure(p: &Program, proof: &Proof, r: RelId, c: &Claim, mut notes: Vec<String>) -> Finding {
     let text = p.claim_text(r, c);
     let found = counterexample(p, r, &c.kind);
     let explanation = explain(p, proof, r, &c.kind);
@@ -326,22 +379,16 @@ fn failure(p: &Program, proof: &Proof, files: &[SourceFile], r: RelId, c: &Claim
         notes.push("証明できない理由がわかっているなら、`tested ... because '理由'` で実行時テストに回せます".into());
         format!("契約 `{text}` を証明できません")
     };
-    let mut s = render::diagnostic(
-        if found.is_some() { "誤り" } else { "未証明" },
-        files,
-        &Diagnostic {
+    Finding {
+        level: if found.is_some() { "誤り" } else { "未証明" },
+        diagnostic: Diagnostic {
             span: c.span,
             message,
             notes,
         },
-    );
-    if let Some(e) = &explanation {
-        s += &fanouts(p, r, files, e);
+        places: explanation.map(|e| fanouts(p, r, &e)).unwrap_or_default(),
+        example: found.map(|ce| example(p, r, c, &ce)).unwrap_or_default(),
     }
-    if let Some(ce) = found {
-        s += &example(p, r, c, &ce);
-    }
-    s
 }
 
 fn example(p: &Program, r: RelId, c: &Claim, ce: &Counterexample) -> String {

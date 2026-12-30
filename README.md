@@ -73,12 +73,43 @@ cargo run -- check --dialect all examples/tax   # 方言を変えると何が変
 アダプタの役割は表記の変換だけではない。割り算が切り捨てられないことなど、証明器が前提にしている意味を再現する。
 再現できない違いは、証明に反映するか、エラーにする。
 
+## エディタ
+
+`ensuresql lsp` は、エディタ用のサーバー（Language Server Protocol）として動く。書いている最中に `check` と同じ内容を表示する。
+
+- 構文エラー、証明できない契約、`case` の漏れの表示。理由、契約が破れるデータ、直し方の案も読める
+- 契約にカーソルを合わせると証明の状態、表の名前なら列と grain を表示
+- 表の名前から定義への移動
+
+### VS Code
+
+拡張機能は公開していない。次のように、手元で作って入れる。
+
+```sh
+cargo install --path crates/cli
+cd editors/vscode
+npm install
+npm run package
+code --install-extension ensuresql.vsix
+```
+
+`ensuresql` に PATH が通っていないときは、設定の `ensuresql.path` に場所を書く。
+
+開いたフォルダ全体を1つのプロジェクトとして調べる。同じ名前の表が別々のディレクトリにあるときは、`ensuresql.projects` で分ける（このリポジトリでは `examples/*` を指定している）。
+
+### ほかのエディタ
+
+`ensuresql lsp` を標準入出力で起動するように設定する。`initializationOptions` に `{"projects": [...], "dialect": "duckdb"}` を渡せる。
+
 ## テスト
 
 ```sh
 cargo test                                                      # 規則と CLI のテスト
 cargo run --release -p ensuresql-testing -- random 10000        # ランダム試験
 cargo run --release -p ensuresql-testing -- faults              # 壊す試験
+
+# VS Code の拡張機能。普段の設定とは分けて、VS Code の画面を一時的に開く
+cargo build && npm --prefix editors/vscode test
 
 # PostgreSQL との照合（Node.js が必要）
 npm install --ignore-scripts --prefix crates/testing/postgres
@@ -103,9 +134,10 @@ DuckDB 2.0.1 の最適化には、正しい SQL の結果を変えるものが�
 
 ## 構成
 
-| クレート | 役割 |
+| 場所 | 役割 |
 |---|---|
 | `crates/syntax` | 字句解析、構文解析、位置情報付きの構文木 |
 | `crates/core` | 名前解決、型検査、証明器、反例探索、SQL 出力 |
-| `crates/cli` | `check` / `build` とエラー表示 |
+| `crates/cli` | `check` / `build` / `lsp` とエラー表示 |
 | `crates/testing` | ランダム試験と壊す試験 |
+| `editors/vscode` | VS Code の拡張機能 |

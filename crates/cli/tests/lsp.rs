@@ -1,0 +1,271 @@
+//! サーバーを起動し、エディタの代わりに通信する。
+
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{Receiver, channel};
+use std::time::Duration;
+
+const SOURCE: &str = "source orders from raw.orders (id int not null, amount int) grain id;\n";
+
+struct Client {
+    child: Child,
+    input: ChildStdin,
+    messages: Receiver<Value>,
+    next: u64,
+    /// ファイルごとの、今の診断
+    shown: BTreeMap<String, Vec<Value>>,
+}
+
+fn uri(p: &Path) -> String {
+    format!("file://{}", p.display())
+}
+
+fn dir(name: &str) -> PathBuf {
+    let d = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("lsp_{name}"));
+    let _ = fs::remove_dir_all(&d);
+    fs::create_dir_all(&d).unwrap();
+    d
+}
+
+impl Client {
+    fn start(root: &Path, options: Value) -> Client {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_ensuresql"))
+            .arg("lsp")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut out = BufReader::new(child.stdout.take().unwrap());
+        let (tx, messages) = channel();
+        std::thread::spawn(move || {
+            loop {
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    if out.read_line(&mut line).unwrap_or(0) == 0 {
+                        return;
+                    }
+                    if let Some(n) = line.strip_prefix("Content-Length: ") {
+                        length = n.trim().parse().unwrap();
+                    }
+                    if line == "\r\n" {
+                        break;
+                    }
+                }
+                let mut body = vec![0; length];
+                out.read_exact(&mut body).unwrap();
+                let _ = tx.send(serde_json::from_slice(&body).unwrap());
+            }
+        });
+        let input = child.stdin.take().unwrap();
+        let mut c = Client {
+            child,
+            input,
+            messages,
+            next: 0,
+            shown: BTreeMap::new(),
+        };
+        let r = c.request("initialize", json!({ "rootUri": uri(root), "initializationOptions": options }));
+        assert!(r["result"]["capabilities"].is_object(), "{r}");
+        c.notify("initialized", json!({}));
+        c
+    }
+    fn send(&mut self, v: Value) {
+        let s = v.to_string();
+        write!(self.input, "Content-Length: {}\r\n\r\n{s}", s.len()).unwrap();
+    }
+    fn notify(&mut self, method: &str, params: Value) {
+        self.send(json!({ "jsonrpc": "2.0", "method": method, "params": params }));
+    }
+    fn receive(&mut self) -> Value {
+        let m = self.messages.recv_timeout(Duration::from_secs(20)).expect("返事がない");
+        if m["method"] == "textDocument/publishDiagnostics" {
+            let p = &m["params"];
+            self.shown
+                .insert(p["uri"].as_str().unwrap().into(), p["diagnostics"].as_array().unwrap().clone());
+        }
+        m
+    }
+    fn request(&mut self, method: &str, params: Value) -> Value {
+        self.next += 1;
+        let id = self.next;
+        self.send(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
+        loop {
+            let m = self.receive();
+            if m["id"] == id {
+                return m;
+            }
+        }
+    }
+    fn open(&mut self, path: &Path, text: &str) {
+        let doc = json!({ "uri": uri(path), "languageId": "ensuresql", "version": 1, "text": text });
+        self.notify("textDocument/didOpen", json!({ "textDocument": doc }));
+    }
+    fn change(&mut self, path: &Path, version: u64, text: &str) {
+        let doc = json!({ "uri": uri(path), "version": version });
+        self.notify(
+            "textDocument/didChange",
+            json!({ "textDocument": doc, "contentChanges": [{ "text": text }] }),
+        );
+    }
+    /// この版の診断が届くまで待つ
+    fn wait(&mut self, path: &Path, version: u64) -> Vec<Value> {
+        loop {
+            let m = self.receive();
+            if m["params"]["uri"] == uri(path) && m["params"]["version"] == version {
+                return self.shown[&uri(path)].clone();
+            }
+        }
+    }
+    fn at(&mut self, method: &str, path: &Path, text: &str, needle: &str) -> Value {
+        let at = text.find(needle).unwrap();
+        let line = text[..at].matches('\n').count();
+        let start = text[..at].rfind('\n').map_or(0, |i| i + 1);
+        let position = json!({ "line": line, "character": text[start..at].encode_utf16().count() });
+        self.request(method, json!({ "textDocument": { "uri": uri(path) }, "position": position }))["result"].clone()
+    }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn first_line(d: &Value) -> String {
+    d["message"].as_str().unwrap().lines().next().unwrap().to_string()
+}
+
+#[test]
+fn same_findings_as_check() {
+    let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples").canonicalize().unwrap();
+    let mut c = Client::start(examples.parent().unwrap(), json!({ "projects": ["./examples/*"] }));
+    // 問題のないファイルも、開けば空の一覧が届く。全プロジェクトの結果はまとめて届く
+    let ok = examples.join("ok/sales.esql");
+    c.open(&ok, &fs::read_to_string(&ok).unwrap());
+    assert!(c.wait(&ok, 1).is_empty());
+    // 診断をすべて送り終えるまで、この返事は来ない
+    c.at("textDocument/hover", &ok, "x", "x");
+    let mut total = 0;
+    for entry in fs::read_dir(&examples).unwrap() {
+        let path = entry.unwrap().path();
+        let o = Command::new(env!("CARGO_BIN_EXE_ensuresql"))
+            .arg("check")
+            .arg(&path)
+            .output()
+            .unwrap();
+        let mut want: Vec<String> = String::from_utf8(o.stderr)
+            .unwrap()
+            .lines()
+            .filter_map(|l| {
+                let (level, message) = l.split_once(": ")?;
+                let severity = match level {
+                    "誤り" | "未証明" | "エラー" => 1,
+                    "警告" => 2,
+                    _ => return None,
+                };
+                Some(format!("{severity} {message}"))
+            })
+            .collect();
+        let mut got: Vec<String> = c
+            .shown
+            .iter()
+            .filter(|(u, _)| u.starts_with(&format!("{}/", uri(&path))))
+            .flat_map(|(_, d)| d.iter().map(|d| format!("{} {}", d["severity"], first_line(d))))
+            .collect();
+        want.sort();
+        got.sort();
+        assert_eq!(got, want, "{}", path.display());
+        total += got.len();
+    }
+    assert!(total >= 4, "{total}");
+}
+
+#[test]
+fn diagnostics_follow_edits() {
+    let d = dir("edits");
+    let path = d.join("a.esql");
+    let good = format!("{SOURCE}model m grain id as select id, amount from orders;");
+    let bad = good.replace("model m grain id", "model m grain amount");
+    fs::write(&path, &good).unwrap();
+    let mut c = Client::start(&d, Value::Null);
+    // 保存した内容ではなく、開いている内容を調べる
+    c.open(&path, &bad);
+    let shown = c.wait(&path, 1);
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0]["range"]["start"], json!({ "line": 1, "character": 8 }));
+    assert_eq!(shown[0]["range"]["end"], json!({ "line": 1, "character": 20 }));
+    assert!(shown[0]["message"].as_str().unwrap().contains("契約が破れるデータの例"));
+    // 続けて打った途中の版は飛ばしてよいが、最後の版は必ず届く
+    for v in 2..20 {
+        c.change(&path, v, &bad[..bad.len() - v as usize]);
+    }
+    c.change(&path, 20, &good);
+    assert!(c.wait(&path, 20).is_empty());
+    // 構文エラー
+    c.change(&path, 21, &good.replace("from orders;", "from orders order by id;"));
+    assert!(first_line(&c.wait(&path, 21)[0]).contains("ORDER BY"));
+    // 閉じると、保存した内容に戻る
+    c.notify("textDocument/didClose", json!({ "textDocument": { "uri": uri(&path) } }));
+    while !c.shown[&uri(&path)].is_empty() {
+        c.receive();
+    }
+}
+
+#[test]
+fn hover_and_definition_across_files() {
+    let d = dir("hover");
+    let (a, b) = (d.join("a.esql"), d.join("b.esql"));
+    let model =
+        "/* あ𠮷 */ model m grain id ensures id is not null\nensures sum(amount) = sum(orders.amount) as\nselect id, amount from orders o;"
+            .replace("/* あ𠮷 */ ", "-- あ𠮷\n");
+    fs::write(&a, SOURCE).unwrap();
+    fs::write(&b, &model).unwrap();
+    let mut c = Client::start(&d, Value::Null);
+    c.open(&b, &model);
+    assert!(c.wait(&b, 1).is_empty());
+
+    let there = json!({ "uri": uri(&a), "range": {
+        "start": { "line": 0, "character": 7 }, "end": { "line": 0, "character": 13 },
+    }});
+    assert_eq!(c.at("textDocument/definition", &b, &model, "orders o;"), there);
+    assert_eq!(c.at("textDocument/definition", &b, &model, "orders.amount"), there);
+    assert_eq!(c.at("textDocument/definition", &b, &model, "select"), Value::Null);
+
+    let h = c.at("textDocument/hover", &b, &model, "orders o;");
+    let text = h["contents"]["value"].as_str().unwrap();
+    assert!(text.contains("grain `id`") && text.contains("| `id` | int | not null |"), "{text}");
+    let h = c.at("textDocument/hover", &b, &model, "id is not null");
+    assert_eq!(h["contents"]["value"], "**証明済み** `ensures id is not null`");
+    let h = c.at("textDocument/hover", &b, &model, "m grain");
+    assert!(h["contents"]["value"].as_str().unwrap().contains("- 証明済み: `grain id`"), "{h}");
+
+    // 構文エラーのある間は、位置がずれるので答えない
+    let broken = model.replace("select id", "select id id id");
+    c.change(&b, 2, &broken);
+    assert_eq!(c.wait(&b, 2).len(), 1);
+    assert_eq!(c.at("textDocument/hover", &b, &broken, "orders o;"), Value::Null);
+}
+
+#[test]
+fn places_and_unknown_methods() {
+    let d = dir("places");
+    let path = d.join("a.esql");
+    let text = include_str!("../../../examples/grain/grain.esql");
+    let mut c = Client::start(&d, Value::Null);
+    // まだ保存していないファイル
+    c.open(&path, text);
+    let shown = c.wait(&path, 1);
+    let related = &shown[0]["relatedInformation"][0];
+    assert_eq!(related["location"]["range"]["start"], json!({ "line": 20, "character": 10 }));
+    assert!(shown[0]["message"].as_str().unwrap().contains("with payments_by_order_id"));
+    assert_eq!(c.request("textDocument/rename", json!({}))["error"]["code"], -32601);
+    c.request("shutdown", Value::Null);
+    c.notify("exit", Value::Null);
+    assert!(c.child.wait().unwrap().success());
+}

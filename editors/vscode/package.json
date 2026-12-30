@@ -1,0 +1,61 @@
+{
+  "name": "ensuresql",
+  "displayName": "ensuresql",
+  "description": "契約付き SQL（.esql）の契約を、書きながら証明する",
+  "version": "0.1.0",
+  "publisher": "ensuresql",
+  "private": true,
+  "license": "MIT",
+  "engines": { "vscode": "^1.90.0" },
+  "categories": ["Programming Languages", "Linters"],
+  "main": "./extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "ensuresql",
+        "aliases": ["ensuresql"],
+        "extensions": [".esql"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      { "language": "ensuresql", "scopeName": "source.ensuresql", "path": "./syntaxes/ensuresql.tmLanguage.json" }
+    ],
+    "commands": [{ "command": "ensuresql.restart", "title": "ensuresql: サーバーを起動し直す" }],
+    "configuration": {
+      "title": "ensuresql",
+      "properties": {
+        "ensuresql.path": {
+          "type": "string",
+          "default": "ensuresql",
+          "scope": "machine-overridable",
+          "description": "ensuresql コマンドの場所"
+        },
+        "ensuresql.projects": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": [],
+          "description": "別々に調べるディレクトリ。`examples/*` と書くと、すぐ下のディレクトリをそれぞれ1つとして扱う。空なら、開いたフォルダ全体を1つとして調べる"
+        },
+        "ensuresql.dialect": {
+          "type": "string",
+          "enum": ["duckdb", "postgres", "bigquery", "snowflake"],
+          "default": "duckdb",
+          "description": "SQL の方言"
+        }
+      }
+    }
+  },
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "信頼していないフォルダでは、フォルダの設定にある ensuresql.path を使いません",
+      "restrictedConfigurations": ["ensuresql.path"]
+    }
+  },
+  "scripts": {
+    "test": "node test/run.js",
+    "package": "npx --yes @vscode/vsce package --allow-missing-repository --out ensuresql.vsix"
+  },
+  "dependencies": { "vscode-languageclient": "^9.0.1" }
+}

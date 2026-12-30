@@ -457,6 +457,7 @@ version = "0.1.0"
 dependencies = [
  "ensuresql-core",
  "ensuresql-syntax",
+ "serde_json",
 ]
 
 [[package]]

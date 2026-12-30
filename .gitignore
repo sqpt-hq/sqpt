@@ -27,3 +27,5 @@ rustc-ice-*.txt
 /ensuresql-out/
 
 node_modules/
+
+*.vsix

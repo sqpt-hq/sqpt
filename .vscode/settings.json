@@ -1,0 +1,3 @@
+{
+  "ensuresql.projects": ["examples/*"]
+}

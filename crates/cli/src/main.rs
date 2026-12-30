@@ -1,3 +1,4 @@
+mod lsp;
 mod render;
 mod report;
 
@@ -28,6 +29,7 @@ fn usage() -> String {
         "使い方:
   {NAME} check [オプション] [パス...]  契約を証明する
   {NAME} build [オプション] [パス...]  すべて証明できたら SQL を出力する
+  {NAME} lsp                          エディタ用のサーバーを標準入出力で動かす
 
 パスには .{EXTENSION} ファイルかディレクトリを指定する（省略時は今のディレクトリ）
   --strict        `tested` の契約が1件でもあれば失敗にする
@@ -102,6 +104,9 @@ fn parse_args() -> Result<Args, String> {
 }
 
 fn main() -> ExitCode {
+    if std::env::args_os().nth(1).is_some_and(|a| a == "lsp") {
+        return lsp::main();
+    }
     let args = match parse_args() {
         Ok(a) => a,
         Err(e) => {
