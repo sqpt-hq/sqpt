@@ -565,7 +565,7 @@ fn target<'a>(s: &'a State, params: &Value) -> Option<(&'a Analysis, usize, Targ
         }
     }
     for (r, rel) in p.rels.iter().enumerate() {
-        if contains(rel.span, file, at) {
+        if !rel.is_part() && contains(rel.span, file, at) {
             return Some((a, file, Target::Rel(r, rel.span)));
         }
         let tables = rel.query().into_iter().flat_map(|q| &q.tables);

@@ -459,6 +459,20 @@ pub fn compute(p: &Program, db: &mut Db, rels: &[RelId], rounding: Rounding) -> 
     for r in rels {
         if let Some(q) = p.rels[*r].query() {
             db[*r] = Some(run(p, db, q, rounding)?);
+        } else if let Some((parts, all)) = p.rels[*r].union() {
+            let mut rows: Vec<Row> = parts
+                .iter()
+                .flat_map(|x| db[*x].as_ref().expect("依存順に計算する"))
+                .cloned()
+                .collect();
+            if !all {
+                let mut seen = HashSet::new();
+                rows.retain(|r| seen.insert(r.clone()));
+            }
+            if rows.len() > MAX_ROWS {
+                return Err(GiveUp);
+            }
+            db[*r] = Some(rows);
         }
     }
     Ok(())

@@ -319,3 +319,33 @@ fn latest_row_per_group() {
         "{out}"
     );
 }
+
+#[test]
+fn union_of_two_tables() {
+    let d = Dir::new("union");
+    let text = include_str!("../../../examples/union/orders.sqpt");
+    d.write("a.sqpt", text);
+    let (code, out) = d.run(&["build", "--dialect", "postgres"]);
+    assert_eq!(code, 0, "{out}");
+    let sql = fs::read_to_string(d.0.join("sqpt-out/models/001_all_orders.sql")).unwrap();
+    assert!(
+        sql.contains("\nunion all\n") && sql.contains("cast(null as text) as coupon"),
+        "{sql}"
+    );
+    d.run(&["build", "--dialect", "duckdb"]);
+    let sql = fs::read_to_string(d.0.join("sqpt-out/models/001_all_orders.sql")).unwrap();
+    assert!(sql.contains("  null as coupon"), "{sql}");
+
+    // 区別する列を grain に入れ忘れると、理由と直し方を示す
+    d.write("a.sqpt", &text.replace("grain channel, order_id", "grain order_id"));
+    let (code, out) = d.run(&["check"]);
+    assert_eq!(code, 1, "{out}");
+    for s in [
+        "1つ目と2つ目の SELECT に、order_id が同じ行",
+        "grain channel, order_id",
+        "契約が破れるデータの例",
+    ] {
+        assert!(out.contains(s), "{s}\n{out}");
+    }
+    assert!(!out.contains("SELECT all_orders"), "{out}");
+}
