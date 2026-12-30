@@ -204,7 +204,7 @@ pub fn counterexample(p: &Program, r: RelId, kind: &ClaimKind) -> Option<Counter
         }
         let src = shrink(src, &pool, p, &breaks);
         let db = breaks(&src).expect("縮めた後も破れている");
-        let is_source = |r: &&RelId| p.rels[**r].query().is_none();
+        let is_source = |r: &&RelId| p.rels[**r].is_source();
         return Some(Counterexample {
             sources: rels.iter().filter(is_source).map(|r| (*r, src[*r].clone().unwrap())).collect(),
             output: db[r].clone().unwrap(),

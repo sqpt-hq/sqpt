@@ -750,3 +750,137 @@ fn fix_does_not_rely_on_moved_conditions() {
     assert_eq!(e.fanouts.len(), 1);
     assert_eq!(e.fanouts[0].fix, None);
 }
+
+const SHOPS: &str = "source s from raw.s (id int not null, amount int not null check (amount >= 0), at date, kind text check (kind in ('a', 'b'))) grain id;
+    source o from raw.o (id int not null, amount int not null check (amount >= 5), coupon text) grain id;";
+
+#[test]
+fn union_contracts() {
+    for (model, want) in [
+        // SELECT ごとに違う定数があれば、行が重ならない
+        (
+            "grain c, id as select 'x' as c, id from s union all select 'y' as c, id from o",
+            true,
+        ),
+        ("grain id as select 'x' as c, id from s union all select 'y' as c, id from o", false),
+        (
+            "grain c, id as select 'x' as c, id from s union all select 'x' as c, id from o",
+            false,
+        ),
+        // 3つのうち2つが重なる
+        (
+            "grain c, id as select 'x' as c, id from s union all select 'y' as c, id from o union all select 'x' as c, id from s",
+            false,
+        ),
+        // それぞれの SELECT の中でも、行が決まらないといけない
+        (
+            "grain c, amount as select 'x' as c, amount from s union all select 'y' as c, amount from o",
+            false,
+        ),
+        // 条件で分けた場合。kind が NULL の行は、どちらの条件も真にならない
+        (
+            "grain id, kind as select id, kind from s where kind = 'a' union all select id, kind from s where kind <> 'a'",
+            true,
+        ),
+        (
+            "grain id, kind as select id, kind from s where kind = 'a' union all select id, kind from s where kind is null",
+            true,
+        ),
+        (
+            "grain id, kind as select id, kind from s where kind = 'a' or kind is null union all select id, kind from s where kind = 'b' or kind is null",
+            false,
+        ),
+        // 範囲が重ならない
+        (
+            "grain id, amount as select id, amount from s where amount < 5 union all select id, amount from o",
+            true,
+        ),
+        (
+            "grain id, amount as select id, amount from s where amount <= 5 union all select id, amount from o",
+            false,
+        ),
+        // 重複を除く union
+        ("grain id as select id from s union select id from o", true),
+        ("grain id as select id from s union all select id from o", false),
+        ("grain id as select id, amount from s union select id, amount from o", false),
+        // 1行ごとの契約は、すべての SELECT で成り立てばよい
+        (
+            "grain c, id ensures amount >= 0 as select 'x' as c, id, amount from s union all select 'y' as c, id, amount from o",
+            true,
+        ),
+        (
+            "grain c, id ensures amount >= 5 as select 'x' as c, id, amount from s union all select 'y' as c, id, amount from o",
+            false,
+        ),
+        (
+            "grain c, id ensures c = 'y' implies amount >= 5 as select 'x' as c, id, amount from s union all select 'y' as c, id, amount from o",
+            true,
+        ),
+        (
+            "grain c, id ensures c in ('x', 'y') as select 'x' as c, id from s union all select 'y' as c, id from o",
+            true,
+        ),
+        // null だけの列
+        (
+            "grain c, id ensures c = 'x' implies p is null or p = 'z' as select 'x' as c, id, null as p from s union all select 'y' as c, id, coupon as p from o",
+            true,
+        ),
+        (
+            "grain c, id ensures p is not null as select 'x' as c, id, null as p from s union all select 'y' as c, id, 'q' as p from o",
+            false,
+        ),
+    ] {
+        let p = resolve(&format!("{SHOPS} model m {model};")).unwrap_or_else(|e| panic!("{model}: {e}"));
+        let r = p.rels.iter().position(|r| r.name == "m").unwrap();
+        let o = prove(&p).outcomes[r].last().unwrap().clone();
+        assert_eq!(matches!(o, Outcome::Proven(_)), want, "{model}: {o:?}");
+        if !want {
+            assert!(counterexample(&p, r, &p.rels[r].claims.last().unwrap().kind).is_some(), "{model}");
+        }
+    }
+    // つないだ結果の事実は、後続のモデルでも使える
+    let p = resolve(&format!(
+        "{SHOPS} model m grain c, id as select 'x' as c, id, amount from s union all select 'y' as c, id, amount from o;
+         model t grain c ensures total >= 0 ensures c in ('x', 'y') as select c, sum(amount) as total from m group by c;"
+    ))
+    .unwrap();
+    assert!(prove(&p).outcomes.last().unwrap().iter().all(|o| matches!(o, Outcome::Proven(_))));
+    // grain を書き忘れたときの候補
+    let p = resolve(&format!(
+        "{SHOPS} model m as select 'x' as c, id from s union all select 'y' as c, id from o;"
+    ))
+    .unwrap();
+    assert_eq!(prove(&p).missing_grain, [(4, vec![vec![0, 1]])]);
+    // case の漏れは、SELECT ごとに調べる
+    let p = resolve(&format!(
+        "{SHOPS} model m grain id as select id, case when amount > 9 then 1 end as x from s union select id, 1 as x from o;"
+    ))
+    .unwrap();
+    assert_eq!(prove(&p).gaps.len(), 1);
+}
+
+#[test]
+fn union_errors() {
+    for (model, want) in [
+        ("select id, amount from s union all select id from o", "列の数が違います"),
+        (
+            "select id, amount from s union all select amount, id from o",
+            "`id` の位置に、2つ目では `amount`",
+        ),
+        (
+            "select id, amount as x from s union all select id, coupon as x from o",
+            "int と text",
+        ),
+        ("select id, null as x from s union all select id, null as x from o", "NULL だけ"),
+        ("select id, null as x from s", "NULL だけ"),
+        (
+            "select id from s union select id from o union all select id from o",
+            "混ぜられません",
+        ),
+        ("select id from s intersect select id from o", "INTERSECT"),
+        ("select id from s union all", "select"),
+    ] {
+        let e = resolve(&format!("{SHOPS} model m grain id as {model};")).expect_err(model);
+        assert!(e.contains(want), "{model}: {e}");
+    }
+}

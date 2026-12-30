@@ -211,6 +211,7 @@ impl Emitter<'_> {
     pub fn physical(&self, r: RelId) -> String {
         match &self.p.rels[r].kind {
             RelKind::Source { table, .. } => table.iter().map(|p| self.ident(p)).collect::<Vec<_>>().join("."),
+            RelKind::Part { .. } => unreachable!("union でつなぐ SELECT は参照されない"),
             RelKind::Cte { .. } => self.ident(&self.p.rels[r].name),
             RelKind::Model { .. } => {
                 let schema: String = self.schema.iter().flat_map(|s| s.split('.')).map(|s| self.ident(s) + ".").collect();
@@ -221,12 +222,24 @@ impl Emitter<'_> {
 
     pub fn select_sql(&self, r: RelId) -> String {
         let rel = &self.p.rels[r];
+        if let Some((parts, all)) = rel.union() {
+            let word = if all { "union all" } else { self.d.union_distinct() };
+            let parts: Vec<_> = parts.iter().map(|x| self.select_sql(*x)).collect();
+            return parts.join(&format!("\n{word}\n"));
+        }
         let q = rel.query().expect("source には SELECT がない");
         let items: Vec<_> = q
             .items
             .iter()
             .zip(&rel.cols)
-            .map(|(e, c)| format!("  {} as {}", self.query_expr(q, e), self.ident(&c.name)))
+            .map(|(e, c)| {
+                let value = if *e == Expr::Null {
+                    self.d.null(c.ty)
+                } else {
+                    self.query_expr(q, e)
+                };
+                format!("  {value} as {}", self.ident(&c.name))
+            })
             .collect();
         let mut s = format!("select{}\n{}", if q.distinct { " distinct" } else { "" }, items.join(",\n"));
         for t in &q.tables {

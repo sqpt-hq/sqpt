@@ -110,14 +110,22 @@ pub struct Claim {
 #[derive(Debug, Clone)]
 pub struct Query {
     pub ctes: Vec<Cte>,
-    pub select: Select,
+    pub body: Body,
+}
+
+/// 1つの SELECT か、`union` でつないだ2つ以上の SELECT
+#[derive(Debug, Clone)]
+pub struct Body {
+    pub selects: Vec<Select>,
+    /// `union all` なら真、重複を除く `union` なら偽
+    pub all: bool,
 }
 
 #[derive(Debug, Clone)]
 pub struct Cte {
     pub name: Ident,
     pub contract: Contract,
-    pub select: Select,
+    pub body: Body,
 }
 
 #[derive(Debug, Clone)]

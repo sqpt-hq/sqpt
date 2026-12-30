@@ -95,10 +95,7 @@ fn marked(p: &Program, proof: &Proof) -> Vec<(RelId, usize, bool, Program)> {
             q.group_by = q.group_by.iter().map(put).collect();
             q.items = q.items.iter().map(put).collect();
             let mut p = p.clone();
-            match &mut p.rels[r].kind {
-                RelKind::Model { query, .. } | RelKind::Cte { query } => *query = q,
-                RelKind::Source { .. } => unreachable!(),
-            }
+            *p.rels[r].query_mut().expect("SELECT") = q;
             out.push((r, c, warned, p));
         }
     }
@@ -110,9 +107,7 @@ fn apply_fixes(p: &Program, r: RelId, e: &Explanation) -> Option<Program> {
     let mut p2 = p.clone();
     p2.rels.truncate(r);
     let mut fixed = p.rels[r].clone();
-    let (RelKind::Model { query, .. } | RelKind::Cte { query }) = &mut fixed.kind else {
-        return None;
-    };
+    let query = fixed.query_mut()?;
     let mut dropped = vec![];
     for f in &e.fanouts {
         let t = f.table;
@@ -136,14 +131,14 @@ fn apply_fixes(p: &Program, r: RelId, e: &Explanation) -> Option<Program> {
                 let mut from = query.tables[t].clone();
                 (from.join, from.on) = (None, None);
                 rel.kind = RelKind::Cte {
-                    query: Query {
+                    body: Body::Select(Query {
                         distinct: false,
                         items: keys.iter().map(col).chain(others.iter().map(max)).collect(),
                         tables: vec![from],
                         where_: filters.iter().map(here).reduce(and),
                         group_by: keys.iter().map(col).collect(),
                         having: None,
-                    },
+                    }),
                 };
                 let table = &mut query.tables[t];
                 table.rel = p2.rels.len();
@@ -255,14 +250,14 @@ fn check_stable(p: &Program, db: &Db, proof: &Proof) -> Result<u64, RelId> {
         return Ok(0);
     }
     let mut other: Db = vec![None; db.len()];
-    for r in (0..p.rels.len()).filter(|r| p.rels[*r].query().is_none()) {
+    for r in (0..p.rels.len()).filter(|r| p.rels[*r].is_source()) {
         other[r] = db[r].clone().map(|v| v.into_iter().rev().collect());
     }
     if compute(p, &mut other, &(0..p.rels.len()).collect::<Vec<_>>(), None).is_err() {
         return Ok(0);
     }
     let mut n = 0;
-    for r in (0..p.rels.len()).filter(|r| p.rels[*r].query().is_some() && proof.stable(*r)) {
+    for r in (0..p.rels.len()).filter(|r| !p.rels[*r].is_source() && proof.stable(*r)) {
         let mut rest = other[r].clone().unwrap();
         for row in db[r].iter().flatten() {
             let Some(i) = rest.iter().position(|x| x.iter().zip(row).all(|(a, b)| close(a, b))) else {

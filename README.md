@@ -82,6 +82,27 @@ where n = 1
 
 例: `cargo run -- check examples/latest`
 
+### 表を縦につなぐ（`union all`）
+
+店舗とオンラインの注文のように、複数の表の行を1つにつなげる。
+
+```
+model all_orders
+grain channel, order_id
+as
+select 'store' as channel, order_id, amount from store_orders
+union all
+select 'online' as channel, order_id, amount from online_orders;
+```
+
+- grain は、別々の SELECT の行が重ならないとわかるときだけ証明する。SELECT ごとに違う定数の列を加えるか、`where` の条件で値が重ならないように分ける
+- 1行ごとの契約は、つなぐ SELECT のすべてで成り立つことを証明する
+- 列は順番で対応するので、名前が違えばエラーにする。順番の間違いに気付けるようにするため
+- 片方にしかない列は、もう片方で `null as 列名` と書ける
+- 重複を除く `union` も使える。`intersect` と `except`、つないだ結果の合計の契約には対応していない
+
+例: `cargo run -- check examples/union`
+
 ### grain が宣言と違うとき
 
 grain を証明できないときは、出力の1行が実際には何を表すか、どの `JOIN` で行が増えたか、どう直せるかを示す。合計の契約でも、行を増やす `JOIN` を示す。

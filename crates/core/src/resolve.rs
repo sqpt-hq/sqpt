@@ -97,6 +97,25 @@ struct Fns {
     calls: RefCell<Vec<(Span, usize)>>,
 }
 
+/// SELECT の出力の列。型が None なら `null` だけの列
+struct Output {
+    name: String,
+    ty: Option<Type>,
+    span: Span,
+}
+
+fn null_only(span: Span) -> Diagnostic {
+    Diagnostic::new(span, "NULL だけの式は使えません。型が決まりません").note("NULL かどうかの判定は `is null` と書きます")
+}
+
+/// SELECT 全体のうち、先頭の `select` だけの位置
+fn keyword(select: Span) -> Span {
+    Span {
+        end: select.start + "select".len(),
+        ..select
+    }
+}
+
 /// 展開した計算式の大きさの上限。何重にも呼び出すと、急に大きくなる
 const MAX_SIZE: usize = 2000;
 const MAX_DEPTH: usize = 100;
@@ -294,7 +313,10 @@ impl Builder<'_> {
             name: f.name.name.clone(),
             span,
             cols,
-            kind: RelKind::Model { ctes: vec![], query },
+            kind: RelKind::Model {
+                ctes: vec![],
+                body: Body::Select(query),
+            },
             claims,
         };
         self.fns.defs.insert(
@@ -436,29 +458,105 @@ impl Builder<'_> {
                     format!("CTE `{}` は2回宣言されています", c.name.name),
                 )));
             }
-            let (query, cols) = self.select(&c.select, &ctes)?;
+            let (body, cols) = self.body(&c.name.name, &c.body, &ctes)?;
             let claims = self.contract(&c.contract, &cols, &ctes)?;
             let id = self.push(Rel {
                 name: c.name.name.clone(),
                 span: c.name.span,
                 cols,
-                kind: RelKind::Cte { query },
+                kind: RelKind::Cte { body },
                 claims,
             });
             ctes.push(id);
         }
-        let (query, cols) = self.select(&m.query.select, &ctes)?;
+        let (body, cols) = self.body(&m.name.name, &m.query.body, &ctes)?;
         let claims = self.contract(&m.contract, &cols, &ctes)?;
         Ok(self.push(Rel {
             name: m.name.name.clone(),
             span: m.name.span,
             cols,
-            kind: RelKind::Model { ctes, query },
+            kind: RelKind::Model { ctes, body },
             claims,
         }))
     }
 
-    fn select(&mut self, s: &ast::Select, ctes: &[RelId]) -> std::result::Result<(Query, Vec<Col>), Option<Diagnostic>> {
+    fn body(&mut self, owner: &str, b: &ast::Body, ctes: &[RelId]) -> std::result::Result<(Body, Vec<Col>), Option<Diagnostic>> {
+        let mut selects = vec![];
+        for s in &b.selects {
+            selects.push(self.select(s, ctes)?);
+        }
+        // 列は順番で対応する。名前の違いは、順番の間違いであることが多い
+        let first = &selects[0].1;
+        for (k, (_, cols)) in selects.iter().enumerate().skip(1) {
+            if cols.len() != first.len() {
+                return Err(Some(Diagnostic::new(
+                    keyword(b.selects[k].span),
+                    format!(
+                        "union でつなぐ SELECT の列の数が違います。1つ目は {} 個、{}つ目は {} 個です",
+                        first.len(),
+                        k + 1,
+                        cols.len()
+                    ),
+                )));
+            }
+            if let Some((c, want)) = cols.iter().zip(first).find(|(c, want)| c.name != want.name) {
+                return Err(Some(
+                    Diagnostic::new(
+                        c.span,
+                        format!(
+                            "union でつなぐ列の名前が違います。1つ目の SELECT では `{}` の位置に、{}つ目では `{}` があります",
+                            want.name,
+                            k + 1,
+                            c.name
+                        ),
+                    )
+                    .note("union は、列を名前ではなく順番で対応させます。順番を揃えるか、`as` で同じ名前にしてください"),
+                ));
+            }
+        }
+        let mut out = vec![];
+        for i in 0..first.len() {
+            let mut ty = None;
+            for (_, cols) in &selects {
+                ty = unify(ty, cols[i].ty).map_err(|()| {
+                    Diagnostic::new(
+                        cols[i].span,
+                        format!(
+                            "union でつなぐ列 `{}` の型が違います。{} と {} は1つの列にできません",
+                            cols[i].name,
+                            ty.map_or("", Type::name),
+                            cols[i].ty.map_or("", Type::name)
+                        ),
+                    )
+                })?;
+            }
+            out.push(Col {
+                name: first[i].name.clone(),
+                ty: ty.ok_or_else(|| null_only(first[i].span))?,
+            });
+        }
+        if selects.len() == 1 {
+            return Ok((Body::Select(selects.remove(0).0), out));
+        }
+        let mut parts = vec![];
+        for (k, ((query, cols), s)) in selects.into_iter().zip(&b.selects).enumerate() {
+            let cols = cols.into_iter().zip(&out).map(|(c, o)| Col {
+                name: c.name,
+                // `null` だけの列は、つないだ列の型にする
+                ty: c.ty.unwrap_or(o.ty),
+            });
+            parts.push(self.push(Rel {
+                name: format!("{owner} の{}つ目の SELECT", k + 1),
+                span: keyword(s.span),
+                cols: cols.collect(),
+                kind: RelKind::Part { query },
+                claims: vec![],
+            }));
+        }
+        Ok((Body::Union { parts, all: b.all }, out))
+    }
+
+    fn select(&mut self, s: &ast::Select, ctes: &[RelId]) -> std::result::Result<(Query, Vec<Output>), Option<Diagnostic>> {
         let mut refs = vec![(&s.from, None, None)];
         refs.extend(s.joins.iter().map(|j| (&j.table, Some(j.kind), j.on.as_ref())));
         let mut ids = vec![];
@@ -509,11 +607,13 @@ impl Builder<'_> {
             group_by.push(k);
         }
         let mut items = vec![];
-        let mut cols: Vec<Col> = vec![];
+        let mut cols: Vec<Output> = vec![];
         for it in &s.items {
             let (e, ty) = match &it.expr.kind {
-                ExprKind::RowNumber { partition, order } => (scope.row_number(partition, order)?, Type::Int),
-                _ => scope.typed(&it.expr)?,
+                ExprKind::RowNumber { partition, order } => (scope.row_number(partition, order)?, Some(Type::Int)),
+                // 型は、union でつなぐ相手から決まることがある
+                ExprKind::Null => (Expr::Null, None),
+                _ => scope.typed(&it.expr).map(|(e, t)| (e, Some(t)))?,
             };
             let name = match (&it.alias, &it.expr.kind) {
                 (Some(a), _) => a,
@@ -531,9 +631,10 @@ impl Builder<'_> {
                     format!("出力の列 `{}` が重複しています", name.name),
                 )));
             }
-            cols.push(Col {
+            cols.push(Output {
                 name: name.name.clone(),
                 ty,
+                span: it.expr.span,
             });
             items.push(e);
         }
@@ -832,10 +933,7 @@ impl<'a> Scope<'a> {
     fn typed(&self, e: &ast::Expr) -> Result<(Expr, Type)> {
         match self.expr(e)? {
             (x, Some(t)) => Ok((x, t)),
-            _ => {
-                Err(Diagnostic::new(e.span, "NULL だけの式は使えません。型が決まりません")
-                    .note("NULL かどうかの判定は `is null` と書きます"))
-            }
+            _ => Err(null_only(e.span)),
         }
     }
 

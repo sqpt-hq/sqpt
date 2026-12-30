@@ -363,7 +363,7 @@ fn write_sql(sql: &Emitter, out: &Path) -> std::io::Result<(usize, usize)> {
                     )?;
                 }
             }
-            RelKind::Cte { .. } => {}
+            RelKind::Cte { .. } | RelKind::Part { .. } => {}
             RelKind::Model { ctes, .. } => {
                 models += 1;
                 // 番号順に実行すれば、参照先が先に作られる
