@@ -81,10 +81,18 @@ cargo run --release -p ensuresql-testing -- export 1000 | node crates/testing/po
 `ensuresql-testing` は DuckDB をソースからビルドするので、初回は5分ほどかかる。
 証明器の規則を変えたら、ランダム試験と壊す試験を両方実行する。
 
-DuckDB 2.0.1 には、最適化によって正しい行が消えることがある。
-再現する例は [docs/duckdb-sum-statistics.sql](docs/duckdb-sum-statistics.sql) にあり、ランダム試験ではこの最適化を切っている。
+### DuckDB の不具合
 
-`common_subplan` の最適化でも、集計した表を2回結合すると、値が黙って変わることがある。再現する例は [docs/duckdb-common-subplan.sql](docs/duckdb-common-subplan.sql) にあり、これも試験では切っている。
+DuckDB 2.0.1 の最適化には、正しい SQL の結果を変えるものがある。契約を証明できても、既定の設定で実行した結果が誤ることがある。ランダム試験で見つけたものは、どれも開発元に報告済みだった（2026-12-31 時点）。
+
+| 原因の最適化 | 起きる条件 | 起きる問題 | 報告 | 例 |
+|---|---|---|---|---|
+| `statistics_propagation` | `LEFT JOIN` の右側が条件で空になり、その後の `sum` を比較する | `having sum(x) >= 2` などが常に偽になり、行が黙って消える | [#27641](https://github.com/duckdb/duckdb/issues/27641)、[#29456](https://github.com/duckdb/duckdb/issues/29456)（開発版では修正済み） | [SQL](docs/duckdb-sum-statistics.sql) |
+| `common_subplan` | 同じ表を2回結合した集計を、1つの SQL の中で2回使う | 別の側の列が集計され、値が黙って変わる | [#28432](https://github.com/duckdb/duckdb/issues/28432)、[#30706](https://github.com/duckdb/duckdb/issues/30706)（未解決） | [SQL](docs/duckdb-common-subplan.sql) |
+| `outer_join_simplification` | `LEFT JOIN` の右側の列を `is null` で絞り、後の結合条件の `or` の中でも使う | 内部エラーで止まるか、行が黙って消える | [#27652](https://github.com/duckdb/duckdb/issues/27652)（未解決） | 報告を参照 |
+
+避けるには、SQL を実行する前に `set disabled_optimizers = 'statistics_propagation,common_subplan,outer_join_simplification';` を実行する。
+ランダム試験では、上の2つを切っている。内部エラーが起きたデータは、最適化をすべて切って照合し直す。
 
 ## 構成
 
