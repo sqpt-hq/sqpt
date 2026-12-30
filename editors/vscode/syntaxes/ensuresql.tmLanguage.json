@@ -19,10 +19,10 @@
     { "name": "keyword.control.contract.ensuresql", "match": "(?i)\\b(grain|ensures|tested|because|implies|check|unknown|returns)\\b" },
     { "name": "storage.type.ensuresql", "match": "(?i)\\b(int|decimal|text|date|bool|float)\\b" },
     { "name": "constant.language.ensuresql", "match": "(?i)\\b(null|true|false)\\b" },
-    { "name": "support.function.ensuresql", "match": "(?i)\\b(sum|count|min|max|avg|coalesce)\\b(?=\\s*\\()" },
+    { "name": "support.function.ensuresql", "match": "(?i)\\b(sum|count|min|max|avg|coalesce|row_number)\\b(?=\\s*\\()" },
     {
       "name": "keyword.other.ensuresql",
-      "match": "(?i)\\b(select|distinct|from|where|group|by|having|with|as|join|inner|left|cross|outer|on|and|or|not|is|in|between|case|when|then|else|end)\\b"
+      "match": "(?i)\\b(select|distinct|from|where|group|by|having|with|as|join|inner|left|cross|outer|on|and|or|not|is|in|between|case|when|then|else|end|over|partition|order|asc|desc|nulls|first|last)\\b"
     },
     { "name": "constant.numeric.ensuresql", "match": "\\b\\d+(\\.\\d+)?\\b" },
     { "name": "keyword.operator.ensuresql", "match": "<>|!=|<=|>=|[-+*/=<>]" }

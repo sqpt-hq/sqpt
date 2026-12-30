@@ -298,3 +298,24 @@ fn functions_are_proven_and_expanded() {
     assert_eq!(code, 1, "{out}");
     assert!(out.contains("→ f の結果"), "{out}");
 }
+
+#[test]
+fn latest_row_per_group() {
+    let d = Dir::new("latest");
+    let text = include_str!("../../../examples/latest/current_plan.esql");
+    d.write("a.esql", text);
+    let (code, out) = d.run(&["build", "--dialect", "postgres"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(!out.contains("警告"), "{out}");
+    let sql = fs::read_to_string(d.0.join("ensuresql-out/models/001_current_plan.sql")).unwrap();
+    assert!(sql.contains("changed_at desc nulls last"), "{sql}");
+
+    // 同点がありうるときは、直し方を付けて警告する。ビルドは止めない
+    d.write("a.esql", &text.replace("changed_at desc, change_id desc", "changed_at desc"));
+    let (code, out) = d.run(&["check"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("同点の行がありえます") && out.contains("change_id` を加えると"),
+        "{out}"
+    );
+}

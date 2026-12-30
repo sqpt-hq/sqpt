@@ -80,6 +80,18 @@ impl Printer<'_> {
                 }
                 s + " end"
             }
+            Expr::RowNumber { partition, order } => {
+                let mut s = "row_number() over (".to_string();
+                if !partition.is_empty() {
+                    s += &format!("partition by {} ", self.list(partition));
+                }
+                // NULL の並ぶ位置は方言によって違うので、いつも書く
+                let key = |o: &Order| {
+                    let (desc, nulls) = (if o.desc { " desc" } else { "" }, if o.nulls_first { "first" } else { "last" });
+                    format!("{}{desc} nulls {nulls}", self.expr(&o.expr))
+                };
+                s + &format!("order by {})", order.iter().map(key).collect::<Vec<_>>().join(", "))
+            }
             Expr::Agg(_, _, None) => "count(*)".into(),
             Expr::Agg(f, distinct, Some(a)) => {
                 let is_bool = || a.ty(&self.ty) == Some(Type::Bool);

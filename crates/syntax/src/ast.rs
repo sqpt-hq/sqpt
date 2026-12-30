@@ -158,6 +158,14 @@ pub struct Join {
     pub on: Option<Expr>,
 }
 
+/// ウィンドウの並び順の1つ。NULL は、向きによらず最後に並べる。`nulls first` なら最初
+#[derive(Debug, Clone)]
+pub struct OrderKey {
+    pub expr: Expr,
+    pub desc: bool,
+    pub nulls_first: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct Expr {
     pub kind: ExprKind,
@@ -255,6 +263,11 @@ pub enum ExprKind {
     Date(String),
     Bool(bool),
     Null,
+    /// `row_number() over (partition by ... order by ...)`
+    RowNumber {
+        partition: Vec<Expr>,
+        order: Vec<OrderKey>,
+    },
     /// 利用者が定義した関数の呼び出し
     Call {
         name: Ident,

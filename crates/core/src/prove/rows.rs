@@ -384,7 +384,7 @@ impl<'a> Prover<'a> {
             return None;
         }
         match e {
-            Expr::Agg(..) => None,
+            Expr::Agg(..) | Expr::RowNumber { .. } => None,
             // 浮動小数の式の分岐が decimal だと、分岐に置き換えたときに比較の意味が変わる（丸めが消える）
             Expr::Case(..) | Expr::Coalesce(_) if self.ty(e) != Some(Type::Float) => Some(e.clone()),
             e => e.children().into_iter().find_map(|c| self.branching(c)),

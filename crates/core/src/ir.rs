@@ -152,6 +152,18 @@ pub enum Expr {
     Coalesce(Vec<Expr>),
     Case(Vec<(Expr, Expr)>, Option<Box<Expr>>),
     Agg(AggFunc, bool, Option<Box<Expr>>),
+    /// 出力の列の一番外側にだけ現れる
+    RowNumber {
+        partition: Vec<Expr>,
+        order: Vec<Order>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Order {
+    pub expr: Expr,
+    pub desc: bool,
+    pub nulls_first: bool,
 }
 
 impl ClaimKind {
@@ -209,6 +221,16 @@ impl Expr {
             Expr::Coalesce(l) => Expr::Coalesce(list(l)),
             Expr::Case(w, e) => Expr::Case(w.iter().map(|(a, b)| (a.replace(f), b.replace(f))).collect(), e.as_deref().map(go)),
             Expr::Agg(g, d, a) => Expr::Agg(*g, *d, a.as_deref().map(go)),
+            Expr::RowNumber { partition, order } => Expr::RowNumber {
+                partition: list(partition),
+                order: order
+                    .iter()
+                    .map(|o| Order {
+                        expr: o.expr.replace(f),
+                        ..o.clone()
+                    })
+                    .collect(),
+            },
         }
     }
     pub fn children(&self) -> Vec<&Expr> {
@@ -221,6 +243,7 @@ impl Expr {
             Expr::Coalesce(l) => l.iter().collect(),
             Expr::Case(w, e) => w.iter().flat_map(|(a, b)| [a, b]).chain(e.as_deref()).collect(),
             Expr::Agg(_, _, a) => a.as_deref().into_iter().collect(),
+            Expr::RowNumber { partition, order } => partition.iter().chain(order.iter().map(|o| &o.expr)).collect(),
         }
     }
     pub fn has_agg(&self) -> bool {
@@ -260,7 +283,7 @@ impl Expr {
                 .map(|(_, e)| e)
                 .chain(e.as_deref())
                 .fold(None, |t, e| unify(t, e.ty(col)).ok().flatten()),
-            Expr::Agg(AggFunc::Count, ..) => Some(Type::Int),
+            Expr::Agg(AggFunc::Count, ..) | Expr::RowNumber { .. } => Some(Type::Int),
             Expr::Agg(_, _, a) => a.as_ref().and_then(|a| a.ty(col)),
         }
     }

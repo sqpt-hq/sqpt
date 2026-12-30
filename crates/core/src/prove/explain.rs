@@ -44,7 +44,7 @@ pub struct Explanation {
 }
 
 /// 満たすべき条件を保ったまま、前から順に減らす
-fn minimal<T: Clone + PartialEq>(all: Vec<T>, enough: impl Fn(&[T]) -> bool) -> Option<Vec<T>> {
+pub(super) fn minimal<T: Clone + PartialEq>(all: Vec<T>, enough: impl Fn(&[T]) -> bool) -> Option<Vec<T>> {
     if !enough(&all) {
         return None;
     }
@@ -131,9 +131,21 @@ impl Prover<'_> {
             .filter(|t| !closure((0..*t).map(Attr::Row), &self.fds).contains_key(&Attr::Row(*t)))
             .collect();
         let fixes: Vec<_> = tables.iter().map(|t| self.fix(*t)).collect();
+        // まとめる前の WHERE に移した等式は、まとめた後の結合ではわからなくなる
+        let moved = |f: &Fd| {
+            let Attr::Col(t, c) = f.to else { return false };
+            let inside = f.from.iter().all(|a| matches!(a, Attr::Col(u, _) if *u == t));
+            let filters = tables.iter().zip(&fixes).filter(|(u, _)| **u == t).flat_map(|(_, x)| match x {
+                Some((Fix::Aggregate { filters, .. }, _)) => &filters[..],
+                _ => &[],
+            });
+            let mut equal = filters.filter(|e| matches!(e, Expr::Bin(BinOp::Eq, ..)));
+            inside && equal.any(|e| e.columns().contains(&(t, c)))
+        };
         let mut fds: Vec<Fd> = self
             .fds
             .iter()
+            .filter(|f| !moved(f))
             .map(|f| Fd {
                 from: f.from.clone(),
                 to: f.to.clone(),

@@ -59,6 +59,29 @@ case when cancelled_at is not null then 0 else amount end;
 
 例: `cargo run -- check examples/function`
 
+### 最新の1行だけを残す
+
+`row_number()` で番号を付け、1番だけを残すと、「顧客ごとに1行」のような grain を証明できる。
+
+```
+with numbered
+grain change_id
+as (
+  select change_id, customer_id, plan,
+    row_number() over (partition by customer_id order by changed_at desc, change_id desc) as n
+  from plan_changes
+)
+select customer_id, plan
+from numbered
+where n = 1
+```
+
+- 並び順が同点になりうるときは警告する（終了コードは変わらない）。どの行が残るか決まらず、実行のたびに結果が変わることがあるため
+- NULL は、`desc` でも最後に並べる。最初にするときは `nulls first` と書く。方言による違いが出ないように、出力する SQL には必ず位置を書く
+- 書けるのは SELECT の列だけ。`rank()` や `sum(...) over (...)` など、ほかのウィンドウ関数と `qualify` には対応していない
+
+例: `cargo run -- check examples/latest`
+
 ### grain が宣言と違うとき
 
 grain を証明できないときは、出力の1行が実際には何を表すか、どの `JOIN` で行が増えたか、どう直せるかを示す。合計の契約でも、行を増やす `JOIN` を示す。

@@ -349,7 +349,7 @@ fn print_claims(p: &Program, proof: &Proof, s: &mut Summary) {
     }
 }
 
-/// 証明できなかった契約と、`case` の漏れ
+/// 証明できなかった契約と、`case` の漏れ、並び順の同点
 pub fn findings(p: &Program, proof: &Proof, exact: &Proof, d: &dyn Dialect) -> Vec<Finding> {
     let mut out = vec![];
     for (r, rel) in p.rels.iter().enumerate() {
@@ -376,6 +376,30 @@ pub fn findings(p: &Program, proof: &Proof, exact: &Proof, d: &dyn Dialect) -> V
         );
         d.notes = gap.notes.clone();
         d.notes.push("意図したものなら、`else null` と書けばこの警告は出ません".into());
+        out.push(Finding::new("警告", d));
+    }
+    for tie in &proof.ties {
+        let q = p.rels[tie.rel].query().expect("row_number() は SELECT だけ");
+        let mut d = Diagnostic::new(
+            p.rels[tie.rel].span,
+            format!(
+                "`{}` の列 `{}` の並び順には、同点の行がありえます。どの行が先になるか決まりません",
+                full_name(p, tie.rel),
+                p.rels[tie.rel].cols[tie.column].name
+            ),
+        );
+        d.notes
+            .push("同点の行があると、同じデータでも、実行のたびに結果が変わることがあります".into());
+        d.notes.push(if tie.add.is_empty() {
+            "行を1つに決める列を `order by` の最後に加えてください".into()
+        } else {
+            let cols: Vec<_> = tie
+                .add
+                .iter()
+                .map(|(t, c)| format!("`{}`", p.show(q, &Expr::Col(*t, *c))))
+                .collect();
+            format!("`order by` の最後に {} を加えると、順序が1つに決まります", cols.join(", "))
+        });
         out.push(Finding::new("警告", d));
     }
     out

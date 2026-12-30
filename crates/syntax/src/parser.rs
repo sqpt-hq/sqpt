@@ -91,7 +91,7 @@ fn unsupported(word: &str) -> Option<&'static str> {
         "limit" | "offset" => "LIMIT / OFFSET には対応していません",
         "right" | "full" => "RIGHT / FULL JOIN には対応していません",
         "natural" | "using" => "NATURAL JOIN / USING には対応していません。ON に条件を書いてください",
-        "over" | "window" | "qualify" => "ウィンドウ関数には対応していません",
+        "over" | "window" | "qualify" => "ウィンドウ関数は `row_number() over (...)` だけに対応しています",
         "filter" => "集計の FILTER には対応していません",
         "exists" | "any" | "some" => "サブクエリには対応していません。WITH で名前を付けてください",
         "like" | "ilike" => "LIKE には対応していません",
@@ -859,7 +859,54 @@ impl Parser<'_> {
         Ok(ExprKind::Case { whens, else_ })
     }
 
+    /// `row_number(` の続き
+    fn row_number(&mut self) -> Result<ExprKind> {
+        self.expect_sym(")")?;
+        self.expect("over")?;
+        let open = self.expect_sym("(")?;
+        let mut partition = vec![];
+        if self.eat("partition") {
+            self.expect("by")?;
+            partition.push(self.expr()?);
+            while self.eat_sym(",") {
+                partition.push(self.expr()?);
+            }
+        }
+        if self.at_sym(")") {
+            return Err(
+                Diagnostic::new(open.to(self.peek().span), "`row_number()` には `order by` が必要です")
+                    .note("並び順がないと、どの行が1番になるか決まりません"),
+            );
+        }
+        self.expect("order")?;
+        self.expect("by")?;
+        let mut order = vec![];
+        loop {
+            let expr = self.expr()?;
+            let desc = self.eat("desc");
+            if !desc {
+                self.eat("asc");
+            }
+            let nulls_first = self.eat("nulls") && {
+                let first = self.eat("first");
+                if !first {
+                    self.expect("last")?;
+                }
+                first
+            };
+            order.push(OrderKey { expr, desc, nulls_first });
+            if !self.eat_sym(",") {
+                break;
+            }
+        }
+        self.expect_sym(")")?;
+        Ok(ExprKind::RowNumber { partition, order })
+    }
+
     fn call(&mut self, name: &str, start: Span) -> Result<ExprKind> {
+        if name == "row_number" {
+            return self.row_number();
+        }
         let func = match name {
             "sum" => AggFunc::Sum,
             "count" => AggFunc::Count,

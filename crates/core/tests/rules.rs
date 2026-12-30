@@ -653,3 +653,102 @@ fn check_function_errors() {
         assert!(e.contains(want), "{want}: {}", &e[..e.len().min(400)]);
     }
 }
+
+const EVENTS: &str = "source e from raw.e (id int not null, k int not null, at date, amount int not null) grain id;";
+
+fn latest(over: &str, rest: &str) -> String {
+    format!("{EVENTS} model m grain k as with r grain id as (select id, k, at, amount, row_number() over ({over}) as n from e) {rest};")
+}
+
+#[test]
+fn row_number_keeps_one_row_per_group() {
+    let by_k = "partition by k order by at desc, id";
+    for (src, want) in [
+        (latest(by_k, "select k, amount from r where n = 1"), true),
+        // 同点がありうるときも、1行だけ残ることは変わらない
+        (latest("partition by k order by at", "select k, amount from r where n = 1"), true),
+        (latest(by_k, "select k, amount from r"), false),
+        (latest(by_k, "select k, amount from r where n <= 2"), false),
+        (latest("partition by id order by at", "select k, amount from r where n = 1"), false),
+        (latest("order by id", "select k, amount from r where n = 1"), true),
+        // 結合の条件に書いてもよい
+        (
+            latest(by_k, "select a.id as k, r.amount from e a left join r on a.k = r.k and r.n = 1"),
+            true,
+        ),
+        (latest(by_k, "select a.id as k, r.amount from e a left join r on a.k = r.k"), false),
+    ] {
+        let p = resolve(&src).unwrap_or_else(|e| panic!("{src}: {e}"));
+        let r = p.rels.iter().position(|r| r.name == "m").unwrap();
+        let o = &prove(&p).outcomes[r][0];
+        assert_eq!(matches!(o, Outcome::Proven(_)), want, "{src}: {o:?}");
+    }
+    // 番号は1以上で、NULL にならない
+    let p = resolve(&format!(
+        "{EVENTS} model m grain id ensures n >= 1 as select id, row_number() over (order by id) as n from e;"
+    ))
+    .unwrap();
+    assert!(matches!(prove(&p).outcomes[1][1], Outcome::Proven(_)));
+}
+
+#[test]
+fn row_number_ties() {
+    for (over, add) in [
+        ("partition by k order by at desc, id", None),
+        ("order by id", None),
+        ("partition by id order by at", None),
+        ("partition by k order by at", Some(vec![(0, 0)])),
+        // 計算した値は、違う行で同じになりうる
+        ("partition by k order by id * id", Some(vec![(0, 0)])),
+    ] {
+        let p = resolve(&latest(over, "select k, amount from r where n = 1")).unwrap();
+        let proof = prove(&p);
+        assert_eq!(proof.ties.first().map(|t| t.add.clone()), add, "{over}");
+        assert_eq!(proof.stable(2), add.is_none(), "{over}");
+        // 計算し直すたびに結果が変わる表とは、合計を比べられない
+        let more = "model t grain k ensures sum(amount) = sum(m.amount) as select k, amount from m;";
+        let p = resolve(&(latest(over, "select k, amount from r where n = 1") + more)).unwrap();
+        let o = &prove(&p).outcomes[3][1];
+        assert_eq!(matches!(o, Outcome::Proven(_)), add.is_none(), "{over}: {o:?}");
+    }
+}
+
+#[test]
+fn row_number_errors() {
+    for (select, want) in [
+        ("id, row_number() over (partition by k) as n from e", "`order by` が必要"),
+        ("id, row_number() over () as n from e", "`order by` が必要"),
+        ("id, row_number() over (order by 1) as n from e", "定数"),
+        ("id, row_number() over (partition by 1 order by id) as n from e", "定数"),
+        (
+            "id, row_number() over (partition by amount / 2 order by id) as n from e",
+            "浮動小数",
+        ),
+        ("id, row_number() over (order by sum(id)) as n from e", "集計関数"),
+        ("id, row_number() over (order by id) + 1 as n from e", "形だけ"),
+        ("id from e where row_number() over (order by id) = 1", "形だけ"),
+        ("id, row_number() over (order by id) as n from e group by id", "GROUP BY"),
+        ("id, sum(amount) over (partition by k) as n from e", "`row_number()"),
+        ("id, rank() over (order by k) as n from e", "`row_number()"),
+        ("id, row_number() as n from e", "over"),
+        ("id, row_number() over (order by id nulls) as n from e", "last"),
+    ] {
+        let e = resolve(&format!("{EVENTS} model m grain id as select {select};")).expect_err(select);
+        assert!(e.contains(want), "{select}: {e}");
+    }
+    let e = resolve("function row_number(a int) returns int as a;").unwrap_err();
+    assert!(e.contains("もとからある関数"), "{e}");
+}
+
+/// WHERE に移した等式がないと grain を証明できないなら、直し方として示さない
+#[test]
+fn fix_does_not_rely_on_moved_conditions() {
+    let src = "source a from raw.a (id int not null) grain id;
+        source b from raw.b (k int not null, v int not null, id int not null) grain id;
+        model m grain v as select b.v from a join b on a.id = b.k and b.k = b.v;";
+    let p = resolve(src).unwrap();
+    let proof = prove(&p);
+    let e = ensuresql_core::prove::explain(&p, &proof, 2, &p.rels[2].claims[0].kind).unwrap();
+    assert_eq!(e.fanouts.len(), 1);
+    assert_eq!(e.fanouts[0].fix, None);
+}

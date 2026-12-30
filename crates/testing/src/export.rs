@@ -6,6 +6,7 @@ use ensuresql_core::dialect::{self, Postgres};
 use ensuresql_core::emit::Emitter;
 use ensuresql_core::eval::{Value, holds};
 use ensuresql_core::ir::*;
+use ensuresql_core::prove::prove;
 use ensuresql_core::search::Pool;
 use std::io::Write;
 
@@ -42,6 +43,7 @@ pub fn postgres(count: u64, seed: u64) -> bool {
             schema: None,
         };
         let pool = Pool::new(&p, &(0..p.rels.len()).collect::<Vec<_>>());
+        let proof = prove(&p);
         let owner = owners(&p);
         let mut data = vec![];
         for _ in 0..2 {
@@ -53,6 +55,9 @@ pub fn postgres(count: u64, seed: u64) -> bool {
                     if rng.chance(20) {
                         queries.push(format!("[{},[]]", json(&sql)));
                     }
+                }
+                if !proof.stable(r) {
+                    continue;
                 }
                 if matches!(rel.kind, RelKind::Model { .. }) {
                     let cols: Vec<_> = rel.cols.iter().map(|c| format!("{0}::text as {0}", e.d.ident(&c.name))).collect();
@@ -66,7 +71,13 @@ pub fn postgres(count: u64, seed: u64) -> bool {
                     queries.push(format!("[{},[{}]]", json(&sql), rows.join(",")));
                 }
                 for c in &rel.claims {
-                    if rng.chance(5)
+                    let other = if let ClaimKind::SumEq(_, t, _) = c.kind {
+                        proof.stable(t)
+                    } else {
+                        true
+                    };
+                    if other
+                        && rng.chance(5)
                         && let Ok(ok) = holds(&db, r, &c.kind)
                     {
                         let sql = e.claim_test_sql(owner[r], r, &c.kind);

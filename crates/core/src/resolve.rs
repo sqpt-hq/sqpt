@@ -223,7 +223,7 @@ impl Builder<'_> {
                 ty: *ty,
             });
         }
-        if ["sum", "count", "min", "max", "avg", "coalesce"].contains(&f.name.name.as_str()) {
+        if ["sum", "count", "min", "max", "avg", "coalesce", "row_number"].contains(&f.name.name.as_str()) {
             return Err(Some(Diagnostic::new(
                 f.name.span,
                 format!("`{}` は、もとからある関数の名前です", f.name.name),
@@ -511,7 +511,10 @@ impl Builder<'_> {
         let mut items = vec![];
         let mut cols: Vec<Col> = vec![];
         for it in &s.items {
-            let (e, ty) = scope.typed(&it.expr)?;
+            let (e, ty) = match &it.expr.kind {
+                ExprKind::RowNumber { partition, order } => (scope.row_number(partition, order)?, Type::Int),
+                _ => scope.typed(&it.expr)?,
+            };
             let name = match (&it.alias, &it.expr.kind) {
                 (Some(a), _) => a,
                 (None, ExprKind::Column { name, .. }) => name,
@@ -544,6 +547,12 @@ impl Builder<'_> {
             having,
         };
         if q.is_aggregate() {
+            if let Some(it) = s.items.iter().find(|i| matches!(i.expr.kind, ExprKind::RowNumber { .. })) {
+                return Err(Some(
+                    Diagnostic::new(it.expr.span, "`row_number()` は、集計や GROUP BY と同じ SELECT には書けません")
+                        .note("先に WITH で集計し、その結果に番号を付けてください"),
+                ));
+            }
             for (e, a) in q
                 .items
                 .iter()
@@ -769,6 +778,7 @@ fn ast_children(e: &ast::Expr) -> Vec<&ast::Expr> {
         ExprKind::Coalesce(l) | ExprKind::Call { args: l, .. } => l.iter().collect(),
         ExprKind::Case { whens, else_ } => whens.iter().flat_map(|(a, b)| [a, b]).chain(else_.as_deref()).collect(),
         ExprKind::Agg { arg, .. } => arg.as_deref().into_iter().collect(),
+        ExprKind::RowNumber { partition, order } => partition.iter().chain(order.iter().map(|o| &o.expr)).collect(),
     }
 }
 
@@ -827,6 +837,38 @@ impl<'a> Scope<'a> {
                     .note("NULL かどうかの判定は `is null` と書きます"))
             }
         }
+    }
+
+    fn row_number(&self, partition: &[ast::Expr], order: &[ast::OrderKey]) -> Result<Expr> {
+        let key = |e: &ast::Expr, place: &str| {
+            no_agg(e, place)?;
+            let (x, t) = self.typed(e)?;
+            if x.columns().is_empty() {
+                return Err(Diagnostic::new(e.span, format!("{place} に定数は書けません")));
+            }
+            Ok((x, t))
+        };
+        let mut parts = vec![];
+        for e in partition {
+            let (x, t) = key(e, "PARTITION BY")?;
+            if t == Type::Float {
+                return Err(Diagnostic::new(e.span, "PARTITION BY に浮動小数は書けません")
+                    .note("割り算と avg の結果は、丸め誤差のために、同じはずの値が別の値になることがあります"));
+            }
+            parts.push(x);
+        }
+        let mut keys = vec![];
+        for o in order {
+            keys.push(Order {
+                expr: key(&o.expr, "ORDER BY")?.0,
+                desc: o.desc,
+                nulls_first: o.nulls_first,
+            });
+        }
+        Ok(Expr::RowNumber {
+            partition: parts,
+            order: keys,
+        })
     }
 
     fn numeric(&self, e: &ast::Expr) -> Result<(Expr, Type)> {
@@ -1015,6 +1057,13 @@ impl<'a> Scope<'a> {
                     None
                 };
                 (Expr::Case(conds.into_iter().zip(v).collect(), last), t)
+            }
+            ExprKind::RowNumber { .. } => {
+                return Err(Diagnostic::new(
+                    e.span,
+                    "`row_number()` は、SELECT の列として `row_number() over (...) as 名前` の形だけで書けます",
+                )
+                .note("番号で絞り込むには、WITH で番号を付けてから、次の SELECT の `where 名前 = 1` で絞ってください"));
             }
             ExprKind::Agg { func, distinct, arg } => {
                 let Some(a) = arg else {
