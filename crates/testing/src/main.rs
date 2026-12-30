@@ -11,7 +11,7 @@ mod sql;
 
 use ensuresql_core::eval::{Db, Rounding, Value, compute, holds};
 use ensuresql_core::ir::*;
-use ensuresql_core::prove::{Fault, Outcome, Proof, prove, prove_for, prove_with};
+use ensuresql_core::prove::{Explanation, Fault, Fix, Outcome, Proof, explain, prove, prove_for, prove_with};
 use ensuresql_core::search::{Pool, Rng, random_sources};
 use ensuresql_syntax::Round;
 use std::process::ExitCode;
@@ -105,6 +105,115 @@ fn marked(p: &Program, proof: &Proof) -> Vec<(RelId, usize, bool, Program)> {
     out
 }
 
+/// 直し方をすべて適用した、`r` までのプログラム。直した表は最後に置く
+fn apply_fixes(p: &Program, r: RelId, e: &Explanation) -> Option<Program> {
+    let mut p2 = p.clone();
+    p2.rels.truncate(r);
+    let mut fixed = p.rels[r].clone();
+    let (RelKind::Model { query, .. } | RelKind::Cte { query }) = &mut fixed.kind else {
+        return None;
+    };
+    let mut dropped = vec![];
+    for f in &e.fanouts {
+        let t = f.table;
+        match f.fix.as_ref()? {
+            Fix::DropJoin => dropped.push(t),
+            Fix::Aggregate { keys, filters, others } => {
+                let old = query.tables[t].rel;
+                let here = |e: &Expr| e.replace(&|x| if let Expr::Col(_, c) = x { Some(Expr::Col(0, *c)) } else { None });
+                let col = |c: &usize| Expr::Col(0, *c);
+                let max = |c: &usize| Expr::Agg(ensuresql_syntax::ast::AggFunc::Max, false, Some(Box::new(col(c))));
+                let and = |a: Expr, b: Expr| Expr::Bin(ensuresql_syntax::ast::BinOp::And, Box::new(a), Box::new(b));
+                let mut rel = p.rels[old].clone();
+                rel.name = format!("fix{t}");
+                let all: Vec<usize> = keys.iter().chain(others).copied().collect();
+                rel.cols = all.iter().map(|c| p.rels[old].cols[*c].clone()).collect();
+                rel.claims = vec![Claim {
+                    kind: ClaimKind::Grain((0..keys.len()).collect()),
+                    tested: None,
+                    span: rel.span,
+                }];
+                let mut from = query.tables[t].clone();
+                (from.join, from.on) = (None, None);
+                rel.kind = RelKind::Cte {
+                    query: Query {
+                        distinct: false,
+                        items: keys.iter().map(col).chain(others.iter().map(max)).collect(),
+                        tables: vec![from],
+                        where_: filters.iter().map(here).reduce(and),
+                        group_by: keys.iter().map(col).collect(),
+                        having: None,
+                    },
+                };
+                let table = &mut query.tables[t];
+                table.rel = p2.rels.len();
+                let on = table.on.as_ref()?;
+                table.on = on.conjuncts().into_iter().filter(|c| !filters.contains(c)).cloned().reduce(and);
+                p2.rels.push(rel);
+                map(query, &|u, c| Some((u, if u == t { all.iter().position(|x| *x == c)? } else { c })))?;
+            }
+        }
+    }
+    for t in dropped.into_iter().rev() {
+        query.tables.remove(t);
+        map(query, &|u, c| (u != t).then_some((u - (u > t) as usize, c)))?;
+    }
+    p2.rels.push(fixed);
+    Some(p2)
+}
+
+/// 列の参照を付け替える。付け替えられない列があれば None
+fn map(q: &mut Query, f: &dyn Fn(usize, usize) -> Option<(usize, usize)>) -> Option<()> {
+    let on = q.tables.iter_mut().filter_map(|t| t.on.as_mut());
+    for e in on
+        .chain(&mut q.items)
+        .chain(&mut q.where_)
+        .chain(&mut q.group_by)
+        .chain(&mut q.having)
+    {
+        if e.columns().into_iter().any(|(t, c)| f(t, c).is_none()) {
+            return None;
+        }
+        *e = e.replace(&|x| match x {
+            Expr::Col(t, c) => f(*t, *c).map(|(t, c)| Expr::Col(t, c)),
+            _ => None,
+        });
+    }
+    Some(())
+}
+
+/// 証明できなかった grain と合計の直し方を適用して、直ったか確かめる。直し方を示した数を返す
+fn check_fixes(p: &Program, proof: &Proof) -> Result<u64, String> {
+    let mut n = 0;
+    for (r, rel) in p.rels.iter().enumerate() {
+        for (c, claim) in rel.claims.iter().enumerate() {
+            if !matches!(proof.outcomes[r][c], Outcome::Unproven(_)) {
+                continue;
+            }
+            let Some(e) = explain(p, proof, r, &claim.kind) else { continue };
+            if e.fanouts.is_empty() || e.fanouts.iter().any(|f| f.fix.is_none()) {
+                continue;
+            }
+            n += 1;
+            let what = format!("{}: {}: {:?}", rel.name, p.claim_text(r, claim), e.fanouts);
+            let fixed = apply_fixes(p, r, &e).ok_or_else(|| format!("適用できません: {what}"))?;
+            let last = fixed.rels.len() - 1;
+            let after = prove(&fixed);
+            if !(r..last).all(|i| matches!(after.outcomes[i][0], Outcome::Proven(_))) {
+                return Err(format!("まとめた表の grain を証明できません: {what}"));
+            }
+            let ok = match claim.kind {
+                ClaimKind::Grain(_) => matches!(after.outcomes[last][c], Outcome::Proven(_)),
+                _ => explain(&fixed, &after, last, &claim.kind).is_some_and(|e| e.fanouts.is_empty()),
+            };
+            if !ok {
+                return Err(format!("直っていません: {what}"));
+            }
+        }
+    }
+    Ok(n)
+}
+
 /// `tested` の契約がすべて成り立っているか
 fn tested_hold(p: &Program, db: &Db) -> bool {
     p.rels.iter().enumerate().all(|(r, rel)| {
@@ -149,6 +258,7 @@ fn random(count: u64, seed: u64) -> bool {
     let (rounded, overflowed, crashed) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
     // 漏れなしと判定した case、警告した case、そのうち実際に漏れたもの
     let (complete, warned, leaked) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
+    let fixes = AtomicU64::new(0);
     let failures = Mutex::new(vec![]);
     parallel(|| {
         let mut duck = duck::Duck::new(true);
@@ -159,6 +269,12 @@ fn random(count: u64, seed: u64) -> bool {
             }
             let (text, p, mut rng) = case(seed.wrapping_mul(1_000_000_007).wrapping_add(i));
             let proof = prove(&p);
+            match check_fixes(&p, &proof) {
+                Ok(n) => {
+                    fixes.fetch_add(n, Relaxed);
+                }
+                Err(e) => failures.lock().unwrap().push(format!("【直し方の誤り】\n{e}\n{text}")),
+            }
             let proven = proven(&proof.outcomes);
             for (r, n, o) in &proven {
                 let k = match p.rels[*r].claims[*n].kind {
@@ -279,6 +395,7 @@ fn random(count: u64, seed: u64) -> bool {
         warned.into_inner(),
         leaked.into_inner()
     );
+    println!("適用して確かめた直し方 {} 件", fixes.into_inner());
     println!("積を丸めて実行したデータ {} 組", rounded.into_inner());
     println!(
         "DuckDB と照合した表と契約 {} 件、桁あふれで実行時エラーになったデータ {} 組",

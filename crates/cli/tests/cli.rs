@@ -115,6 +115,8 @@ fn fanout_shows_cause_and_data() {
         "`orders`（別名 o） の1行に `payments`（別名 p） の行が複数ある",
         "契約が破れるデータの例",
         "sum(total) は 2、sum(orders.amount) は 1",
+        "21 | left join payments p on",
+        "この LEFT JOIN を消せます",
     ] {
         assert!(out.contains(want), "{want}\n{out}");
     }
@@ -197,4 +199,76 @@ fn warn_about_case_gaps() {
     let (code, out) = d.run(&["check"]);
     assert_eq!(code, 0, "{out}");
     assert!(!out.contains("警告"), "{out}");
+}
+
+#[test]
+fn grain_explains_the_real_unit_and_the_fix_works() {
+    let d = Dir::new("grain");
+    let text = include_str!("../../../examples/grain/grain.esql");
+    d.write("a.esql", text);
+    let (code, out) = d.run(&["check"]);
+    assert_eq!(code, 1);
+    let fix = "with payments_by_order_id
+    grain order_id
+    as (
+      select order_id
+      from payments p
+      where p.status = 'done'
+      group by order_id
+    )";
+    for want in [
+        "宣言は order_id ごとに1行ですが、実際は `o` の1行 と `p` の1行の組につき1行です",
+        "`p.payment_id` を出力に加え、grain を order_id, p.payment_id の列にしてください",
+        "行が増える場所",
+        fix,
+        "paid も使っている",
+    ] {
+        assert!(out.contains(want), "{want}\n{out}");
+    }
+    // 案のとおりに直すと証明できる
+    let fix = fix.replace("select order_id\n", "select order_id, sum(paid) as paid\n");
+    let fixed = text
+        .replace(
+            "select o.order_id, o.amount, p.paid",
+            &format!("{fix}\nselect o.order_id, o.amount, p.paid"),
+        )
+        .replace("left join payments p on", "left join payments_by_order_id p on")
+        .replace(" and p.status = 'done';", ";");
+    d.write("a.esql", &fixed);
+    let (code, out) = d.run(&["check"]);
+    assert_eq!(code, 0, "{out}");
+    // 宣言のほうを直しても証明できる
+    let declared = text
+        .replace("grain order_id\nas", "grain order_id, payment_id\nas")
+        .replace("p.paid\n", "p.paid, p.payment_id\n");
+    d.write("a.esql", &declared);
+    let (code, out) = d.run(&["check"]);
+    assert_eq!(code, 0, "{out}");
+}
+
+#[test]
+fn grain_units_without_fanout() {
+    let d = Dir::new("units");
+    let source = "source o from raw.o (id int not null, c int not null, m int not null, v int) grain id;\n";
+    // 元の表のほうが細かい
+    d.write("a.esql", &format!("{source}model m grain c as select c, v from o;"));
+    let (_, out) = d.run(&["check"]);
+    assert!(out.contains("実際は `o` の1行につき1行です"), "{out}");
+    assert!(out.contains("GROUP BY で c ごとに1行に"), "{out}");
+    // GROUP BY のキーのほうが細かい
+    d.write(
+        "a.esql",
+        &format!("{source}model m grain c as select c, m, sum(v) as v from o group by c, m;"),
+    );
+    let (_, out) = d.run(&["check"]);
+    assert!(out.contains("実際は `o.c` と `o.m`の組ごとに1行です"), "{out}");
+    assert!(out.contains("証明できる候補: grain c, m"), "{out}");
+}
+
+#[test]
+fn build_mentions_duckdb_bugs() {
+    let d = Dir::new("note");
+    d.write("a.esql", &format!("{SOURCE}model m grain id as select id from orders;"));
+    assert!(d.run(&["build"]).1.contains("disabled_optimizers"));
+    assert!(!d.run(&["build", "--dialect", "postgres"]).1.contains("disabled_optimizers"));
 }

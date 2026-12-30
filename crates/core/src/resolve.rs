@@ -243,6 +243,7 @@ impl Builder<'_> {
             tables.push(Table {
                 rel,
                 alias: t.alias.name.clone(),
+                span: t.name.span.to(t.alias.span),
                 join,
                 on,
             });

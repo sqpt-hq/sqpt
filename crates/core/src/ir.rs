@@ -80,6 +80,7 @@ impl Query {
 pub struct Table {
     pub rel: RelId,
     pub alias: String,
+    pub span: Span,
     /// FROM の先頭は None
     pub join: Option<JoinKind>,
     pub on: Option<Expr>,

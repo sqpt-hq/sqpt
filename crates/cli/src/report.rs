@@ -3,7 +3,7 @@
 use crate::render;
 use ensuresql_core::dialect::{self, Dialect};
 use ensuresql_core::ir::*;
-use ensuresql_core::prove::{Outcome, Proof, grain_candidates, prove_for};
+use ensuresql_core::prove::{Explanation, Fix, Outcome, Proof, Unit, explain, grain_candidates, prove_for};
 use ensuresql_core::search::{Counterexample, counterexample};
 use ensuresql_syntax::{Diagnostic, SourceFile};
 
@@ -29,6 +29,108 @@ fn candidates_note(p: &Program, r: RelId, candidates: &[Vec<usize>]) -> Option<S
         "証明できる候補: {}",
         candidates.iter().take(5).map(names).collect::<Vec<_>>().join(" / ")
     ))
+}
+
+fn names(p: &Program, r: RelId, cols: &[usize]) -> String {
+    cols.iter().map(|c| p.rels[r].cols[*c].name.as_str()).collect::<Vec<_>>().join(", ")
+}
+
+/// 出力の1行が実際には何を表すか
+fn unit_text(p: &Program, q: &Query, unit: &Unit) -> String {
+    let (names, each) = match unit {
+        Unit::Keys(k) => (
+            k.iter().map(|k| format!("`{}`", p.show(q, &q.group_by[*k]))).collect::<Vec<_>>(),
+            "ごとに1行",
+        ),
+        Unit::Rows(t) => (t.iter().map(|t| format!("`{}` の1行", q.tables[*t].alias)).collect(), "につき1行"),
+    };
+    let set = if names.len() > 1 { "の組" } else { "" };
+    format!("{}{set}{each}", names.join(" と "))
+}
+
+/// 宣言した grain と、実際の1行の意味の違い
+fn grain_notes(p: &Program, r: RelId, declared: &[usize], e: &Explanation, wrong: bool, has_candidates: bool) -> Vec<String> {
+    let Some(q) = p.rels[r].query() else { return vec![] };
+    let mut notes = vec![];
+    if let Some(unit) = &e.unit {
+        let head = if wrong { "実際は" } else { "証明できるのは" };
+        notes.push(format!(
+            "宣言は {} ごとに1行ですが、{head} {}です",
+            names(p, r, declared),
+            unit_text(p, q, unit)
+        ));
+    }
+    if !has_candidates && !e.key.is_empty() {
+        let output = |k: &(usize, usize)| q.items.iter().position(|e| *e == Expr::Col(k.0, k.1));
+        let missing: Vec<_> = e.key.iter().filter(|k| output(k).is_none()).collect();
+        let missing: Vec<_> = missing.iter().map(|k| format!("`{}`", p.show(q, &Expr::Col(k.0, k.1)))).collect();
+        let grain: Vec<_> = e
+            .key
+            .iter()
+            .map(|k| output(k).map_or_else(|| p.show(q, &Expr::Col(k.0, k.1)), |i| p.rels[r].cols[i].name.clone()))
+            .collect();
+        notes.push(format!(
+            "宣言のほうを直すなら、{} を出力に加え、grain を {} の列にしてください",
+            missing.join("、"),
+            grain.join(", ")
+        ));
+    }
+    if matches!(e.unit, Some(Unit::Rows(_))) && e.fanouts.iter().all(|f| f.fix.is_none()) {
+        notes.push(format!(
+            "SQL のほうを直すなら、GROUP BY で {} ごとに1行にまとめてください",
+            names(p, r, declared)
+        ));
+    }
+    notes
+}
+
+/// 行を増やす JOIN の場所と、直し方の案
+fn fanouts(p: &Program, r: RelId, files: &[SourceFile], e: &Explanation) -> String {
+    let Some(q) = p.rels[r].query() else { return String::new() };
+    let mut s = String::new();
+    for f in &e.fanouts {
+        let t = &q.tables[f.table];
+        s += &format!(
+            "\n  行が増える場所: 左側の1行に、`{}` の行が複数つながります\n{}\n",
+            t.alias,
+            render::snippet(files, t.span).0
+        );
+        match &f.fix {
+            None => {}
+            Some(Fix::DropJoin) => s += &format!("  直し方の案: `{}` の列は使われていないので、この LEFT JOIN を消せます\n", t.alias),
+            Some(Fix::Aggregate { keys, filters, others }) => s += &aggregate(p, q, f.table, keys, filters, others),
+        }
+    }
+    s + if e.fanouts.is_empty() { "" } else { "\n" }
+}
+
+fn aggregate(p: &Program, q: &Query, t: usize, keys: &[usize], filters: &[Expr], others: &[usize]) -> String {
+    let table = &q.tables[t];
+    let name = &p.rels[table.rel].name;
+    let k = names(p, table.rel, keys);
+    let new = format!("{name}_by_{}", k.replace(", ", "_"));
+    let from = if *name == table.alias {
+        name.clone()
+    } else {
+        format!("{name} {}", table.alias)
+    };
+    let mut s = format!("  直し方の案: 先に {k} ごとに1行にまとめ、`{name}` の代わりに `{new}` を結合します\n");
+    s += &format!("    with {new}\n    grain {k}\n    as (\n      select {k}\n      from {from}\n");
+    if !filters.is_empty() {
+        let f: Vec<_> = filters.iter().map(|f| p.show(q, f)).collect();
+        s += &format!("      where {}\n", f.join(" and "));
+    }
+    s += &format!("      group by {k}\n    )\n");
+    if !others.is_empty() {
+        s += &format!(
+            "    {} も使っているので、`sum` や `max` などで1つの値にまとめて select に加えてください\n",
+            names(p, table.rel, others)
+        );
+    }
+    if !filters.is_empty() {
+        s += "    where に移した条件は、ON から消してください\n";
+    }
+    s
 }
 
 fn kind_name(p: &Program, r: RelId) -> &'static str {
@@ -202,10 +304,13 @@ pub fn print(p: &Program, proof: &Proof, exact: &Proof, d: &dyn Dialect, files: 
 
 fn failure(p: &Program, proof: &Proof, files: &[SourceFile], r: RelId, c: &Claim, mut notes: Vec<String>) -> String {
     let text = p.claim_text(r, c);
-    if matches!(c.kind, ClaimKind::Grain(_)) {
-        notes.extend(candidates_note(p, r, &grain_candidates(p, proof, r)));
-    }
     let found = counterexample(p, r, &c.kind);
+    let explanation = explain(p, proof, r, &c.kind);
+    if let (ClaimKind::Grain(g), Some(e)) = (&c.kind, &explanation) {
+        let candidates = grain_candidates(p, proof, r);
+        notes.extend(grain_notes(p, r, g, e, found.is_some(), !candidates.is_empty()));
+        notes.extend(candidates_note(p, r, &candidates));
+    }
     let message = if found.is_some() {
         format!("契約 `{text}` は誤りです（反例あり）")
     } else {
@@ -230,6 +335,9 @@ fn failure(p: &Program, proof: &Proof, files: &[SourceFile], r: RelId, c: &Claim
             notes,
         },
     );
+    if let Some(e) = &explanation {
+        s += &fanouts(p, r, files, e);
+    }
     if let Some(ce) = found {
         s += &example(p, r, c, &ce);
     }

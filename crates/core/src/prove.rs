@@ -3,6 +3,7 @@
 //! 最重要の性質は健全性: 「証明済み」とした契約は、前提を満たすどのデータでも破れてはならない。
 //! 迷ったら未証明にする。前提にしてよいのは、source の宣言、証明済みの契約、`tested` の契約だけ。
 
+mod explain;
 mod rows;
 mod values;
 
@@ -12,6 +13,8 @@ use ensuresql_syntax::ast::{AggFunc, BinOp, JoinKind, Type};
 use ensuresql_syntax::{Dec, Round};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
+
+pub use explain::{Explanation, Fanout, Fix, Unit, explain};
 use values::Domain;
 pub use values::Gap;
 

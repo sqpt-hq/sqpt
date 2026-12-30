@@ -1,6 +1,6 @@
 //! 行と列を指してエラーを表示する。
 
-use ensuresql_syntax::{Diagnostic, SourceFile};
+use ensuresql_syntax::{Diagnostic, SourceFile, Span};
 
 /// 端末での表示幅。全角文字は2
 pub fn width(s: &str) -> usize {
@@ -20,26 +20,32 @@ pub fn width(s: &str) -> usize {
         .sum()
 }
 
-pub fn diagnostic(level: &str, files: &[SourceFile], d: &Diagnostic) -> String {
-    let f = &files[d.span.file];
-    let start = d.span.start.min(f.text.len());
+/// 該当する行の抜き出しと、注記をぶら下げるための字下げ
+pub fn snippet(files: &[SourceFile], span: Span) -> (String, String) {
+    let f = &files[span.file];
+    let start = span.start.min(f.text.len());
     let line_start = f.text[..start].rfind('\n').map_or(0, |i| i + 1);
     let line_no = f.text[..start].matches('\n').count() + 1;
     let line = f.text[line_start..].lines().next().unwrap_or("");
     let before = &f.text[line_start..start];
-    let end = d.span.end.clamp(start, line_start + line.len().max(start - line_start));
+    let end = span.end.clamp(start, line_start + line.len().max(start - line_start));
     let marks = width(&f.text[start..end]).max(1);
     let gutter = " ".repeat(line_no.to_string().len());
     let tabs = |s: &str| s.replace('\t', "    ");
-    let mut s = format!(
-        "{level}: {}\n{gutter}--> {}:{line_no}:{}\n{gutter} |\n{line_no} | {}\n{gutter} | {}{}",
-        d.message,
+    let s = format!(
+        "{gutter}--> {}:{line_no}:{}\n{gutter} |\n{line_no} | {}\n{gutter} | {}{}",
         f.name,
         before.chars().count() + 1,
         tabs(line),
         " ".repeat(width(&tabs(before))),
         "^".repeat(marks)
     );
+    (s, gutter)
+}
+
+pub fn diagnostic(level: &str, files: &[SourceFile], d: &Diagnostic) -> String {
+    let (at, gutter) = snippet(files, d.span);
+    let mut s = format!("{level}: {}\n{at}", d.message);
     for n in &d.notes {
         for (i, l) in n.lines().enumerate() {
             s += &format!("\n{gutter} {} {l}", if i == 0 { "=" } else { " " });

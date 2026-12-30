@@ -41,6 +41,13 @@ source の `check` だけは、データベースの CHECK 制約と同じ意味
 
 例: `cargo run -- check examples/status`
 
+### grain が宣言と違うとき
+
+grain を証明できないときは、出力の1行が実際には何を表すか、どの `JOIN` で行が増えたか、どう直せるかを示す。合計の契約でも、行を増やす `JOIN` を示す。
+直し方の案は、適用すると行が増えなくなると確かめられたときだけ表示する。SQL は書き換えない。
+
+例: `cargo run -- check examples/grain`
+
 ## SQL の方言
 
 `--dialect` で出力先を選ぶ（省略時は `duckdb`）。
@@ -91,7 +98,7 @@ DuckDB 2.0.1 の最適化には、正しい SQL の結果を変えるものが�
 | `common_subplan` | 同じ表を2回結合した集計を、1つの SQL の中で2回使う | 別の側の列が集計され、値が黙って変わる | [#28432](https://github.com/duckdb/duckdb/issues/28432)、[#30706](https://github.com/duckdb/duckdb/issues/30706)（未解決） | [SQL](docs/duckdb-common-subplan.sql) |
 | `outer_join_simplification` | `LEFT JOIN` の右側の列を `is null` で絞り、後の結合条件の `or` の中でも使う | 内部エラーで止まるか、行が黙って消える | [#27652](https://github.com/duckdb/duckdb/issues/27652)（未解決） | 報告を参照 |
 
-避けるには、SQL を実行する前に `set disabled_optimizers = 'statistics_propagation,common_subplan,outer_join_simplification';` を実行する。
+避けるには、SQL を実行する前に `set disabled_optimizers = 'statistics_propagation,common_subplan,outer_join_simplification';` を実行する。DuckDB 向けの `build` でも、この注意を表示する。
 ランダム試験では、上の2つを切っている。内部エラーが起きたデータは、最適化をすべて切って照合し直す。
 
 ## 構成
