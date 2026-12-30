@@ -5,7 +5,7 @@
   "version": "0.1.0",
   "publisher": "sqpt",
   "private": true,
-  "license": "MIT",
+  "license": "Apache-2.0",
   "engines": { "vscode": "^1.90.0" },
   "categories": ["Programming Languages", "Linters"],
   "main": "./extension.js",
