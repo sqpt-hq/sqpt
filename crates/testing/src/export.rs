@@ -45,7 +45,7 @@ pub fn postgres(count: u64, seed: u64) -> bool {
         let owner = owners(&p);
         let mut data = vec![];
         for _ in 0..2 {
-            let Some(db) = dataset(&p, &pool, &mut rng) else { continue };
+            let Some(db) = dataset(&p, &pool, &mut rng, None) else { continue };
             // [SQL, 期待する行]。契約のテストは、合格なら空の配列、不合格なら true（1行以上）
             let mut queries = vec![];
             for (r, rel) in p.rels.iter().enumerate() {

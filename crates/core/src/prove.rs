@@ -4,8 +4,8 @@
 //! 迷ったら未証明にする。前提にしてよいのは、source の宣言、証明済みの契約、`tested` の契約だけ。
 
 use crate::ir::*;
-use ensuresql_syntax::Dec;
 use ensuresql_syntax::ast::{AggFunc, BinOp, JoinKind, Type};
+use ensuresql_syntax::{Dec, Round};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// 証明が頼っている `tested` の契約（表, 契約の番号）。空なら無条件の証明。
@@ -59,6 +59,8 @@ pub enum Fault {
     SumIgnoresFanout,
     /// 合計の保存で DISTINCT を無視する
     SumIgnoresDistinct,
+    /// decimal 同士の積が丸められることを無視する
+    IgnoresRounding,
     /// 未証明の契約を後続の前提に使う
     UsesUnproven,
 }
@@ -82,6 +84,7 @@ impl Fault {
         Fault::SumIgnoresInnerJoin,
         Fault::SumIgnoresFanout,
         Fault::SumIgnoresDistinct,
+        Fault::IgnoresRounding,
         Fault::UsesUnproven,
     ];
 }
@@ -255,6 +258,18 @@ impl Range {
         }
         out
     }
+    /// 値を小数 `scale` 桁に丸めた後の範囲。丸め方が何であっても、値の大小は入れ替わらず、
+    /// その桁で表せる値は変わらない。だから境界を外側の表せる値に広げれば足りる
+    fn rounded(mut self, scale: u32) -> Range {
+        let widen = |b: (Dec, bool), mode| {
+            let v = b.0.round(scale, mode);
+            // 境界を含まなくても、丸めると境界に届くことがある
+            (v, false)
+        };
+        self.lo = self.lo.map(|b| widen(b, Round::Floor));
+        self.hi = self.hi.map(|b| widen(b, Round::Ceil));
+        self
+    }
     fn implies(&self, op: BinOp, v: Dec) -> bool {
         let ge = self.lo.is_some_and(|(x, _)| x >= v);
         let gt = self.lo.is_some_and(|(x, s)| x > v || (x == v && s));
@@ -377,6 +392,8 @@ struct Prover<'a> {
     p: &'a Program,
     q: &'a Query,
     facts: Vec<&'a Facts>,
+    /// decimal 同士の積が丸められる桁（方言による）
+    product_scale: Option<u32>,
     fault: Fault,
     /// WHERE / INNER JOIN / HAVING から NULL でないとわかる式
     not_null: HashSet<Expr>,
@@ -386,11 +403,12 @@ struct Prover<'a> {
 }
 
 impl<'a> Prover<'a> {
-    fn new(p: &'a Program, q: &'a Query, all: &'a [Facts], fault: Fault) -> Self {
+    fn new(p: &'a Program, q: &'a Query, all: &'a [Facts], product_scale: Option<u32>, fault: Fault) -> Self {
         let mut s = Prover {
             p,
             q,
             facts: q.tables.iter().map(|t| &all[t.rel]).collect(),
+            product_scale,
             fault,
             not_null: HashSet::new(),
             ranges: vec![],
@@ -722,7 +740,19 @@ impl<'a> Prover<'a> {
             Expr::Neg(x) => self.range(x).neg(),
             Expr::Bin(BinOp::Add, a, b) => self.range(a).add(self.range(b)),
             Expr::Bin(BinOp::Sub, a, b) => self.range(a).add(self.range(b).neg()),
-            Expr::Bin(BinOp::Mul, a, b) => self.range(a).mul(self.range(b)),
+            Expr::Bin(BinOp::Mul, a, b) => {
+                let r = self.range(a).mul(self.range(b));
+                match self.product_scale {
+                    Some(scale)
+                        if self.fault != Fault::IgnoresRounding
+                            && self.ty(a) == Some(Type::Decimal)
+                            && self.ty(b) == Some(Type::Decimal) =>
+                    {
+                        r.rounded(scale)
+                    }
+                    _ => r,
+                }
+            }
             Expr::Coalesce(l) => l.iter().map(|x| self.range(x)).reduce(Range::hull).unwrap_or(Range::any()),
             Expr::Case(w, els) => w
                 .iter()
@@ -912,11 +942,16 @@ pub struct Proof {
 }
 
 pub fn prove(p: &Program) -> Proof {
-    prove_with(p, Fault::None)
+    prove_with(p, None, Fault::None)
+}
+
+/// decimal 同士の積が小数 `product_scale` 桁に丸められる方言で証明する
+pub fn prove_for(p: &Program, product_scale: Option<u32>) -> Proof {
+    prove_with(p, product_scale, Fault::None)
 }
 
 #[doc(hidden)]
-pub fn prove_with(p: &Program, fault: Fault) -> Proof {
+pub fn prove_with(p: &Program, product_scale: Option<u32>, fault: Fault) -> Proof {
     let mut proof = Proof {
         outcomes: vec![],
         missing_grain: vec![],
@@ -928,7 +963,7 @@ pub fn prove_with(p: &Program, fault: Fault) -> Proof {
                 grain, not_null, checks, ..
             } => (source_facts(rel, grain, not_null, checks), vec![]),
             RelKind::Model { query, .. } | RelKind::Cte { query } => {
-                let prover = Prover::new(p, query, &proof.facts, fault);
+                let prover = Prover::new(p, query, &proof.facts, product_scale, fault);
                 let derived = prover.derived();
                 let outcomes: Vec<Outcome> = rel
                     .claims
@@ -1021,7 +1056,7 @@ fn source_facts(rel: &Rel, grain: &Option<Vec<usize>>, not_null: &[bool], checks
 /// 証明できる grain のうち、余分な列を含まないもの（3列まで）
 pub fn grain_candidates(p: &Program, proof: &Proof, r: RelId) -> Vec<Vec<usize>> {
     let Some(q) = p.rels[r].query() else { return vec![] };
-    let prover = Prover::new(p, q, &proof.facts, Fault::None);
+    let prover = Prover::new(p, q, &proof.facts, None, Fault::None);
     let n = p.rels[r].cols.len();
     let mut found: Vec<Vec<usize>> = vec![];
     let mut level: Vec<Vec<usize>> = (0..n).map(|i| vec![i]).collect();

@@ -2,8 +2,8 @@
 //! DuckDB と結果が合うことは、ランダム試験で確かめる。
 
 use crate::ir::*;
-use ensuresql_syntax::Dec;
 use ensuresql_syntax::ast::{AggFunc, BinOp, JoinKind};
+use ensuresql_syntax::{Dec, Round};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -170,8 +170,12 @@ fn arith(op: BinOp, a: Value, b: Value) -> R<Value> {
     })))
 }
 
+/// 積を丸める桁と丸め方。None なら誤差なし
+pub type Rounding = Option<(u32, Round)>;
+
 /// 評価する場所。`group` があれば集計関数をその行の集まりで計算する
 struct Env<'a> {
+    rounding: Rounding,
     row: &'a [&'a Row],
     group: Option<&'a [Vec<&'a Row>]>,
 }
@@ -195,7 +199,10 @@ fn eval(e: &Expr, env: &Env) -> R<Value> {
         Expr::Bin(BinOp::And, a, b) => truth(and(tri(a)?, tri(b)?)),
         Expr::Bin(BinOp::Or, a, b) => truth(or(tri(a)?, tri(b)?)),
         Expr::Bin(op, a, b) if op.is_comparison() => truth(cmp_op(*op, &ev(a)?, &ev(b)?)),
-        Expr::Bin(op, a, b) => arith(*op, ev(a)?, ev(b)?)?,
+        Expr::Bin(op, a, b) => match (arith(*op, ev(a)?, ev(b)?)?, env.rounding) {
+            (Value::Num(d), Some((scale, mode))) if *op == BinOp::Mul => Value::Num(d.round(scale, mode)),
+            (v, _) => v,
+        },
         Expr::IsNull(x, n) => Value::Bool((ev(x)? == Value::Null) != *n),
         Expr::In(x, l, n) => {
             let v = ev(x)?;
@@ -234,7 +241,14 @@ fn eval(e: &Expr, env: &Env) -> R<Value> {
             };
             let mut vals = vec![];
             for r in rows {
-                let v = eval(arg, &Env { row: r, group: None })?;
+                let v = eval(
+                    arg,
+                    &Env {
+                        rounding: env.rounding,
+                        row: r,
+                        group: None,
+                    },
+                )?;
                 if v != Value::Null {
                     vals.push(v);
                 }
@@ -275,7 +289,7 @@ fn eval(e: &Expr, env: &Env) -> R<Value> {
 }
 
 /// CTE / モデルを1つ計算する
-fn run(p: &Program, db: &Db, q: &Query) -> R<Vec<Row>> {
+fn run(p: &Program, db: &Db, q: &Query, rounding: Rounding) -> R<Vec<Row>> {
     let nulls: Vec<Row> = q.tables.iter().map(|t| vec![Value::Null; p.rels[t.rel].cols.len()]).collect();
     let mut rows: Vec<Vec<&Row>> = vec![vec![]];
     for (i, t) in q.tables.iter().enumerate() {
@@ -288,7 +302,16 @@ fn run(p: &Program, db: &Db, q: &Query) -> R<Vec<Row>> {
                 row.push(r);
                 let ok = match &t.on {
                     None => true,
-                    Some(on) => as_bool(eval(on, &Env { row: &row, group: None })?) == Some(true),
+                    Some(on) => {
+                        as_bool(eval(
+                            on,
+                            &Env {
+                                rounding,
+                                row: &row,
+                                group: None,
+                            },
+                        )?) == Some(true)
+                    }
                 };
                 if ok {
                     matched = true;
@@ -309,7 +332,15 @@ fn run(p: &Program, db: &Db, q: &Query) -> R<Vec<Row>> {
     if let Some(w) = &q.where_ {
         let mut kept = vec![];
         for r in rows {
-            if as_bool(eval(w, &Env { row: &r, group: None })?) == Some(true) {
+            if as_bool(eval(
+                w,
+                &Env {
+                    rounding,
+                    row: &r,
+                    group: None,
+                },
+            )?) == Some(true)
+            {
                 kept.push(r);
             }
         }
@@ -326,7 +357,16 @@ fn run(p: &Program, db: &Db, q: &Query) -> R<Vec<Row>> {
                 let key = q
                     .group_by
                     .iter()
-                    .map(|k| eval(k, &Env { row: &r, group: None }))
+                    .map(|k| {
+                        eval(
+                            k,
+                            &Env {
+                                rounding,
+                                row: &r,
+                                group: None,
+                            },
+                        )
+                    })
                     .collect::<R<Row>>()?;
                 let g = *index.entry(key).or_insert_with(|| {
                     groups.push(vec![]);
@@ -337,6 +377,7 @@ fn run(p: &Program, db: &Db, q: &Query) -> R<Vec<Row>> {
         }
         for g in &groups {
             let env = Env {
+                rounding,
                 row: g.first().map_or(&[], |r| &r[..]),
                 group: Some(g),
             };
@@ -349,7 +390,11 @@ fn run(p: &Program, db: &Db, q: &Query) -> R<Vec<Row>> {
         }
     } else {
         for r in &rows {
-            let env = Env { row: r, group: None };
+            let env = Env {
+                rounding,
+                row: r,
+                group: None,
+            };
             out.push(q.items.iter().map(|e| eval(e, &env)).collect::<R<Row>>()?);
         }
     }
@@ -361,10 +406,10 @@ fn run(p: &Program, db: &Db, q: &Query) -> R<Vec<Row>> {
 }
 
 /// source のデータから `rels`（依存順）を計算する
-pub fn compute(p: &Program, db: &mut Db, rels: &[RelId]) -> R<()> {
+pub fn compute(p: &Program, db: &mut Db, rels: &[RelId], rounding: Rounding) -> R<()> {
     for r in rels {
         if let Some(q) = p.rels[*r].query() {
-            db[*r] = Some(run(p, db, q)?);
+            db[*r] = Some(run(p, db, q, rounding)?);
         }
     }
     Ok(())
@@ -393,7 +438,15 @@ pub fn holds(db: &Db, r: RelId, kind: &ClaimKind) -> R<bool> {
         ClaimKind::Cmp(c, op, v) => rows.iter().all(|r| cmp_op(*op, &r[*c], &Value::Num(*v)) != Some(false)),
         ClaimKind::Row(e) => {
             for r in rows {
-                if as_bool(eval(e, &Env { row: &[r], group: None })?) == Some(false) {
+                if as_bool(eval(
+                    e,
+                    &Env {
+                        rounding: None,
+                        row: &[r],
+                        group: None,
+                    },
+                )?) == Some(false)
+                {
                     return Ok(false);
                 }
             }

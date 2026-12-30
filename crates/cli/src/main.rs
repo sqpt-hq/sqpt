@@ -16,7 +16,8 @@ const ERROR: u8 = 2;
 struct Args {
     build: bool,
     strict: bool,
-    dialect: &'static dyn Dialect,
+    /// `--dialect all` なら全方言。build では1つだけ
+    dialects: Vec<&'static dyn Dialect>,
     schema: Option<String>,
     out: PathBuf,
     paths: Vec<PathBuf>,
@@ -31,6 +32,7 @@ fn usage() -> String {
 パスには .{EXTENSION} ファイルかディレクトリを指定する（省略時は今のディレクトリ）
   --strict        `tested` の契約が1件でもあれば失敗にする
   --dialect NAME  SQL の方言: {}（省略時は {}）
+                  check では `all` も使え、方言ごとの違いを比べる
   --schema NAME   ビューを作るスキーマ（BigQuery ではデータセット。build に必須）
   --out DIR       出力先（build だけ。省略時は {NAME}-out）
 
@@ -64,7 +66,7 @@ fn parse_args() -> Result<Args, String> {
     let mut a = Args {
         build,
         strict: false,
-        dialect: dialect::ALL[0],
+        dialects: vec![dialect::ALL[0]],
         schema: None,
         out: format!("{NAME}-out").into(),
         paths: vec![],
@@ -74,7 +76,12 @@ fn parse_args() -> Result<Args, String> {
             Some("--strict") => a.strict = true,
             Some("--dialect") => {
                 let name = it.next().and_then(|s| s.into_string().ok()).unwrap_or_default();
-                a.dialect = dialect::find(&name).ok_or(format!("方言 `{name}` はありません。使える方言: {}", dialect_names()))?;
+                a.dialects = match dialect::find(&name) {
+                    Some(d) => vec![d],
+                    None if name == "all" && !build => dialect::ALL.to_vec(),
+                    None if name == "all" => return Err("`--dialect all` は check だけで使えます".into()),
+                    None => return Err(format!("方言 `{name}` はありません。使える方言: {}", dialect_names())),
+                };
             }
             Some("--schema") => {
                 let name = it.next().and_then(|s| s.into_string().ok()).unwrap_or_default();
@@ -138,22 +145,6 @@ fn run(args: &Args) -> u8 {
             return ERROR;
         }
     };
-    let mut errors = dialect::check(&program, args.dialect, args.schema.as_deref());
-    errors.sort_by_key(|d| (d.span.file, d.span.start));
-    if !errors.is_empty() {
-        for d in &errors {
-            eprintln!("{}", render::diagnostic("エラー", &files, d));
-        }
-        eprintln!("エラー {} 件", errors.len());
-        return ERROR;
-    }
-    if args.build && args.dialect.requires_schema() && args.schema.is_none() {
-        eprintln!(
-            "エラー: {} では、ビューを作る場所を --schema で指定してください",
-            args.dialect.name()
-        );
-        return ERROR;
-    }
     let proof = prove::prove(&program);
     if !proof.missing_grain.is_empty() {
         for (r, candidates) in &proof.missing_grain {
@@ -165,22 +156,51 @@ fn run(args: &Args) -> u8 {
         eprintln!("エラー {} 件", proof.missing_grain.len());
         return ERROR;
     }
-    let summary = report::print(&program, &proof, &files);
-    if summary.unproven > 0 {
-        return UNPROVEN;
-    }
-    if args.strict && summary.tested > 0 {
-        eprintln!(
-            "--strict: 証明されていない（tested の）契約が {} 件あるので失敗にします",
-            summary.tested
-        );
-        return UNPROVEN;
+    let schema = args.schema.as_deref();
+    if let [d] = args.dialects[..] {
+        let mut errors = dialect::check(&program, d, schema);
+        errors.sort_by_key(|d| (d.span.file, d.span.start));
+        if !errors.is_empty() {
+            for d in &errors {
+                eprintln!("{}", render::diagnostic("エラー", &files, d));
+            }
+            eprintln!("エラー {} 件", errors.len());
+            return ERROR;
+        }
+        if args.build && d.requires_schema() && schema.is_none() {
+            eprintln!("エラー: {} では、ビューを作る場所を --schema で指定してください", d.name());
+            return ERROR;
+        }
+        let here = prove::prove_for(&program, d.product_scale());
+        let summary = report::print(&program, &here, &proof, d, &files);
+        for w in dialect::warnings(&program, d) {
+            eprintln!("{}", render::diagnostic("警告", &files, &w));
+        }
+        if summary.unproven > 0 {
+            return UNPROVEN;
+        }
+        if args.strict && summary.tested > 0 {
+            return strict_failure(summary.tested);
+        }
+    } else {
+        // 誤差のない意味での結果を示してから、方言ごとの違いを比べる
+        let summary = report::print(&program, &proof, &proof, args.dialects[0], &files);
+        let (unproven, errors) = report::compare(&program, &proof, &args.dialects, schema, &files);
+        if errors {
+            return ERROR;
+        }
+        if unproven || summary.unproven > 0 {
+            return UNPROVEN;
+        }
+        if args.strict && summary.tested > 0 {
+            return strict_failure(summary.tested);
+        }
     }
     if args.build {
         match write_sql(
             &Emitter {
                 p: &program,
-                d: args.dialect,
+                d: args.dialects[0],
                 schema: args.schema.as_deref(),
             },
             &args.out,
@@ -190,10 +210,10 @@ fn run(args: &Args) -> u8 {
                     "{} に SQL を出力しました（モデル {models} 件、テスト {tests} 件）",
                     args.out.display()
                 );
-                if !args.dialect.verified() {
+                if !args.dialects[0].verified() {
                     eprintln!(
                         "注意: {} 向けの出力は公式文書をもとに作ったもので、実際のデータベースではまだ動かしていません",
-                        args.dialect.name()
+                        args.dialects[0].name()
                     );
                 }
             }
@@ -204,6 +224,11 @@ fn run(args: &Args) -> u8 {
         }
     }
     0
+}
+
+fn strict_failure(tested: usize) -> u8 {
+    eprintln!("--strict: 証明されていない（tested の）契約が {tested} 件あるので失敗にします");
+    UNPROVEN
 }
 
 fn compile(files: &[SourceFile]) -> Result<Program, Vec<Diagnostic>> {

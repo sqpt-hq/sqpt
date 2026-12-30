@@ -7,7 +7,7 @@ mod dec;
 mod lexer;
 mod parser;
 
-pub use dec::Dec;
+pub use dec::{Dec, Round};
 pub use parser::parse;
 
 /// 1つのソースファイル。

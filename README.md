@@ -21,24 +21,28 @@ cargo run -- check examples/fanout   # 失敗する例。原因と、契約が�
 
 ## SQL の方言
 
-`--dialect` で出力先を選ぶ（省略時は `duckdb`）。証明の結果は、どの方言でも同じになる。
-
+`--dialect` で出力先を選ぶ（省略時は `duckdb`）。
 ```sh
 cargo run -- build --dialect postgres --schema marts examples/ok
+cargo run -- check --dialect all examples/tax   # 方言を変えると何が変わるかを比べる
 ```
 
 | 方言 | 実際に動かした検証 | 注意 |
 |---|---|---|
 | `duckdb` | 済み（2.0.1） | |
 | `postgres` | 済み（PGlite、PostgreSQL 19） | 列の構成や型を変えたビューは、先に手で削除する。`create or replace view` では置き換えられず、エラーになって古いビューが残る |
-| `bigquery` | **まだ** | `--schema データセット` が必須。decimal 同士の積はエラーにする |
-| `snowflake` | **まだ** | decimal 同士の積はエラーにする |
+| `bigquery` | **まだ** | `--schema データセット` が必須。decimal 同士の積が丸められることがある |
+| `snowflake` | **まだ** | decimal 同士の積が丸められることがある |
 
-decimal 同士の積をエラーにするのは、小数の桁が丸められ、証明した契約が破れることがあるため。
+方言による違いは、次のどれかになる。気づかないまま意味が変わることはないようにする。
+
+- **変換する**: 同じ意味に書き換えられるもの。PostgreSQL の整数同士の割り算など
+- **証明に反映する**: decimal 同士の積の丸めなど。丸めを考えても成り立つ契約だけを証明済みとし、値が変わりうる列は警告する
+- **エラーにする**: 表せない桁数の定数など
 
 方言を増やすには、`crates/core/src/dialect.rs` の `Dialect` を実装して `ALL` に加える。
 アダプタの役割は表記の変換だけではない。割り算が切り捨てられないことなど、証明器が前提にしている意味を再現する。
-再現できない構文は、出力せずエラーにする。
+再現できない違いは、証明に反映するか、エラーにする。
 
 ## テスト
 

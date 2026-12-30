@@ -9,10 +9,11 @@ mod export;
 mod generate;
 mod sql;
 
-use ensuresql_core::eval::{Db, compute, holds};
+use ensuresql_core::eval::{Db, Rounding, compute, holds};
 use ensuresql_core::ir::*;
-use ensuresql_core::prove::{Fault, Outcome, prove, prove_with};
+use ensuresql_core::prove::{Fault, Outcome, prove, prove_for, prove_with};
 use ensuresql_core::search::{Pool, Rng, random_sources};
+use ensuresql_syntax::Round;
 use std::process::ExitCode;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
@@ -20,6 +21,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 /// 1つのプログラムで試すデータの数。このうち DUCK 個は DuckDB でも実行する
 const DATASETS: usize = 60;
 const DUCK: usize = 2;
+/// 積を丸める方言の試験では、起こりやすいように小数1桁に丸める
+const ROUND_SCALE: u32 = 1;
+const MODES: [Round; 4] = [Round::Floor, Round::Ceil, Round::Truncate, Round::HalfUp];
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -43,10 +47,10 @@ fn case(seed: u64) -> (String, Program, Rng) {
 }
 
 /// 前提を満たすデータを1つ作り、全モデルを計算する。計算をあきらめたら None
-fn dataset(p: &Program, pool: &Pool, rng: &mut Rng) -> Option<Db> {
+fn dataset(p: &Program, pool: &Pool, rng: &mut Rng, rounding: Rounding) -> Option<Db> {
     let all: Vec<RelId> = (0..p.rels.len()).collect();
     let mut db = random_sources(p, &all, pool, 5, rng);
-    compute(p, &mut db, &all).ok()?;
+    compute(p, &mut db, &all, rounding).ok()?;
     Some(db)
 }
 
@@ -104,6 +108,7 @@ fn random(count: u64, seed: u64) -> bool {
     let kinds: [AtomicU64; 4] = Default::default();
     let conditional = AtomicU64::new(0);
     let (executed, skipped, compared) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
+    let rounded = AtomicU64::new(0);
     let failures = Mutex::new(vec![]);
     parallel(|| {
         let mut duck = duck::Duck::new();
@@ -128,7 +133,7 @@ fn random(count: u64, seed: u64) -> bool {
             let pool = Pool::new(&p, &(0..p.rels.len()).collect::<Vec<_>>());
             let mut in_duck = 0;
             for _ in 0..DATASETS {
-                let Some(db) = dataset(&p, &pool, &mut rng) else {
+                let Some(db) = dataset(&p, &pool, &mut rng, None) else {
                     skipped.fetch_add(1, Relaxed);
                     continue;
                 };
@@ -157,6 +162,23 @@ fn random(count: u64, seed: u64) -> bool {
                     };
                 }
             }
+            // 積を丸める方言での証明。どの丸め方でも破れないこと
+            let proof = prove_for(&p, Some(ROUND_SCALE));
+            let proven = self::proven(&proof.outcomes);
+            for i in 0..DATASETS / 2 {
+                let mode = MODES[i % MODES.len()];
+                let Some(db) = dataset(&p, &pool, &mut rng, Some((ROUND_SCALE, mode))) else {
+                    continue;
+                };
+                rounded.fetch_add(1, Relaxed);
+                if let Some((r, n)) = violations(&p, &db, &proven).first() {
+                    failures
+                        .lock()
+                        .unwrap()
+                        .push(format!("【反例: 積を {mode:?} で丸める】\n{}", describe(&text, &p, &db, *r, *n)));
+                    break;
+                }
+            }
         }
     });
     let failures = failures.into_inner().unwrap();
@@ -173,6 +195,7 @@ fn random(count: u64, seed: u64) -> bool {
         executed.into_inner(),
         skipped.into_inner()
     );
+    println!("積を丸めて実行したデータ {} 組", rounded.into_inner());
     println!("DuckDB と照合した表と契約 {} 件", compared.into_inner());
     println!("問題 {} 件", failures.len());
     failures.is_empty()
@@ -191,7 +214,9 @@ fn faults() -> bool {
                     return;
                 }
                 let (text, p, mut rng) = case(i);
-                let (good, bad) = (prove(&p), prove_with(&p, fault));
+                let rounding = (fault == Fault::IgnoresRounding).then(|| (ROUND_SCALE, *rng.pick(&MODES)));
+                let scale = rounding.map(|r| r.0);
+                let (good, bad) = (prove_for(&p, scale), prove_with(&p, scale, fault));
                 // 正しい証明器が証明しなかった契約だけを見る
                 let wrong: Vec<_> = proven(&bad.outcomes)
                     .into_iter()
@@ -202,11 +227,16 @@ fn faults() -> bool {
                 }
                 let pool = Pool::new(&p, &(0..p.rels.len()).collect::<Vec<_>>());
                 for _ in 0..DATASETS {
-                    let Some(db) = dataset(&p, &pool, &mut rng) else { continue };
+                    let Some(db) = dataset(&p, &pool, &mut rng, rounding) else {
+                        continue;
+                    };
                     if let Some((r, n)) = violations(&p, &db, &wrong).first() {
-                        let mut duck = duck::Duck::new();
-                        duck.setup(&p);
-                        duck.compare(&p, &db, 100, &mut rng).unwrap_or_else(|e| panic!("{e}\n{text}"));
+                        // DuckDB の積には誤差がないので、丸めの試験は照合できない
+                        if rounding.is_none() {
+                            let mut duck = duck::Duck::new();
+                            duck.setup(&p);
+                            duck.compare(&p, &db, 100, &mut rng).unwrap_or_else(|e| panic!("{e}\n{text}"));
+                        }
                         done.store(true, Relaxed);
                         found
                             .lock()

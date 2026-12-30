@@ -1,10 +1,11 @@
 //! SQL の方言ごとのアダプタ。
 //!
-//! 証明器は1つの意味だけを前提にしている。アダプタの役割は、その意味を各方言の SQL で正確に再現すること。
+//! アダプタの役割は、その意味を各方言の SQL で正確に再現すること。
 //! 再現できない構文は `check` でエラーにする。前提にしている意味は次のとおり。
 //!
 //! - 割り算と avg の結果は浮動小数。整数同士でも切り捨てない
-//! - int と decimal の足し算、引き算、掛け算、合計には誤差がない（桁あふれは実行時エラー）
+//! - int と decimal の足し算、引き算、掛け算、合計には誤差がない（桁あふれは実行時エラー）。
+//!   decimal 同士の積だけは丸める方言があり、`product_scale` で証明器に伝える
 //! - `1.5` のような定数は decimal
 //! - 名前の大文字と小文字は区別しない（実テーブルの名前だけは、書いたとおりに渡す）
 //!
@@ -56,9 +57,9 @@ pub trait Dialect: Sync {
         None
     }
 
-    /// decimal 同士の積に誤差がないか
-    fn exact_decimal_product(&self) -> bool {
-        true
+    /// decimal 同士の積が小数何桁に丸められうるか。None なら誤差がない
+    fn product_scale(&self) -> Option<u32> {
+        None
     }
 
     /// decimal の定数に書ける小数の桁数
@@ -216,8 +217,8 @@ impl Dialect for BigQuery {
         Some("float64")
     }
     /// NUMERIC の小数は9桁まで
-    fn exact_decimal_product(&self) -> bool {
-        false
+    fn product_scale(&self) -> Option<u32> {
+        Some(9)
     }
     fn max_scale(&self) -> u32 {
         9
@@ -270,9 +271,9 @@ impl Dialect for Snowflake {
     fn bool_min_max(&self) -> Option<(&'static str, &'static str)> {
         Some(("booland_agg", "boolor_agg"))
     }
-    /// 積の小数は12桁まで
-    fn exact_decimal_product(&self) -> bool {
-        false
+    /// 積の小数は、両辺の桁数の和か12桁の小さい方（どちらかが12桁を超えていれば、その桁数）
+    fn product_scale(&self) -> Option<u32> {
+        Some(12)
     }
     fn type_test(&self, _: &[String], from: &str, c: &str, ty: Type) -> String {
         let like = match ty {
@@ -295,19 +296,16 @@ pub fn check(p: &Program, d: &dyn Dialect, schema: Option<&str>) -> Vec<Diagnost
     let target = schema.or(d.default_schema());
     for rel in &p.rels {
         let mut exprs: Vec<&Expr> = vec![];
-        let row_ty = |_: usize, c: usize| rel.cols[c].ty;
         for c in &rel.claims {
             match &c.kind {
-                ClaimKind::Row(e) => problems(e, &row_ty, d)
-                    .into_iter()
-                    .for_each(|m| errors.push(Diagnostic::new(c.span, m))),
+                ClaimKind::Row(e) => problems(e, d).into_iter().for_each(|m| errors.push(Diagnostic::new(c.span, m))),
                 ClaimKind::Cmp(_, _, v) if v.scale() > d.max_scale() => errors.push(Diagnostic::new(c.span, scale_error(d))),
                 _ => {}
             }
         }
         match &rel.kind {
             RelKind::Source { table, checks, .. } => {
-                for m in checks.iter().flat_map(|e| problems(e, &row_ty, d)) {
+                for m in checks.iter().flat_map(|e| problems(e, d)) {
                     errors.push(Diagnostic::new(rel.span, format!("source `{}` の check: {m}", rel.name)));
                 }
                 if d.requires_schema() && table.len() < 2 {
@@ -340,9 +338,8 @@ pub fn check(p: &Program, d: &dyn Dialect, schema: Option<&str>) -> Vec<Diagnost
             RelKind::Model { query, .. } | RelKind::Cte { query } => {
                 exprs.extend(query.tables.iter().filter_map(|t| t.on.as_ref()));
                 exprs.extend(query.items.iter().chain(&query.where_).chain(&query.group_by).chain(&query.having));
-                let ty = p.query_col_ty(query);
                 for e in exprs {
-                    for m in problems(e, &ty, d) {
+                    for m in problems(e, d) {
                         errors.push(Diagnostic::new(rel.span, format!("`{}` の `{}`: {m}", rel.name, p.show(query, e))));
                     }
                 }
@@ -356,18 +353,54 @@ fn scale_error(d: &dyn Dialect) -> String {
     format!("{} の小数は{}桁までなので、この定数を正確に表せません", d.name(), d.max_scale())
 }
 
-fn problems(e: &Expr, ty: &impl Fn(usize, usize) -> Type, d: &dyn Dialect) -> Vec<String> {
-    let mut v: Vec<String> = e.children().into_iter().flat_map(|c| problems(c, ty, d)).collect();
-    let decimal = |x: &Expr| x.ty(ty) == Some(Type::Decimal);
+fn problems(e: &Expr, d: &dyn Dialect) -> Vec<String> {
+    let mut v: Vec<String> = e.children().into_iter().flat_map(|c| problems(c, d)).collect();
     match e {
-        Expr::Bin(BinOp::Mul, a, b) if !d.exact_decimal_product() && decimal(a) && decimal(b) => {
-            v.push(format!(
-                "{} では decimal 同士の積が丸められることがあり、証明した契約が破れうるので出力できません",
-                d.name()
-            ));
-        }
         Expr::Num { value, .. } if value.scale() > d.max_scale() => v.push(scale_error(d)),
         _ => {}
     }
     v
+}
+
+/// 契約が守られていても、この方言では計算結果が変わりうる場所
+pub fn warnings(p: &Program, d: &dyn Dialect) -> Vec<Diagnostic> {
+    let Some(scale) = d.product_scale() else { return vec![] };
+    let mut out = vec![];
+    for rel in &p.rels {
+        let Some(q) = rel.query() else { continue };
+        let ty = p.query_col_ty(q);
+        let rounds = |e: &&Expr| rounded_product(e, &ty);
+        let mut places: Vec<String> = q
+            .items
+            .iter()
+            .zip(&rel.cols)
+            .filter(|(e, _)| rounds(e))
+            .map(|(_, c)| format!("列 `{}` の値", c.name))
+            .collect();
+        let conditions = q
+            .tables
+            .iter()
+            .filter_map(|t| t.on.as_ref())
+            .chain(&q.where_)
+            .chain(&q.group_by)
+            .chain(&q.having);
+        places.extend(conditions.filter(rounds).map(|e| format!("`{}` で決まる行", p.show(q, e))));
+        if !places.is_empty() {
+            out.push(
+                Diagnostic::new(
+                    rel.span,
+                    format!("{} では、`{}` の{}が変わることがあります", d.name(), rel.name, places.join("、")),
+                )
+                .note(format!("decimal 同士の積が、小数{scale}桁までに丸められることがあるためです"))
+                .note("証明済みの契約は、丸めを考えた上で成り立ちます"),
+            );
+        }
+    }
+    out
+}
+
+/// decimal 同士の積を含むか
+fn rounded_product(e: &Expr, ty: &impl Fn(usize, usize) -> Type) -> bool {
+    let decimal = |x: &Expr| x.ty(ty) == Some(Type::Decimal);
+    matches!(e, Expr::Bin(BinOp::Mul, a, b) if decimal(a) && decimal(b)) || e.children().into_iter().any(|c| rounded_product(c, ty))
 }

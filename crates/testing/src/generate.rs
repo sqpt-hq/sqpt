@@ -101,7 +101,11 @@ impl Gen<'_> {
                         _ => {
                             let op = *self.rng.pick(&[">=", ">", "<=", "<>"]);
                             // 満たす値がなくならないように、数値の下限は小さめにする
-                            let v = if t.is_numeric() {
+                            // 小数の下限は、積の範囲が0以外にもなるようにする
+                            let decimal = *t == Type::Decimal && self.rng.chance(60);
+                            let v = if decimal {
+                                "0.5".into()
+                            } else if t.is_numeric() {
                                 self.rng.pick(&["-2", "-1", "0"]).to_string()
                             } else {
                                 self.constant(*t)
@@ -194,6 +198,10 @@ impl Gen<'_> {
             }
             4 if t == Type::Int => (format!("-{c}"), t),
             5 if t.is_numeric() => (format!("{c} / 2"), Type::Float),
+            6 | 7 | 8 if t == Type::Decimal => {
+                let (d, _) = self.column(cols, Some(t)).unwrap();
+                (format!("{c} * {d}"), t)
+            }
             _ => (c, t),
         }
     }
@@ -358,7 +366,13 @@ impl Gen<'_> {
             let mut claims = vec![format!("{c} is not null")];
             if t.is_numeric() {
                 for _ in 0..2 {
-                    claims.push(format!("{c} {} {}", self.rng.pick(&[">=", ">=", ">", "<=", "<", "="]), self.num()));
+                    // 0.25 は 0.5 * 0.5。小数1桁に丸める試験で、丸めを無視すると破れる境界
+                    let v = if *t == Type::Decimal && self.rng.chance(50) {
+                        "0.25".into()
+                    } else {
+                        self.num()
+                    };
+                    claims.push(format!("{c} {} {}", self.rng.pick(&[">=", ">=", ">", "<=", "<", "="]), v));
                 }
             }
             if matches!(t, Type::Int | Type::Decimal) {

@@ -3,6 +3,7 @@
 use ensuresql_core::dialect::{self, Dialect};
 use ensuresql_core::emit::Emitter;
 use ensuresql_core::ir::{Program, RelKind};
+use ensuresql_core::prove::{Outcome, prove_for};
 
 fn compile(model: &str) -> Program {
     let src = format!("source a from Raw.T (id int not null, k int, d decimal not null, e decimal, b bool, \"\" text) grain id; {model}")
@@ -90,7 +91,7 @@ fn rejects_what_a_dialect_cannot_keep_exact() {
     let product = "model m grain id as select id, d * e as x from a;";
     let by_int = "model m grain id as select id, d * k as x from a;";
     let small = "model m grain id as select id from a where d > 0.0000000001;";
-    for (m, bad) in [(product, &["bigquery", "snowflake"][..]), (by_int, &[]), (small, &["bigquery"])] {
+    for (m, bad) in [(product, &[][..]), (small, &["bigquery"])] {
         for x in dialect::ALL {
             assert_eq!(
                 errors(x.name(), m, Some("marts")),
@@ -100,8 +101,40 @@ fn rejects_what_a_dialect_cannot_keep_exact() {
             );
         }
     }
+    // decimal 同士の積は、丸める方言でだけ警告する。int との積は丸められない
+    for x in dialect::ALL {
+        let rounds = ["bigquery", "snowflake"].contains(&x.name());
+        assert_eq!(dialect::warnings(&compile(product), x).len(), rounds as usize);
+        assert!(dialect::warnings(&compile(by_int), x).is_empty());
+    }
     // ビューが実テーブルと同じ場所、同じ名前になる
     let clash = "model t grain id as select id from a;";
     assert_eq!(errors("postgres", clash, Some("raw")), 1);
     assert_eq!(errors("postgres", clash, None), 0);
+}
+
+#[test]
+fn rounding_only_affects_bounds_finer_than_the_scale() {
+    let p = ensuresql_core::resolve(
+        ensuresql_syntax::parse(
+            0,
+            "source a from raw.t (id int not null, x decimal not null check (x >= 0.0000001), y decimal not null check (y >= 0.0000001)) grain id;
+             model m grain id
+             ensures z is not null
+             ensures z >= 0
+             ensures z >= 0.00000000000001
+             as select id, x * y as z from a;",
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let proven = |scale| {
+        prove_for(&p, scale).outcomes[1]
+            .iter()
+            .map(|o| matches!(o, Outcome::Proven(_)))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(proven(None), [true; 4]);
+    assert_eq!(proven(Some(12)), [true, true, true, false]);
+    assert_eq!(proven(Some(14)), [true; 4]);
 }

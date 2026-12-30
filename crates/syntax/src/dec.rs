@@ -11,6 +11,15 @@ pub struct Dec {
 
 const MAX_SCALE: u32 = 18;
 
+/// 丸め方
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Round {
+    Floor,
+    Ceil,
+    Truncate,
+    HalfUp,
+}
+
 // 桁あふれを None で返すので、標準の演算子トレイトは使わない
 #[allow(clippy::should_implement_trait)]
 impl Dec {
@@ -32,6 +41,23 @@ impl Dec {
     /// 小数の桁数
     pub fn scale(self) -> u32 {
         self.s
+    }
+
+    /// 小数 `scale` 桁に丸める
+    pub fn round(self, scale: u32, mode: Round) -> Dec {
+        if self.s <= scale {
+            return self;
+        }
+        let p = 10i128.pow(self.s - scale);
+        let (floor, rest) = (self.m.div_euclid(p), self.m.rem_euclid(p));
+        let up = match mode {
+            Round::Floor => false,
+            Round::Ceil => rest > 0,
+            Round::Truncate => self.m < 0 && rest > 0,
+            // ちょうど半分なら0から遠い方
+            Round::HalfUp => 2 * rest > p || (2 * rest == p && self.m > 0),
+        };
+        Dec::new(floor + up as i128, scale).expect("桁は減るだけ")
     }
 
     pub fn is_int(self) -> bool {
@@ -132,6 +158,15 @@ mod tests {
         assert!(d("-1.5") < d("-1.4"));
         assert!(d("-1.5") < d("-1"));
         assert_eq!(d("-0.05").to_string(), "-0.05");
+        for (v, floor, ceil, trunc, half) in [
+            ("0.25", "0.2", "0.3", "0.2", "0.3"),
+            ("-0.25", "-0.3", "-0.2", "-0.2", "-0.3"),
+            ("-0.24", "-0.3", "-0.2", "-0.2", "-0.2"),
+            ("0.2", "0.2", "0.2", "0.2", "0.2"),
+        ] {
+            let modes = [Round::Floor, Round::Ceil, Round::Truncate, Round::HalfUp];
+            assert_eq!(modes.map(|m| d(v).round(1, m)), [floor, ceil, trunc, half].map(d), "{v}");
+        }
         assert!(Dec::new(i128::MAX, 0).unwrap().add(Dec::ONE).is_none());
     }
 }

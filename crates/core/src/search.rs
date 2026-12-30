@@ -198,7 +198,7 @@ pub fn counterexample(p: &Program, r: RelId, kind: &ClaimKind) -> Option<Counter
                 return None;
             }
         }
-        compute(p, &mut db, &rels).ok()?;
+        compute(p, &mut db, &rels, None).ok()?;
         (assumptions_hold(p, &db, &rels, r) == Ok(true) && holds(&db, r, kind) == Ok(false)).then_some(db)
     };
     for i in 0..4000 {

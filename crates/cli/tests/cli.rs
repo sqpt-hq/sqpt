@@ -147,3 +147,30 @@ fn dialect_option() {
     let sql = fs::read_to_string(d.0.join("ensuresql-out/models/001_m.sql")).unwrap();
     assert!(sql.contains("view `my-project`.marts.m as"), "{sql}");
 }
+
+#[test]
+fn compare_dialects() {
+    let d = Dir::new("compare");
+    let source = "source o from raw.o (id int not null, price decimal not null check (price >= 0.0000001), rate decimal not null check (rate >= 0.0000001)) grain id;\n";
+    let model = |claim: &str| format!("{source}model m grain id ensures {claim} as select id, price * rate as tax from o;");
+    d.write("a.esql", &model("tax >= 0"));
+    let (code, out) = d.run(&["check", "--dialect", "all"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("警告: snowflake では、`m` の列 `tax` の値が変わることがあります"),
+        "{out}"
+    );
+    assert!(!out.contains("警告: postgres"), "{out}");
+
+    // 小数14桁の境界は、12桁に丸める方言では守れない
+    d.write("a.esql", &model("tax >= 0.00000000000001"));
+    assert_eq!(d.run(&["check"]).0, 0);
+    let (code, out) = d.run(&["check", "--dialect", "snowflake"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("duckdb など）では証明できます"), "{out}");
+    let (code, out) = d.run(&["check", "--dialect", "all"]);
+    // BigQuery の decimal は、この定数自体を表せない
+    assert_eq!(code, 2, "{out}");
+    assert!(out.contains("未証明: snowflake では"), "{out}");
+    assert_eq!(d.run(&["build", "--dialect", "all"]).0, 2);
+}

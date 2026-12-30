@@ -1,0 +1,17 @@
+-- 方言によって値が変わりうる例: `ensuresql check --dialect all examples/tax`
+source order_lines from raw.order_lines (
+  line_id  int not null,
+  order_id int not null,
+  price    decimal not null check (price >= 0),
+  tax_rate decimal not null check (tax_rate between 0 and 1)
+)
+grain line_id;
+
+model order_taxes
+grain order_id
+ensures tax >= 0
+ensures sum(price) = sum(order_lines.price)
+as
+select order_id, sum(price) as price, sum(price * tax_rate) as tax
+from order_lines
+group by order_id;
