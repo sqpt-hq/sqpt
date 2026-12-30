@@ -1,49 +1,61 @@
-# sqpt（SQL Proof Tool）
+# sqpt (SQL Proof Tool)
 
-契約を証明できたときだけ SQL を出力するコンパイラ。
-SQL の前に「何が必ず成り立つか」を書くと、データベースに接続せず、データも見ずに確かめる。
-証明できなければコンパイルエラーになり、SQL は1つも出力しない。
+A compiler that outputs SQL only when it can prove your contracts.
+You write what must always be true before each query, and sqpt checks it without connecting to a database or reading any data.
+If a contract cannot be proven, you get a compile error and no SQL is written.
 
-## 使い方
+Messages from the tool are currently in Japanese.
+
+## Installation
+
+You need [Rust](https://www.rust-lang.org/tools/install). In a clone of this repository, run:
 
 ```sh
-cargo run -- check examples/ok       # 契約を証明する
-cargo run -- build examples/ok       # 証明できたら sqpt-out に SQL を出力する
-cargo run -- check examples/fanout   # 失敗する例。原因と、契約が破れるデータを表示する
+cargo install --locked --path crates/cli
 ```
 
-出力先には2種類の SQL ができる。
+This installs the `sqpt` command in `~/.cargo/bin`. Run it again after you update the repository.
 
-- `models/`: ビューを作る SQL。番号順に実行する
-- `tests/`: source の宣言と `tested` の契約を確かめる SQL。0行なら合格
+## Usage
 
-証明は、source の宣言が実際のデータと合っていることを前提にしている。`tests/` を実行して確かめる。
+```sh
+sqpt check examples/ok       # prove the contracts
+sqpt build examples/ok       # if they are proven, write SQL to sqpt-out
+sqpt check examples/fanout   # a failing example: shows the cause and data that breaks the contract
+```
 
-## 契約の意味
+The output has two kinds of SQL.
 
-契約の条件は「値があり、条件を満たす」という意味になる。NULL は「未設定」であり、`0` とは区別する。
+- `models/`: SQL that creates views. Run the files in numeric order
+- `tests/`: SQL that checks the `source` declarations and the `tested` contracts. A test passes when it returns 0 rows
 
-| 契約 | NULL の行 |
+The proofs assume that the `source` declarations match the real data. Run `tests/` to check this.
+
+## What contracts mean
+
+A condition in a contract means "there is a value, and it satisfies the condition". NULL means "not set" and is different from `0`.
+
+| Contract | Rows with NULL |
 |---|---|
-| `ensures total >= 0` | 違反 |
-| `ensures total is null or total >= 0` | 合格（未設定を許す） |
-| `ensures status = 'cancelled' implies amount = 0` | `amount` が NULL なら違反。`status` が NULL の行は対象外 |
+| `ensures total >= 0` | Violation |
+| `ensures total is null or total >= 0` | Pass ("not set" is allowed) |
+| `ensures status = 'cancelled' implies amount = 0` | Violation if `amount` is NULL. Rows where `status` is NULL are not checked |
 
-source の `check` だけは、データベースの CHECK 制約と同じ意味になる（NULL は合格）。
+Only `check` in a `source` has the same meaning as a database CHECK constraint, where NULL passes.
 
-`implies` は、`case` と `coalesce` の分岐をたどって証明する。
+`implies` is proven by following the branches of `case` and `coalesce`.
 
-`ensures label in ('有効', '取消')` は、とりうる値がこの中に限られることを証明する。候補は、source の `check (status in (...))`、整数の範囲、上流の契約から求める。
+`ensures label in ('active', 'cancelled')` proves that the column can only have the listed values. The possible values come from `check (status in (...))` in a `source`, integer ranges, and the contracts of upstream models.
 
-### `case` の漏れ
+### Gaps in `case`
 
-`else` のない `case` で、どの条件にも当てはまらない行がありうるときは、契約がなくても警告する（終了コードは変わらない）。わざと NULL にするときは `else null` と書く。`else 'その他'` のように受け皿があるものは、漏れとはみなさない。
+If a `case` has no `else` and some rows may match none of its conditions, sqpt warns you even when there is no contract. The exit code does not change. Write `else null` if you want NULL. A `case` with a fallback such as `else 'other'` is not treated as having a gap.
 
-例: `cargo run -- check examples/status`
+Example: `sqpt check examples/status`
 
-### 関数
+### Functions
 
-よく使う計算に名前を付けて、使い回せる。
+You can name a common calculation and reuse it.
 
 ```
 function net_amount(amount int, cancelled_at date) returns int
@@ -52,16 +64,16 @@ as
 case when cancelled_at is not null then 0 else amount end;
 ```
 
-- 契約は、どんな引数（NULL を含む）でも成り立つことを、定義した場所で証明する。`result` は関数の結果を表す
-- 使う側では、計算式を展開して証明する。関数の契約に書いていない性質も証明できる
-- 出力する SQL にも計算式を展開するので、データベースに関数は作らない
-- 書けるのは、1つの値を返す計算だけ。`select`、集計、再帰、`tested` は書けない
+- The contract is proven where the function is defined, for all arguments including NULL. `result` is the result of the function
+- Where the function is used, its expression is expanded before proving, so sqpt can also prove properties that the function's contract does not mention
+- The expression is expanded in the output SQL too, so no function is created in the database
+- A function can only calculate a single value. `select`, aggregates, recursion, and `tested` are not allowed
 
-例: `cargo run -- check examples/function`
+Example: `sqpt check examples/function`
 
-### 最新の1行だけを残す
+### Keeping only the latest row
 
-`row_number()` で番号を付け、1番だけを残すと、「顧客ごとに1行」のような grain を証明できる。
+If you number rows with `row_number()` and keep only number 1, sqpt can prove a grain such as "one row per customer".
 
 ```
 with numbered
@@ -76,15 +88,15 @@ from numbered
 where n = 1
 ```
 
-- 並び順が同点になりうるときは警告する（終了コードは変わらない）。どの行が残るか決まらず、実行のたびに結果が変わることがあるため
-- NULL は、`desc` でも最後に並べる。最初にするときは `nulls first` と書く。方言による違いが出ないように、出力する SQL には必ず位置を書く
-- 書けるのは SELECT の列だけ。`rank()` や `sum(...) over (...)` など、ほかのウィンドウ関数と `qualify` には対応していない
+- sqpt warns you if the order may have ties, because it is then undefined which row is kept and the result can change between runs. The exit code does not change
+- NULLs come last, even with `desc`. Write `nulls first` to put them first. The output SQL always states the position, so that dialects do not differ
+- `row_number()` is only allowed as a column of a SELECT. Other window functions, such as `rank()` and `sum(...) over (...)`, and `qualify` are not supported
 
-例: `cargo run -- check examples/latest`
+Example: `sqpt check examples/latest`
 
-### 表を縦につなぐ（`union all`）
+### Combining tables (`union all`)
 
-店舗とオンラインの注文のように、複数の表の行を1つにつなげる。
+You can combine rows from several tables, such as store orders and online orders.
 
 ```
 model all_orders
@@ -95,113 +107,113 @@ union all
 select 'online' as channel, order_id, amount from online_orders;
 ```
 
-- grain は、別々の SELECT の行が重ならないとわかるときだけ証明する。SELECT ごとに違う定数の列を加えるか、`where` の条件で値が重ならないように分ける
-- 1行ごとの契約は、つなぐ SELECT のすべてで成り立つことを証明する
-- 列は順番で対応するので、名前が違えばエラーにする。順番の間違いに気付けるようにするため
-- 片方にしかない列は、もう片方で `null as 列名` と書ける
-- 重複を除く `union` も使える。`intersect` と `except`、つないだ結果の合計の契約には対応していない
+- A grain is proven only when rows from different SELECTs cannot overlap. Add a column with a different constant in each SELECT, or use `where` conditions that keep the values apart
+- Contracts on individual rows are proven by checking that they hold in every SELECT
+- Columns are matched by position, so different names are an error. This catches columns written in the wrong order
+- If only one side has a column, write `null as column_name` on the other side
+- `union`, which removes duplicates, is also supported. `intersect`, `except`, and contracts on the total of a combined result are not
 
-例: `cargo run -- check examples/union`
+Example: `sqpt check examples/union`
 
-### grain が宣言と違うとき
+### When the grain is not what you declared
 
-grain を証明できないときは、出力の1行が実際には何を表すか、どの `JOIN` で行が増えたか、どう直せるかを示す。合計の契約でも、行を増やす `JOIN` を示す。
-直し方の案は、適用すると行が増えなくなると確かめられたときだけ表示する。SQL は書き換えない。
+If a grain cannot be proven, sqpt shows what one output row really represents, which `JOIN` multiplied the rows, and how to fix it. For contracts on totals, it also shows the `JOIN` that multiplies rows.
+A fix is suggested only after sqpt has confirmed that it stops the rows from multiplying. sqpt never rewrites your SQL.
 
-例: `cargo run -- check examples/grain`
+Example: `sqpt check examples/grain`
 
-## SQL の方言
+## SQL dialects
 
-`--dialect` で出力先を選ぶ（省略時は `duckdb`）。
+Choose the output dialect with `--dialect`. The default is `duckdb`.
+
 ```sh
-cargo run -- build --dialect postgres --schema marts examples/ok
-cargo run -- check --dialect all examples/tax   # 方言を変えると何が変わるかを比べる
+sqpt build --dialect postgres --schema marts examples/ok
+sqpt check --dialect all examples/tax   # compare what changes between dialects
 ```
 
-| 方言 | 実際に動かした検証 | 注意 |
+| Dialect | Tested on a real engine | Notes |
 |---|---|---|
-| `duckdb` | 済み（2.0.1） | |
-| `postgres` | 済み（PGlite、PostgreSQL 19） | 列の構成や型を変えたビューは、先に手で削除する。`create or replace view` では置き換えられず、エラーになって古いビューが残る |
-| `bigquery` | **まだ** | `--schema データセット` が必須。decimal 同士の積が丸められることがある |
-| `snowflake` | **まだ** | decimal 同士の積が丸められることがある |
+| `duckdb` | Yes (2.0.1) | |
+| `postgres` | Yes (PGlite, PostgreSQL 19) | If you change the columns of a view or their types, drop the view by hand first. `create or replace view` cannot replace it: it fails and the old view remains |
+| `bigquery` | **Not yet** | `--schema dataset` is required. Products of two decimals may be rounded |
+| `snowflake` | **Not yet** | Products of two decimals may be rounded |
 
-方言による違いは、次のどれかになる。気づかないまま意味が変わることはないようにする。
+sqpt handles each difference between dialects in one of these ways, so that the meaning does not change without you noticing.
 
-- **変換する**: 同じ意味に書き換えられるもの。PostgreSQL の整数同士の割り算など
-- **証明に反映する**: decimal 同士の積の丸めなど。丸めを考えても成り立つ契約だけを証明済みとし、値が変わりうる列は警告する
-- **エラーにする**: 表せない桁数の定数など
+- **Convert it**: when it can be rewritten with the same meaning, such as integer division in PostgreSQL
+- **Include it in the proof**: for example, rounding in products of two decimals. Only contracts that hold even with rounding are reported as proven, and sqpt warns about columns whose values may change
+- **Report an error**: for example, a constant with more digits than the dialect can represent
 
-方言を増やすには、`crates/core/src/dialect.rs` の `Dialect` を実装して `ALL` に加える。
-アダプタの役割は表記の変換だけではない。割り算が切り捨てられないことなど、証明器が前提にしている意味を再現する。
-再現できない違いは、証明に反映するか、エラーにする。
+To add a dialect, implement `Dialect` in `crates/core/src/dialect.rs` and add it to `ALL`.
+An adapter does more than change the syntax. It must reproduce the meaning that the prover assumes, for example that division does not truncate.
+Differences that cannot be reproduced must be included in the proof or reported as errors.
 
-## エディタ
+## Editors
 
-`sqpt lsp` は、エディタ用のサーバー（Language Server Protocol）として動く。書いている最中に `check` と同じ内容を表示する。
+`sqpt lsp` runs as a server for editors, using the Language Server Protocol. It shows the same results as `check` while you type.
 
-- 構文エラー、証明できない契約、`case` の漏れの表示。理由、契約が破れるデータ、直し方の案も読める
-- 契約にカーソルを合わせると証明の状態、表の名前なら列と grain を表示
-- 表の名前から定義への移動
+- Syntax errors, contracts that cannot be proven, and gaps in `case`, with the reasons, data that breaks the contract, and suggested fixes
+- Hover over a contract to see its proof status, or over a table name to see its columns and grain
+- Go to definition from a table name
 
 ### VS Code
 
-拡張機能は公開していない。次のように、手元で作って入れる。
+The extension is not published. Install the `sqpt` command first, then build and install the extension:
 
 ```sh
-cargo install --path crates/cli
 cd editors/vscode
 npm install
 npm run package
 code --install-extension sqpt.vsix
 ```
 
-`sqpt` に PATH が通っていないときは、設定の `sqpt.path` に場所を書く。
+If `sqpt` is not on your PATH, set its location in the `sqpt.path` setting.
 
-開いたフォルダ全体を1つのプロジェクトとして調べる。同じ名前の表が別々のディレクトリにあるときは、`sqpt.projects` で分ける（このリポジトリでは `examples/*` を指定している）。
+The whole open folder is checked as one project. If tables in different directories have the same name, separate them with `sqpt.projects`. This repository uses `examples/*`.
 
-### ほかのエディタ
+### Other editors
 
-`sqpt lsp` を標準入出力で起動するように設定する。`initializationOptions` に `{"projects": [...], "dialect": "duckdb"}` を渡せる。
+Configure your editor to start `sqpt lsp` and communicate over standard input and output. You can pass `{"projects": [...], "dialect": "duckdb"}` as `initializationOptions`.
 
-## テスト
+## Testing
 
 ```sh
-cargo test                                                      # 規則と CLI のテスト
-cargo run --release -p sqpt-testing -- random 10000        # ランダム試験
-cargo run --release -p sqpt-testing -- faults              # 壊す試験
+cargo test                                                 # tests for the rules and the CLI
+cargo run --release -p sqpt-testing -- random 10000        # random tests
+cargo run --release -p sqpt-testing -- faults              # fault tests: break the prover on purpose and check that the random tests notice
 
-# VS Code の拡張機能。普段の設定とは分けて、VS Code の画面を一時的に開く
+# VS Code extension. Opens a temporary VS Code window, separate from your usual settings
 cargo build && npm --prefix editors/vscode test
 
-# PostgreSQL との照合（Node.js が必要）
+# Compare with PostgreSQL (requires Node.js)
 npm install --ignore-scripts --prefix crates/testing/postgres
 cargo run --release -p sqpt-testing -- export 1000 | node crates/testing/postgres/check.mjs
 ```
 
-`sqpt-testing` は DuckDB をソースからビルドするので、初回は5分ほどかかる。`--no-default-features` を付けると、作り済みの DuckDB をダウンロードして使うので速い。
-証明器の規則を変えたら、ランダム試験と壊す試験を両方実行する。
+`sqpt-testing` builds DuckDB from source, so the first build takes about 5 minutes. With `--no-default-features`, it downloads a prebuilt DuckDB instead, which is faster.
+If you change the rules of the prover, run both the random tests and the fault tests.
 
-PR と `main` では、GitHub Actions が同じ試験を実行する（`.github/workflows/ci.yml`）。ランダム試験は件数を減らし、種を毎回変える。失敗したら、ログに出る種を指定して手元で再現する。
+GitHub Actions runs the same tests for pull requests and `main` (`.github/workflows/ci.yml`). The random tests use fewer cases there, and a different seed for each run. If one fails, use the seed shown in the log to reproduce it locally.
 
-### DuckDB の不具合
+### DuckDB bugs
 
-DuckDB 2.0.1 の最適化には、正しい SQL の結果を変えるものがある。契約を証明できても、既定の設定で実行した結果が誤ることがある。ランダム試験で見つけたものは、どれも開発元に報告済みだった（2026-12-31 時点）。
+Some optimizers in DuckDB 2.0.1 change the results of correct SQL. Even when a contract is proven, running the SQL with the default settings can give a wrong result. All the bugs that our random tests found had already been reported to DuckDB (as of 2026-12-31).
 
-| 原因の最適化 | 起きる条件 | 起きる問題 | 報告 | 例 |
+| Optimizer | When it happens | What goes wrong | Reports | Example |
 |---|---|---|---|---|
-| `statistics_propagation` | `LEFT JOIN` の右側が条件で空になり、その後の `sum` を比較する | `having sum(x) >= 2` などが常に偽になり、行が黙って消える | [#27641](https://github.com/duckdb/duckdb/issues/27641)、[#29456](https://github.com/duckdb/duckdb/issues/29456)（開発版では修正済み） | [SQL](docs/duckdb-sum-statistics.sql) |
-| `common_subplan` | 同じ表を2回結合した集計を、1つの SQL の中で2回使う | 別の側の列が集計され、値が黙って変わる | [#28432](https://github.com/duckdb/duckdb/issues/28432)、[#30706](https://github.com/duckdb/duckdb/issues/30706)（未解決） | [SQL](docs/duckdb-common-subplan.sql) |
-| `outer_join_simplification` | `LEFT JOIN` の右側の列を `is null` で絞り、後の結合条件の `or` の中でも使う | 内部エラーで止まるか、行が黙って消える | [#27652](https://github.com/duckdb/duckdb/issues/27652)（未解決） | 報告を参照 |
+| `statistics_propagation` | A condition leaves the right side of a `LEFT JOIN` empty, and a `sum` over it is then compared | Conditions such as `having sum(x) >= 2` are always false, and rows silently disappear | [#27641](https://github.com/duckdb/duckdb/issues/27641), [#29456](https://github.com/duckdb/duckdb/issues/29456) (fixed in the development version) | [SQL](docs/duckdb-sum-statistics.sql) |
+| `common_subplan` | An aggregate that joins the same table twice is used twice in one SQL statement | The column from the wrong side is aggregated, and values silently change | [#28432](https://github.com/duckdb/duckdb/issues/28432), [#30706](https://github.com/duckdb/duckdb/issues/30706) (open) | [SQL](docs/duckdb-common-subplan.sql) |
+| `outer_join_simplification` | A column from the right side of a `LEFT JOIN` is filtered with `is null` and also used inside an `or` in a later join condition | The query stops with an internal error, or rows silently disappear | [#27652](https://github.com/duckdb/duckdb/issues/27652) (open) | See the report |
 
-避けるには、SQL を実行する前に `set disabled_optimizers = 'statistics_propagation,common_subplan,outer_join_simplification';` を実行する。DuckDB 向けの `build` でも、この注意を表示する。
-ランダム試験では、上の2つを切っている。内部エラーが起きたデータは、最適化をすべて切って照合し直す。
+To avoid them, run `set disabled_optimizers = 'statistics_propagation,common_subplan,outer_join_simplification';` before the SQL. `build` also shows this note when the output is for DuckDB.
+The random tests turn off the first two. When data causes an internal error, it is checked again with all optimizers turned off.
 
-## 構成
+## Repository layout
 
-| 場所 | 役割 |
+| Path | Role |
 |---|---|
-| `crates/syntax` | 字句解析、構文解析、位置情報付きの構文木 |
-| `crates/core` | 名前解決、型検査、証明器、反例探索、SQL 出力 |
-| `crates/cli` | `check` / `build` / `lsp` とエラー表示 |
-| `crates/testing` | ランダム試験と壊す試験 |
-| `editors/vscode` | VS Code の拡張機能 |
+| `crates/syntax` | Lexer, parser, and syntax tree with source positions |
+| `crates/core` | Name resolution, type checking, prover, counterexample search, and SQL output |
+| `crates/cli` | `check` / `build` / `lsp` and error messages |
+| `crates/testing` | Random tests and fault tests |
+| `editors/vscode` | VS Code extension |
