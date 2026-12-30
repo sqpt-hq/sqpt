@@ -1,0 +1,87 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# 同じ PR に続けてプッシュしたら、古い方は止める
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_VERSION: "1.99.1"
+
+defaults:
+  run:
+    # パイプの途中の失敗も失敗にする
+    shell: bash
+
+jobs:
+  test:
+    name: Rust tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy,rustfmt && rustup default "$RUST_VERSION"
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: test-${{ runner.os }}-${{ env.RUST_VERSION }}-${{ hashFiles('Cargo.lock') }}
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+
+  random:
+    name: Random and fault tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install "$RUST_VERSION" --profile minimal && rustup default "$RUST_VERSION"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: random-${{ runner.os }}-${{ env.RUST_VERSION }}-${{ hashFiles('Cargo.lock') }}
+      - run: npm ci --ignore-scripts --prefix crates/testing/postgres
+      # DuckDB はビルドせず、作り済みのものを使う
+      - run: cargo build --locked --release -p sqpt-testing --no-default-features
+      # 種は実行のたびに変える。失敗したら、表示された種を使って手元で再現できる
+      - name: Random tests (DuckDB)
+        run: cargo run --locked --release -p sqpt-testing --no-default-features -- random 3000 ${{ github.run_number }}
+      - name: Fault tests
+        run: cargo run --locked --release -p sqpt-testing --no-default-features -- faults
+      - name: Random tests (PostgreSQL)
+        run: cargo run --locked --release -p sqpt-testing --no-default-features -- export 500 ${{ github.run_number }} | node crates/testing/postgres/check.mjs
+
+  vscode:
+    name: VS Code extension
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install "$RUST_VERSION" --profile minimal && rustup default "$RUST_VERSION"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+      - run: cargo build --locked
+      - run: npm ci --ignore-scripts --prefix editors/vscode
+      - name: Install VS Code
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/code.deb" "https://update.code.visualstudio.com/latest/linux-deb-x64/stable"
+          sudo apt-get update -q
+          sudo apt-get install -yq xvfb "$RUNNER_TEMP/code.deb"
+      - run: xvfb-run -a npm --prefix editors/vscode test

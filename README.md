@@ -178,8 +178,10 @@ npm install --ignore-scripts --prefix crates/testing/postgres
 cargo run --release -p sqpt-testing -- export 1000 | node crates/testing/postgres/check.mjs
 ```
 
-`sqpt-testing` は DuckDB をソースからビルドするので、初回は5分ほどかかる。
+`sqpt-testing` は DuckDB をソースからビルドするので、初回は5分ほどかかる。`--no-default-features` を付けると、作り済みの DuckDB をダウンロードして使うので速い。
 証明器の規則を変えたら、ランダム試験と壊す試験を両方実行する。
+
+PR と `main` では、GitHub Actions が同じ試験を実行する（`.github/workflows/ci.yml`）。ランダム試験は件数を減らし、種を毎回変える。失敗したら、ログに出る種を指定して手元で再現する。
 
 ### DuckDB の不具合
 
