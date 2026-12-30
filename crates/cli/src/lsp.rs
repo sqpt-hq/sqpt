@@ -75,7 +75,7 @@ pub fn main() -> ExitCode {
             Ok(Some(m)) => m,
             Ok(None) => return ExitCode::from(if shutdown { 0 } else { 1 }),
             Err(e) => {
-                eprintln!("{NAME} lsp: 読めないメッセージ: {e}");
+                eprintln!("{NAME} lsp: unreadable message: {e}");
                 return ExitCode::from(1);
             }
         };
@@ -91,7 +91,7 @@ pub fn main() -> ExitCode {
                 let result = initialize(&mut lock(&state), params);
                 if let (Ok(_), Some((state, changes))) = (&result, worker.take()) {
                     let thread = std::thread::Builder::new().stack_size(crate::STACK);
-                    thread.spawn(move || work(state, changes)).expect("スレッドを作る");
+                    thread.spawn(move || work(state, changes)).expect("spawn a thread");
                 }
                 result
             }
@@ -101,7 +101,7 @@ pub fn main() -> ExitCode {
                 if notified(&mut lock(&state), method, params) {
                     let _ = changed.send(());
                 }
-                Err((-32601, format!("`{method}` には対応していません")))
+                Err((-32601, format!("`{method}` is not supported")))
             }
         };
         // id のないものは通知なので、返事をしない
@@ -131,10 +131,10 @@ fn read(input: &mut impl BufRead) -> io::Result<Option<Value>> {
         if let Some((k, v)) = line.split_once(':')
             && k.eq_ignore_ascii_case("content-length")
         {
-            length = Some(v.trim().parse::<usize>().map_err(|_| bad("Content-Length が数値ではありません"))?);
+            length = Some(v.trim().parse::<usize>().map_err(|_| bad("Content-Length is not a number"))?);
         }
     }
-    let mut body = vec![0; length.ok_or_else(|| bad("Content-Length がありません"))?];
+    let mut body = vec![0; length.ok_or_else(|| bad("Content-Length is missing"))?];
     input.read_exact(&mut body)?;
     Ok(Some(serde_json::from_slice(&body)?))
 }
@@ -253,7 +253,7 @@ fn initialize(s: &mut State, params: &Value) -> Result<Value, (i32, String)> {
     }
     let options = &params["initializationOptions"];
     if let Some(name) = options["dialect"].as_str() {
-        s.dialect = dialect::find(name).ok_or((-32602, format!("方言 `{name}` はありません")))?;
+        s.dialect = dialect::find(name).ok_or((-32602, format!("there is no dialect `{name}`")))?;
     }
     let listed: Vec<&str> = options["projects"]
         .as_array()
@@ -339,7 +339,7 @@ fn work(state: Shared, changes: Receiver<()>) {
         if std::panic::catch_unwind(run).is_err() {
             notify(
                 "window/logMessage",
-                json!({ "type": 1, "message": "証明の途中で内部エラーが起きました。表示は前回のままです" }),
+                json!({ "type": 1, "message": "sqpt hit an internal error during the proof. The results shown are from the previous proof" }),
             );
         }
     }
@@ -384,7 +384,7 @@ fn load(dir: &Path, docs: &HashMap<PathBuf, Doc>) -> io::Result<(Vec<PathBuf>, V
 
 /// CLI の `check` と同じ順に調べ、同じところで止める
 fn check(files: &[SourceFile], d: &'static dyn Dialect) -> (Vec<Finding>, Option<(Program, Proof)>) {
-    let error = |d| Finding::new("エラー", d);
+    let error = |d| Finding::new("error", d);
     let program = match compile(files) {
         Ok(p) => p,
         Err(errors) => return (errors.into_iter().map(error).collect(), None),
@@ -407,7 +407,7 @@ fn check(files: &[SourceFile], d: &'static dyn Dialect) -> (Vec<Finding>, Option
         .iter()
         .flat_map(|u| report::findings(u.program, &u.proof, &u.exact, d))
         .collect();
-    found.extend(dialect::warnings(&program, d).into_iter().map(|w| Finding::new("警告", w)));
+    found.extend(dialect::warnings(&program, d).into_iter().map(|w| Finding::new("warning", w)));
     (found, Some((program, proof)))
 }
 
@@ -422,7 +422,10 @@ fn refresh(state: &Shared) {
         let (paths, files) = match load(dir, &docs) {
             Ok(x) => x,
             Err(e) => {
-                notify("window/logMessage", json!({ "type": 1, "message": format!("読めません: {e}") }));
+                notify(
+                    "window/logMessage",
+                    json!({ "type": 1, "message": format!("cannot read this file: {e}") }),
+                );
                 continue;
             }
         };
@@ -481,7 +484,7 @@ fn to_lsp(f: &Finding, paths: &[PathBuf], files: &[SourceFile], docs: &HashMap<P
     let d = &f.diagnostic;
     let mut message = d.message.clone();
     for n in &d.notes {
-        message += &format!("\n・{n}");
+        message += &format!("\n- {n}");
     }
     for p in f.places.iter().filter(|p| !p.advice.is_empty()) {
         message += &format!("\n\n{}", p.advice.trim_end());
@@ -622,10 +625,10 @@ fn hover(s: &State, params: &Value) -> Option<Value> {
 
 fn mark(o: &Outcome) -> &'static str {
     match o {
-        Outcome::Proven(d) if d.is_empty() => "証明済み",
-        Outcome::Proven(_) => "条件付き",
-        Outcome::Tested => "テスト",
-        Outcome::Unproven(_) => "未証明",
+        Outcome::Proven(d) if d.is_empty() => "proven",
+        Outcome::Proven(_) => "conditional",
+        Outcome::Tested => "tested",
+        Outcome::Unproven(_) => "unproven",
     }
 }
 
@@ -634,12 +637,12 @@ fn status(p: &Program, proof: &Proof, r: RelId, n: usize) -> String {
     let mut s = format!("**{}** `{}`", mark(o), p.claim_text(r, &p.rels[r].claims[n]));
     match o {
         Outcome::Proven(deps) if !deps.is_empty() => {
-            s += "\n\n次のテストが通る場合だけ成り立ちます。\n";
+            s += "\n\nHolds only if these tests pass:\n";
             for (t, m) in deps {
                 s += &format!("\n- `{}`: `{}`", report::full_name(p, *t), p.claim_text(*t, &p.rels[*t].claims[*m]));
             }
         }
-        Outcome::Tested => s += "\n\n証明はせず、`build` が出力するテスト用の SQL で確かめます。",
+        Outcome::Tested => s += "\n\nNot proven. The test SQL written by `build` checks it on the real data.",
         _ => {}
     }
     s
@@ -647,7 +650,7 @@ fn status(p: &Program, proof: &Proof, r: RelId, n: usize) -> String {
 
 fn describe_function(f: &Function, proof: &Proof) -> String {
     let params: Vec<_> = f.params.iter().map(|c| format!("{} {}", c.name, c.ty.name())).collect();
-    let mut s = format!("**関数** `{}({}) returns {}`\n\n", f.name, params.join(", "), f.returns.name());
+    let mut s = format!("**function** `{}({}) returns {}`\n\n", f.name, params.join(", "), f.returns.name());
     for (c, o) in f.program.rels[1].claims.iter().zip(&proof.outcomes[1]) {
         s += &format!("- {}: `{}`\n", mark(o), f.program.claim_text(1, c));
     }
@@ -665,18 +668,14 @@ fn describe(a: &Analysis, r: RelId) -> String {
         let grain = grain
             .as_ref()
             .map(|g| g.iter().map(|c| rel.cols[*c].name.as_str()).collect::<Vec<_>>().join(", "));
-        s += &format!(
-            "\n実テーブル `{}`、grain `{}`\n",
-            table.join("."),
-            grain.unwrap_or("unknown".into())
-        );
-        s += "\n| 列 | 型 | |\n|---|---|---|\n";
+        s += &format!("\ntable `{}`, grain `{}`\n", table.join("."), grain.unwrap_or("unknown".into()));
+        s += "\n| column | type | |\n|---|---|---|\n";
         for (c, n) in rel.cols.iter().zip(not_null) {
             s += &format!("| `{}` | {} | {} |\n", c.name, c.ty.name(), if *n { "not null" } else { "" });
         }
         return s;
     }
-    s += "\n| 列 | 型 |\n|---|---|\n";
+    s += "\n| column | type |\n|---|---|\n";
     for c in &rel.cols {
         s += &format!("| `{}` | {} |\n", c.name, c.ty.name());
     }

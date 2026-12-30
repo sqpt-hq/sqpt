@@ -17,9 +17,9 @@ const FAULTY_OPTIMIZERS: [&str; 3] = ["statistics_propagation", "common_subplan"
 /// 出力した SQL や、作ったビューを、ほかのツールで使う人への注意
 pub fn optimizer_note() -> String {
     format!(
-        "注意: DuckDB 2.0.1 には、正しい SQL でも結果が変わる不具合があります。避けるには、出力した SQL を実行する接続と、ビューを読む接続で、先に次を実行してください\n  \
+        "note: DuckDB 2.0.1 has bugs that change the results of correct SQL. To avoid them, run this first in connections that run the generated SQL or read the views:\n  \
          set disabled_optimizers = '{}';\n  \
-         詳しくは README の「DuckDB bugs」にあります",
+         See \"DuckDB bugs\" in the README",
         FAULTY_OPTIMIZERS.join(",")
     )
 }
@@ -37,8 +37,8 @@ impl Session {
     pub fn open(database: &Path, readonly: bool) -> Result<Session, String> {
         // `duckdb` は、ないファイルを黙って作る。書き間違いに気付けるようにする
         let database = std::fs::canonicalize(database).map_err(|e| match e.kind() {
-            ErrorKind::NotFound => format!("データベース {} がありません", database.display()),
-            _ => format!("データベース {}: {e}", database.display()),
+            ErrorKind::NotFound => format!("database {} does not exist", database.display()),
+            _ => format!("database {}: {e}", database.display()),
         })?;
         let mut command = Command::new("duckdb");
         // 利用者の設定ファイルや、AI 向けの表示の設定に左右されないようにする
@@ -53,8 +53,8 @@ impl Session {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| match e.kind() {
-                ErrorKind::NotFound => "`duckdb` コマンドが見つかりません。https://duckdb.org/install/ から入れてください".into(),
-                _ => format!("`duckdb` コマンドを起動できません: {e}"),
+                ErrorKind::NotFound => "cannot find the `duckdb` command. Install it from https://duckdb.org/install/".into(),
+                _ => format!("cannot start the `duckdb` command: {e}"),
             })?;
         let mut stderr = child.stderr.take().expect("stderr");
         let errors = std::thread::spawn(move || {
@@ -88,7 +88,7 @@ impl Session {
             let start = text.len();
             match self.output.read_until(b'\n', &mut text) {
                 Ok(0) => return Err(self.failure()),
-                Err(e) => return Err(format!("`duckdb` の結果を読めません: {e}")),
+                Err(e) => return Err(format!("cannot read the output of `duckdb`: {e}")),
                 Ok(_) if text[start..].trim_ascii_end() == END.as_bytes() => {
                     text.truncate(start);
                     break;
@@ -99,7 +99,7 @@ impl Session {
         if text.trim_ascii().is_empty() {
             return Ok(vec![]);
         }
-        serde_json::from_slice(&text).map_err(|e| format!("`duckdb` の結果を読めません: {e}"))
+        serde_json::from_slice(&text).map_err(|e| format!("cannot read the output of `duckdb`: {e}"))
     }
 
     fn failure(&mut self) -> String {
@@ -108,8 +108,8 @@ impl Session {
         let text = self.errors.take().and_then(|t| t.join().ok()).unwrap_or_default();
         match (text.is_empty(), status) {
             (false, _) => text,
-            (true, Ok(s)) => format!("`duckdb` が途中で終了しました（{s}）"),
-            (true, Err(e)) => format!("`duckdb` が途中で終了しました: {e}"),
+            (true, Ok(s)) => format!("`duckdb` stopped unexpectedly ({s})"),
+            (true, Err(e)) => format!("`duckdb` stopped unexpectedly: {e}"),
         }
     }
 }

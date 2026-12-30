@@ -157,7 +157,7 @@ impl Dialect for DuckDb {
             Type::Text => format!("typeof({c}) = 'VARCHAR'"),
             Type::Date => format!("typeof({c}) = 'DATE'"),
             Type::Bool => format!("typeof({c}) = 'BOOLEAN'"),
-            Type::Float => unreachable!("source に浮動小数は宣言できない"),
+            Type::Float => unreachable!("a source cannot declare a float"),
         };
         format!("select typeof({c}) as actual_type from {from} where not ({ok}) limit 1")
     }
@@ -204,7 +204,7 @@ impl Dialect for Postgres {
             Type::Text => &["text", "character varying"],
             Type::Date => &["date"],
             Type::Bool => &["boolean"],
-            Type::Float => unreachable!("source に浮動小数は宣言できない"),
+            Type::Float => unreachable!("a source cannot declare a float"),
         };
         let mut ok = format!("pg_typeof({c})::text in ({})", one_of(names));
         if ty == Type::Decimal {
@@ -264,9 +264,9 @@ impl Dialect for BigQuery {
             Type::Text => "STRING%",
             Type::Date => "DATE",
             Type::Bool => "BOOL",
-            Type::Float => unreachable!("source に浮動小数は宣言できない"),
+            Type::Float => unreachable!("a source cannot declare a float"),
         };
-        let (name, dataset) = table.split_last().expect("名前は1つ以上");
+        let (name, dataset) = table.split_last().expect("at least one name");
         let dataset: String = dataset.iter().map(|p| self.ident(p) + ".").collect();
         format!(
             "select data_type as actual_type from {dataset}INFORMATION_SCHEMA.COLUMNS where table_name = {} and lower(column_name) = {} and data_type not like '{like}'",
@@ -316,7 +316,7 @@ impl Dialect for Snowflake {
             Type::Text => "VARCHAR%",
             Type::Date => "DATE%",
             Type::Bool => "BOOLEAN%",
-            Type::Float => unreachable!("source に浮動小数は宣言できない"),
+            Type::Float => unreachable!("a source cannot declare a float"),
         };
         format!(
             "select system$typeof({c}) as actual_type from {from} where {c} is not null and system$typeof({c}) not like '{like}' limit 1"
@@ -338,19 +338,15 @@ pub fn check(p: &Program, d: &dyn Dialect, schema: Option<&str>) -> Vec<Diagnost
         match &rel.kind {
             RelKind::Source { table, checks, .. } => {
                 for m in checks.iter().flat_map(|e| problems(e, d)) {
-                    errors.push(Diagnostic::new(rel.span, format!("source `{}` の check: {m}", rel.name)));
+                    errors.push(Diagnostic::new(rel.span, format!("check of source `{}`: {m}", rel.name)));
                 }
                 if d.requires_schema() && table.len() < 2 {
                     errors.push(
                         Diagnostic::new(
                             rel.span,
-                            format!(
-                                "{} では、source `{}` の実テーブルにデータセットの名前が必要です",
-                                d.name(),
-                                rel.name
-                            ),
+                            format!("{} needs a dataset name for the table of source `{}`", d.name(), rel.name),
                         )
-                        .note("`source 名前 from データセット.表 (...)` の形で書いてください"),
+                        .note("write `source name from dataset.table (...)`"),
                     );
                 }
                 let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
@@ -361,7 +357,7 @@ pub fn check(p: &Program, d: &dyn Dialect, schema: Option<&str>) -> Vec<Diagnost
                     errors.push(Diagnostic::new(
                         m.span,
                         format!(
-                            "model `{}` の出力先は、source `{}` の実テーブル {s}.{t} と同じ名前になり、衝突します",
+                            "the output of model `{}` would have the same name as the table of source `{}`, {s}.{t}",
                             m.name, rel.name
                         ),
                     ));
@@ -374,7 +370,7 @@ pub fn check(p: &Program, d: &dyn Dialect, schema: Option<&str>) -> Vec<Diagnost
                 exprs.extend(query.items.iter().chain(&query.where_).chain(&query.group_by).chain(&query.having));
                 for e in exprs {
                     for m in problems(e, d) {
-                        errors.push(Diagnostic::new(rel.span, format!("`{}` の `{}`: {m}", rel.name, p.show(query, e))));
+                        errors.push(Diagnostic::new(rel.span, format!("`{}`, `{}`: {m}", rel.name, p.show(query, e))));
                     }
                 }
             }
@@ -384,7 +380,11 @@ pub fn check(p: &Program, d: &dyn Dialect, schema: Option<&str>) -> Vec<Diagnost
 }
 
 fn scale_error(d: &dyn Dialect) -> String {
-    format!("{} の小数は{}桁までなので、この定数を正確に表せません", d.name(), d.max_scale())
+    format!(
+        "{} decimals have at most {} decimal places, so this constant cannot be represented exactly",
+        d.name(),
+        d.max_scale()
+    )
 }
 
 fn problems(e: &Expr, d: &dyn Dialect) -> Vec<String> {
@@ -409,7 +409,7 @@ pub fn warnings(p: &Program, d: &dyn Dialect) -> Vec<Diagnostic> {
             .iter()
             .zip(&rel.cols)
             .filter(|(e, _)| rounds(e))
-            .map(|(_, c)| format!("列 `{}` の値", c.name))
+            .map(|(_, c)| format!("the values of column `{}`", c.name))
             .collect();
         let conditions = q
             .tables
@@ -418,15 +418,15 @@ pub fn warnings(p: &Program, d: &dyn Dialect) -> Vec<Diagnostic> {
             .chain(&q.where_)
             .chain(&q.group_by)
             .chain(&q.having);
-        places.extend(conditions.filter(rounds).map(|e| format!("`{}` で決まる行", p.show(q, e))));
+        places.extend(conditions.filter(rounds).map(|e| format!("the rows decided by `{}`", p.show(q, e))));
         if !places.is_empty() {
             out.push(
                 Diagnostic::new(
                     rel.span,
-                    format!("{} では、`{}` の{}が変わることがあります", d.name(), rel.name, places.join("、")),
+                    format!("on {}, some results of `{}` may change: {}", d.name(), rel.name, places.join(", ")),
                 )
-                .note(format!("decimal 同士の積が、小数{scale}桁までに丸められることがあるためです"))
-                .note("証明済みの契約は、丸めを考えた上で成り立ちます"),
+                .note(format!("the product of two decimals may be rounded to {scale} decimal places"))
+                .note("proven contracts still hold, because the proofs take this rounding into account"),
             );
         }
     }

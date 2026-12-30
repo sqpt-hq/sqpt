@@ -82,7 +82,7 @@ impl Client {
         self.send(json!({ "jsonrpc": "2.0", "method": method, "params": params }));
     }
     fn receive(&mut self) -> Value {
-        let m = self.messages.recv_timeout(Duration::from_secs(20)).expect("返事がない");
+        let m = self.messages.recv_timeout(Duration::from_secs(20)).expect("no reply");
         if m["method"] == "textDocument/publishDiagnostics" {
             let p = &m["params"];
             self.shown
@@ -161,8 +161,8 @@ fn same_findings_as_check() {
             .filter_map(|l| {
                 let (level, message) = l.split_once(": ")?;
                 let severity = match level {
-                    "誤り" | "未証明" | "エラー" => 1,
-                    "警告" => 2,
+                    "violated" | "unproven" | "error" => 1,
+                    "warning" => 2,
                     _ => return None,
                 };
                 Some(format!("{severity} {message}"))
@@ -196,7 +196,12 @@ fn diagnostics_follow_edits() {
     assert_eq!(shown.len(), 1);
     assert_eq!(shown[0]["range"]["start"], json!({ "line": 1, "character": 8 }));
     assert_eq!(shown[0]["range"]["end"], json!({ "line": 1, "character": 20 }));
-    assert!(shown[0]["message"].as_str().unwrap().contains("契約が破れるデータの例"));
+    assert!(
+        shown[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("example data that breaks the contract")
+    );
     // 続けて打った途中の版は飛ばしてよいが、最後の版は必ず届く
     for v in 2..20 {
         c.change(&path, v, &bad[..bad.len() - v as usize]);
@@ -237,9 +242,9 @@ fn hover_and_definition_across_files() {
     let text = h["contents"]["value"].as_str().unwrap();
     assert!(text.contains("grain `id`") && text.contains("| `id` | int | not null |"), "{text}");
     let h = c.at("textDocument/hover", &b, &model, "id is not null");
-    assert_eq!(h["contents"]["value"], "**証明済み** `ensures id is not null`");
+    assert_eq!(h["contents"]["value"], "**proven** `ensures id is not null`");
     let h = c.at("textDocument/hover", &b, &model, "m grain");
-    assert!(h["contents"]["value"].as_str().unwrap().contains("- 証明済み: `grain id`"), "{h}");
+    assert!(h["contents"]["value"].as_str().unwrap().contains("- proven: `grain id`"), "{h}");
 
     // 構文エラーのある間は、位置がずれるので答えない
     let broken = model.replace("select id", "select id id id");
@@ -286,9 +291,9 @@ model m grain id as select id, plus(id) as x from o;";
     let h = c.at("textDocument/hover", &path, text, "plus(id)");
     let h = h["contents"]["value"].as_str().unwrap();
     assert!(
-        h.contains("plus(a int) returns int") && h.contains("証明済み") && h.contains("未証明"),
+        h.contains("plus(a int) returns int") && h.contains("proven") && h.contains("unproven"),
         "{h}"
     );
     let h = c.at("textDocument/hover", &path, text, "a >= 0 implies");
-    assert!(h["contents"]["value"].as_str().unwrap().starts_with("**証明済み**"), "{h}");
+    assert!(h["contents"]["value"].as_str().unwrap().starts_with("**proven**"), "{h}");
 }

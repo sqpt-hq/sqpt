@@ -27,13 +27,13 @@ const MODES: [Round; 4] = [Round::Floor, Round::Ceil, Round::Truncate, Round::Ha
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let num = |i: usize, d: u64| args.get(i).map_or(d, |s| s.parse().expect("数値を指定してください"));
+    let num = |i: usize, d: u64| args.get(i).map_or(d, |s| s.parse().expect("expected a number"));
     let ok = match args.first().map(String::as_str) {
         Some("random") => random(num(1, 10_000), num(2, 1)),
         Some("faults") => faults(),
         Some("export") => export::postgres(num(1, 1_000), num(2, 1)),
         _ => {
-            eprintln!("使い方: random [件数] [種] | faults | export [件数] [種]");
+            eprintln!("usage: random [count] [seed] | faults | export [count] [seed]");
             false
         }
     };
@@ -76,7 +76,7 @@ fn proven(outcomes: &[Vec<Outcome>]) -> Vec<(RelId, usize, &Outcome)> {
 }
 
 /// 漏れた行に現れる目印
-const MARK: &str = "<漏れ>";
+const MARK: &str = "<gap>";
 
 /// 出力の列にある、else のない `case` に目印の else を付けたもの。(表, 列, 漏れを警告したか, プログラム)
 fn marked(p: &Program, proof: &Proof) -> Vec<(RelId, usize, bool, Program)> {
@@ -191,18 +191,18 @@ fn check_fixes(p: &Program, proof: &Proof) -> Result<u64, String> {
             }
             n += 1;
             let what = format!("{}: {}: {:?}", rel.name, p.claim_text(r, claim), e.fanouts);
-            let fixed = apply_fixes(p, r, &e).ok_or_else(|| format!("適用できません: {what}"))?;
+            let fixed = apply_fixes(p, r, &e).ok_or_else(|| format!("cannot apply the fix: {what}"))?;
             let last = fixed.rels.len() - 1;
             let after = prove(&fixed);
             if !(r..last).all(|i| matches!(after.outcomes[i][0], Outcome::Proven(_))) {
-                return Err(format!("まとめた表の grain を証明できません: {what}"));
+                return Err(format!("cannot prove the grain of the grouped table: {what}"));
             }
             let ok = match claim.kind {
                 ClaimKind::Grain(_) => matches!(after.outcomes[last][c], Outcome::Proven(_)),
                 _ => explain(&fixed, &after, last, &claim.kind).is_some_and(|e| e.fanouts.is_empty()),
             };
             if !ok {
-                return Err(format!("直っていません: {what}"));
+                return Err(format!("the fix does not work: {what}"));
             }
         }
     }
@@ -283,7 +283,7 @@ fn tested_hold(p: &Program, db: &Db) -> bool {
 
 fn describe(text: &str, p: &Program, db: &Db, r: RelId, n: usize) -> String {
     let mut s = format!(
-        "{text}\n破れた契約: {}: {}\n",
+        "{text}\nviolated contract: {}: {}\n",
         p.rels[r].name,
         p.claim_text(r, &p.rels[r].claims[n])
     );
@@ -333,7 +333,10 @@ fn random(count: u64, seed: u64) -> bool {
                 Ok(n) => {
                     functions.fetch_add(n, Relaxed);
                 }
-                Err(e) => failures.lock().unwrap().push(format!("【関数の契約の反例】\n{e}\n{text}")),
+                Err(e) => failures
+                    .lock()
+                    .unwrap()
+                    .push(format!("[counterexample to a function contract]\n{e}\n{text}")),
             }
             let exact = prove(&p);
             let proof = &exact;
@@ -341,7 +344,7 @@ fn random(count: u64, seed: u64) -> bool {
                 Ok(n) => {
                     fixes.fetch_add(n, Relaxed);
                 }
-                Err(e) => failures.lock().unwrap().push(format!("【直し方の誤り】\n{e}\n{text}")),
+                Err(e) => failures.lock().unwrap().push(format!("[wrong suggested fix]\n{e}\n{text}")),
             }
             let proven = proven(&proof.outcomes);
             for (r, n, o) in &proven {
@@ -376,7 +379,7 @@ fn random(count: u64, seed: u64) -> bool {
                     failures
                         .lock()
                         .unwrap()
-                        .push(format!("【反例】\n{}", describe(&text, &p, &db, *r, *n)));
+                        .push(format!("[counterexample]\n{}", describe(&text, &p, &db, *r, *n)));
                     break;
                 }
                 match check_stable(&p, &db, &exact) {
@@ -384,7 +387,7 @@ fn random(count: u64, seed: u64) -> bool {
                         repeated.fetch_add(n, Relaxed);
                     }
                     Err(r) => {
-                        let what = format!("【同点がないと判定したのに、行の順序で結果が変わる】 {}", p.rels[r].name);
+                        let what = format!("[no ties reported, but the row order changes the result] {}", p.rels[r].name);
                         failures.lock().unwrap().push(format!("{what}\n{}", describe(&text, &p, &db, r, 0)));
                         break;
                     }
@@ -399,7 +402,7 @@ fn random(count: u64, seed: u64) -> bool {
                         if leak && *w {
                             leaked.fetch_add(1, Relaxed);
                         } else if leak {
-                            let what = format!("【警告しなかった case の漏れ】 {} 列 {c}", p.rels[*r].name);
+                            let what = format!("[gap in a case without a warning] {} column {c}", p.rels[*r].name);
                             failures
                                 .lock()
                                 .unwrap()
@@ -430,7 +433,7 @@ fn random(count: u64, seed: u64) -> bool {
                         Err(e) if e.starts_with("Out of Range Error: Overflow") => overflowed.fetch_add(1, Relaxed),
                         Err(e) => {
                             failures.lock().unwrap().push(format!(
-                                "【DuckDB と評価器の不一致】\n{e}\n{}",
+                                "[DuckDB and the evaluator disagree]\n{e}\n{}",
                                 describe(&text, &p, &db, p.rels.len() - 1, 0)
                             ));
                             break;
@@ -448,10 +451,10 @@ fn random(count: u64, seed: u64) -> bool {
                 };
                 rounded.fetch_add(1, Relaxed);
                 if let Some((r, n)) = violations(&p, &db, &proven).first() {
-                    failures
-                        .lock()
-                        .unwrap()
-                        .push(format!("【反例: 積を {mode:?} で丸める】\n{}", describe(&text, &p, &db, *r, *n)));
+                    failures.lock().unwrap().push(format!(
+                        "[counterexample when products use {mode:?}]\n{}",
+                        describe(&text, &p, &db, *r, *n)
+                    ));
                     break;
                 }
             }
@@ -460,42 +463,38 @@ fn random(count: u64, seed: u64) -> bool {
     let failures = failures.into_inner().unwrap();
     failures.iter().for_each(|f| println!("{f}\n"));
     let [g, nn, c, s, i, v] = kinds.map(|k| k.into_inner());
-    println!("生成 {count} 件（種 {seed}）");
+    println!("generated programs: {count} (seed {seed})");
     println!(
-        "証明された契約 {} 件（grain {g} / NOT NULL {nn} / 範囲 {c} / 合計 {s} / 含意 {i} / 値の候補 {v}、うち条件付き {}）",
+        "proven contracts: {} (grain {g} / NOT NULL {nn} / range {c} / total {s} / implies {i} / values {v}; conditional: {})",
         g + nn + c + s + i + v,
         conditional.into_inner()
     );
+    println!("data sets run: {}, given up: {}", executed.into_inner(), skipped.into_inner());
     println!(
-        "実行したデータ {} 組、計算をあきらめたデータ {} 組",
-        executed.into_inner(),
-        skipped.into_inner()
-    );
-    println!(
-        "else のない case: 漏れなしと判定 {} 個、漏れを警告 {} 個（うち実際に漏れたもの {} 個）",
+        "case without else: {} reported complete, {} warned about ({} had a real gap)",
         complete.into_inner(),
         warned.into_inner(),
         leaked.into_inner()
     );
     println!(
-        "row_number(): 同点なしと判定 {} 個、同点を警告 {} 個、行の順序を変えて計算し直した表 {} 件",
+        "row_number(): {} reported without ties, {} warned about, {} tables recalculated with another row order",
         unique.into_inner(),
         tied.into_inner(),
         repeated.into_inner()
     );
-    println!("証明された関数の契約 {} 件", functions.into_inner());
-    println!("適用して確かめた直し方 {} 件", fixes.into_inner());
-    println!("積を丸めて実行したデータ {} 組", rounded.into_inner());
+    println!("proven function contracts: {}", functions.into_inner());
+    println!("suggested fixes applied and checked: {}", fixes.into_inner());
+    println!("data sets run with rounded products: {}", rounded.into_inner());
     println!(
-        "DuckDB と照合した表と契約 {} 件、桁あふれで実行時エラーになったデータ {} 組",
+        "tables and contracts compared with DuckDB: {}, data sets with a runtime overflow: {}",
         compared.into_inner(),
         overflowed.into_inner()
     );
     println!(
-        "DuckDB の内部エラーで、最適化を切って照合し直したデータ {} 組",
+        "data sets compared again without optimizers after an internal error in DuckDB: {}",
         crashed.into_inner()
     );
-    println!("問題 {} 件", failures.len());
+    println!("problems: {}", failures.len());
     failures.is_empty()
 }
 
@@ -547,10 +546,10 @@ fn faults() -> bool {
             }
         });
         match found.into_inner().unwrap() {
-            Some((i, claim)) => println!("検出   {fault:?}（{} 件目、{claim}）", i + 1),
+            Some((i, claim)) => println!("found   {fault:?} (program {}, {claim})", i + 1),
             None => {
                 all = false;
-                println!("見逃し {fault:?}");
+                println!("missed  {fault:?}");
             }
         }
     }

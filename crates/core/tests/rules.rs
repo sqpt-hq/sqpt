@@ -53,7 +53,7 @@ fn check(query: &str, contract: &str, proven: bool) {
         let r = p.rels.len() - 1;
         assert!(
             counterexample(&p, r, &p.rels[r].claims.last().unwrap().kind).is_some(),
-            "反例なし: {query} / {contract}"
+            "no counterexample: {query} / {contract}"
         );
     }
 }
@@ -235,25 +235,31 @@ fn missing_grain_lists_candidates() {
 #[test]
 fn name_errors() {
     for (m, want) in [
-        ("model m grain k as select k from a join b on a.id = b.id;", "複数の表"),
-        ("model m grain id as select id from a where id = '1';", "型が違う"),
+        ("model m grain k as select k from a join b on a.id = b.id;", "several tables"),
+        ("model m grain id as select id from a where id = '1';", "different types"),
         ("model m grain id as select id from a where k = null;", "NULL"),
-        ("model m grain x as select x from m;", "循環"),
-        ("model m grain x as select x from n; model n grain x as select x from m;", "循環"),
+        ("model m grain x as select x from m;", "circular"),
+        (
+            "model m grain x as select x from n; model n grain x as select x from m;",
+            "circular",
+        ),
         (
             "model m grain x as with a grain x as (select x from c) select x from a;",
-            "同じ名前",
+            "the same name",
         ),
         ("model m grain id as select id, sum(v) as s from a group by k;", "GROUP BY"),
-        ("model m grain id as select id from a where sum(v) > 1;", "集計関数"),
-        ("model m grain id as select id, v + 1 from a;", "名前が必要"),
+        ("model m grain id as select id from a where sum(v) > 1;", "aggregate functions"),
+        ("model m grain id as select id, v + 1 from a;", "needs a name"),
         ("model m grain q as select id from a;", "`q`"),
-        ("model m grain id ensures id in (1, id) as select id from a;", "対象外"),
-        ("model m grain id ensures id <> 3 as select id from a;", "対象外"),
+        (
+            "model m grain id ensures id in (1, id) as select id from a;",
+            "contracts of this form",
+        ),
+        ("model m grain id ensures id <> 3 as select id from a;", "contracts of this form"),
         ("model m grain id as select id from zz;", "`zz`"),
         (
             "model t grain id as select id from raw; source raw from t (id int) grain id;",
-            "実テーブル",
+            "same name as the table of a source",
         ),
         (
             "model m2 grain id as select id from x; model m grain id as with x grain id as (select id from a) select id from x;",
@@ -396,7 +402,7 @@ fn possible_values_and_gaps() {
             "case when s = 'new' then 'ok' when s = 'paid' then 'ng' end",
             "x in ('ok', 'ng')",
             false,
-            Some("'cancelled' のとき"),
+            Some("is 'cancelled'"),
         ),
         (
             "case when s = 'new' then 'ok' when s = 'paid' then 'ng' end",
@@ -406,7 +412,7 @@ fn possible_values_and_gaps() {
         ),
         ("case when s = 'new' then 'ok' else null end", "x is null or x = 'ok'", true, None),
         // 候補をすべて並べても、NULL が残る
-        ("case when n in ('x', 'y') then 1 end", "x is not null", false, Some("NULL のとき")),
+        ("case when n in ('x', 'y') then 1 end", "x is not null", false, Some("is NULL")),
         (
             "case when n in ('x', 'y') then 1 when n is null then 0 end",
             "x is not null",
@@ -419,7 +425,7 @@ fn possible_values_and_gaps() {
             "case when r = 1 then 'a' when r = 2 then 'b' end",
             "x is not null",
             false,
-            Some("が 3 のとき"),
+            Some("is 3"),
         ),
         (
             "case when s <> 'new' then s else 'paid' end",
@@ -436,7 +442,10 @@ fn possible_values_and_gaps() {
         let o = proof.outcomes[1].last().unwrap();
         assert_eq!(matches!(o, Outcome::Proven(_)), want, "{e} / {c}: {o:?}");
         if !want {
-            assert!(counterexample(&p, 1, &p.rels[1].claims[1].kind).is_some(), "反例なし: {e} / {c}");
+            assert!(
+                counterexample(&p, 1, &p.rels[1].claims[1].kind).is_some(),
+                "no counterexample: {e} / {c}"
+            );
         }
         let notes = proof.gaps.iter().flat_map(|g| g.notes.clone()).collect::<Vec<_>>().join("\n");
         match gap {
@@ -597,57 +606,60 @@ fn check_function_errors() {
     for (src, want) in [
         (
             "function f(a int) returns int as f(a);".to_string(),
-            "再帰には対応していません: f → f",
+            "recursive functions are not supported: f → f",
         ),
         (
             "function f(a int) returns int as g(a); function g(a int) returns int as f(a);".into(),
             "f → g → f",
         ),
-        ("function f(a int) returns text as a;".into(), "結果の型は text"),
-        ("function f(a decimal) returns int as a;".into(), "結果の型は int"),
-        ("function f(a int, a int) returns int as a;".into(), "2回宣言"),
+        ("function f(a int) returns text as a;".into(), "the result type is declared as text"),
+        (
+            "function f(a decimal) returns int as a;".into(),
+            "the result type is declared as int",
+        ),
+        ("function f(a int, a int) returns int as a;".into(), "declared twice"),
         ("function f(result int) returns int as 1;".into(), "`result`"),
-        ("function f(a int) returns int as b;".into(), "列 `b`"),
-        ("function f(a int) returns int as sum(a);".into(), "集計関数"),
-        ("function f(a int) returns int as select a;".into(), "`select` は書けません"),
+        ("function f(a int) returns int as b;".into(), "column `b`"),
+        ("function f(a int) returns int as sum(a);".into(), "aggregate functions"),
+        ("function f(a int) returns int as select a;".into(), "not a `select`"),
         ("function f(a int not null) returns int as a;".into(), "`not null`"),
-        ("function f(a int) returns int grain a as a;".into(), "grain は書けません"),
+        ("function f(a int) returns int grain a as a;".into(), "cannot have a grain"),
         (
             "function f(a int) returns int tested result > 0 because 'x' as a;".into(),
             "`tested`",
         ),
         (
             "function f(a int) returns int ensures sum(result) = sum(o.a) as a;".into(),
-            "集計関数",
+            "aggregate functions",
         ),
-        ("function sum(a int) returns int as a;".into(), "もとからある関数"),
+        ("function sum(a int) returns int as a;".into(), "built-in function"),
         (
             format!("{F} model m grain id as select id, net(id) as x from o;"),
-            "引数は 2 個ですが、1 個",
+            "takes 2 arguments, but 1",
         ),
         (
             format!("{F} model m grain id as select id, net(price, cancelled_at) as x from o;"),
-            "`amount` には int が必要ですが、decimal",
+            "`amount` needs int, but this is decimal",
         ),
         (
             format!("{F} model m grain id as select id, net(null, cancelled_at) as x from o;"),
-            "NULL だけの式",
+            "only NULL",
         ),
         (
             format!("{F} model m grain id as select id, nope(id) as x from o;"),
-            "関数 `nope` はありません",
+            "there is no function `nope`",
         ),
         (
             format!("{F} model m grain id as select id from net;"),
-            "関数なので、表としては使えません",
+            "is a function, so it cannot be used as a table",
         ),
-        (format!("{F} model net grain id as select id from o;"), "2回宣言"),
+        (format!("{F} model net grain id as select id from o;"), "declared twice"),
         // 何重にも呼び出す関数でも、時間や記憶域を使い切らない
-        (nested(60), "大きくなりすぎます"),
-        (deep(5000), "大きくなりすぎます"),
-        (deep(5000).split_inclusive(';').rev().collect(), "深すぎます"),
+        (nested(60), "too large"),
+        (deep(5000), "too large"),
+        (deep(5000).split_inclusive(';').rev().collect(), "too deeply"),
     ] {
-        let e = resolve(&src).err().unwrap_or_else(|| panic!("エラーにならない: {src}"));
+        let e = resolve(&src).err().unwrap_or_else(|| panic!("no error: {src}"));
         assert!(e.contains(want), "{want}: {}", &e[..e.len().min(400)]);
     }
 }
@@ -714,17 +726,17 @@ fn row_number_ties() {
 #[test]
 fn row_number_errors() {
     for (select, want) in [
-        ("id, row_number() over (partition by k) as n from e", "`order by` が必要"),
-        ("id, row_number() over () as n from e", "`order by` が必要"),
-        ("id, row_number() over (order by 1) as n from e", "定数"),
-        ("id, row_number() over (partition by 1 order by id) as n from e", "定数"),
+        ("id, row_number() over (partition by k) as n from e", "needs `order by`"),
+        ("id, row_number() over () as n from e", "needs `order by`"),
+        ("id, row_number() over (order by 1) as n from e", "constant"),
+        ("id, row_number() over (partition by 1 order by id) as n from e", "constant"),
         (
             "id, row_number() over (partition by amount / 2 order by id) as n from e",
-            "浮動小数",
+            "floating-point",
         ),
-        ("id, row_number() over (order by sum(id)) as n from e", "集計関数"),
-        ("id, row_number() over (order by id) + 1 as n from e", "形だけ"),
-        ("id from e where row_number() over (order by id) = 1", "形だけ"),
+        ("id, row_number() over (order by sum(id)) as n from e", "aggregate functions"),
+        ("id, row_number() over (order by id) + 1 as n from e", "in the form"),
+        ("id from e where row_number() over (order by id) = 1", "in the form"),
         ("id, row_number() over (order by id) as n from e group by id", "GROUP BY"),
         ("id, sum(amount) over (partition by k) as n from e", "`row_number()"),
         ("id, rank() over (order by k) as n from e", "`row_number()"),
@@ -735,7 +747,7 @@ fn row_number_errors() {
         assert!(e.contains(want), "{select}: {e}");
     }
     let e = resolve("function row_number(a int) returns int as a;").unwrap_err();
-    assert!(e.contains("もとからある関数"), "{e}");
+    assert!(e.contains("built-in function"), "{e}");
 }
 
 /// WHERE に移した等式がないと grain を証明できないなら、直し方として示さない
@@ -862,20 +874,23 @@ fn union_contracts() {
 #[test]
 fn union_errors() {
     for (model, want) in [
-        ("select id, amount from s union all select id from o", "列の数が違います"),
+        (
+            "select id, amount from s union all select id from o",
+            "different numbers of columns",
+        ),
         (
             "select id, amount from s union all select amount, id from o",
-            "`id` の位置に、2つ目では `amount`",
+            "where SELECT 1 has `id`, SELECT 2 has `amount`",
         ),
         (
             "select id, amount as x from s union all select id, coupon as x from o",
-            "int と text",
+            "int and text",
         ),
-        ("select id, null as x from s union all select id, null as x from o", "NULL だけ"),
-        ("select id, null as x from s", "NULL だけ"),
+        ("select id, null as x from s union all select id, null as x from o", "only NULL"),
+        ("select id, null as x from s", "only NULL"),
         (
             "select id from s union select id from o union all select id from o",
-            "混ぜられません",
+            "cannot be mixed",
         ),
         ("select id from s intersect select id from o", "INTERSECT"),
         ("select id from s union all", "select"),

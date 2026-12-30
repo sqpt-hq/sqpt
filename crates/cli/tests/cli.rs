@@ -39,7 +39,7 @@ impl Dir {
 #[test]
 fn exit_codes() {
     let d = Dir::new("exit_codes");
-    assert_eq!(d.run(&["check"]).0, 2, "ファイルがない");
+    assert_eq!(d.run(&["check"]).0, 2, "the file is missing");
     assert_eq!(d.run(&[]).0, 2);
     assert_eq!(d.run(&["check", "--nope"]).0, 2);
     for (body, code) in [
@@ -59,7 +59,7 @@ fn missing_grain_is_an_error_with_candidates() {
     d.write("a.sqpt", &format!("{SOURCE}model m as\nselect id, amount from orders;"));
     let (code, out) = d.run(&["check"]);
     assert_eq!(code, 2);
-    assert!(out.contains("証明できる候補: grain id"), "{out}");
+    assert!(out.contains("grains that can be proven: grain id"), "{out}");
     assert!(out.contains("a.sqpt:2:7"), "{out}");
 }
 
@@ -89,7 +89,7 @@ fn failed_build_removes_only_generated_sql() {
     d.write("b.sqpt", "これは構文エラー");
     let (code, out) = d.run(&["build"]);
     assert_eq!(code, 2);
-    assert!(out.contains("消しました"), "{out}");
+    assert!(out.contains("Removed"), "{out}");
     assert_eq!(d.files("models"), ["mine.sql"]);
     assert!(d.files("tests").is_empty());
 }
@@ -112,11 +112,11 @@ fn fanout_shows_cause_and_data() {
     let (code, out) = d.run(&["check"]);
     assert_eq!(code, 1);
     for want in [
-        "`orders`（別名 o） の1行に `payments`（別名 p） の行が複数ある",
-        "契約が破れるデータの例",
-        "sum(total) は 2、sum(orders.amount) は 1",
+        "one row of `orders` (alias o) can match several rows of `payments` (alias p)",
+        "example data that breaks the contract",
+        "sum(total) is 2, but sum(orders.amount) is 1",
         "21 | left join payments p on",
-        "この LEFT JOIN を消せます",
+        "remove this LEFT JOIN",
     ] {
         assert!(out.contains(want), "{want}\n{out}");
     }
@@ -145,7 +145,7 @@ fn dialect_option() {
     assert!(d.files("models").is_empty());
     let (code, out) = d.run(&["build", "--dialect", "bigquery", "--schema", "my-project.marts"]);
     assert_eq!(code, 0, "{out}");
-    assert!(out.contains("まだ動かしていません"), "{out}");
+    assert!(out.contains("has not been run on a real database yet"), "{out}");
     let sql = fs::read_to_string(d.0.join("sqpt-out/models/001_m.sql")).unwrap();
     assert!(sql.contains("view `my-project`.marts.m as"), "{sql}");
 }
@@ -159,21 +159,21 @@ fn compare_dialects() {
     let (code, out) = d.run(&["check", "--dialect", "all"]);
     assert_eq!(code, 0, "{out}");
     assert!(
-        out.contains("警告: snowflake では、`m` の列 `tax` の値が変わることがあります"),
+        out.contains("warning: on snowflake, some results of `m` may change: the values of column `tax`"),
         "{out}"
     );
-    assert!(!out.contains("警告: postgres"), "{out}");
+    assert!(!out.contains("warning: on postgres"), "{out}");
 
     // 小数14桁の境界は、12桁に丸める方言では守れない
     d.write("a.sqpt", &model("tax >= 0.00000000000001"));
     assert_eq!(d.run(&["check"]).0, 0);
     let (code, out) = d.run(&["check", "--dialect", "snowflake"]);
     assert_eq!(code, 1, "{out}");
-    assert!(out.contains("duckdb など）では証明できます"), "{out}");
+    assert!(out.contains("can be proven on dialects with exact products"), "{out}");
     let (code, out) = d.run(&["check", "--dialect", "all"]);
     // BigQuery の decimal は、この定数自体を表せない
     assert_eq!(code, 2, "{out}");
-    assert!(out.contains("未証明: snowflake では"), "{out}");
+    assert!(out.contains("unproven: on snowflake"), "{out}");
     assert_eq!(d.run(&["build", "--dialect", "all"]).0, 2);
 }
 
@@ -189,16 +189,19 @@ fn warn_about_case_gaps() {
     d.write("a.sqpt", &model(""));
     let (code, out) = d.run(&["build"]);
     assert_eq!(code, 0, "{out}");
-    assert!(out.contains("警告: `m` の列 `label` の case に漏れがあります"), "{out}");
-    assert!(out.contains("'refunded' のとき"), "{out}");
+    assert!(
+        out.contains("warning: the case in column `label` of `m` does not cover every row"),
+        "{out}"
+    );
+    assert!(out.contains("is 'refunded'"), "{out}");
     // 方言を比べるときも、警告は1回だけ
     let (_, out) = d.run(&["check", "--dialect", "all"]);
-    assert_eq!(out.matches("case に漏れがあります").count(), 1, "{out}");
+    assert_eq!(out.matches("does not cover every row").count(), 1, "{out}");
 
     d.write("a.sqpt", &model("else null"));
     let (code, out) = d.run(&["check"]);
     assert_eq!(code, 0, "{out}");
-    assert!(!out.contains("警告"), "{out}");
+    assert!(!out.contains("warning"), "{out}");
 }
 
 #[test]
@@ -217,11 +220,11 @@ fn grain_explains_the_real_unit_and_the_fix_works() {
       group by order_id
     )";
     for want in [
-        "宣言は order_id ごとに1行ですが、実際は `o` の1行 と `p` の1行の組につき1行です",
-        "`p.payment_id` を出力に加え、grain を order_id, p.payment_id の列にしてください",
-        "行が増える場所",
+        "the declaration says one row per order_id, but there is actually one row per combination of a row of `o` and a row of `p`",
+        "add `p.payment_id` to the output and change the grain to order_id, p.payment_id",
+        "rows are multiplied here",
         fix,
-        "paid も使っている",
+        "paid is also used",
     ] {
         assert!(out.contains(want), "{want}\n{out}");
     }
@@ -253,16 +256,19 @@ fn grain_units_without_fanout() {
     // 元の表のほうが細かい
     d.write("a.sqpt", &format!("{source}model m grain c as select c, v from o;"));
     let (_, out) = d.run(&["check"]);
-    assert!(out.contains("実際は `o` の1行につき1行です"), "{out}");
-    assert!(out.contains("GROUP BY で c ごとに1行に"), "{out}");
+    assert!(out.contains("there is actually one row per row of `o`"), "{out}");
+    assert!(out.contains("use GROUP BY to get one row per c"), "{out}");
     // GROUP BY のキーのほうが細かい
     d.write(
         "a.sqpt",
         &format!("{source}model m grain c as select c, m, sum(v) as v from o group by c, m;"),
     );
     let (_, out) = d.run(&["check"]);
-    assert!(out.contains("実際は `o.c` と `o.m`の組ごとに1行です"), "{out}");
-    assert!(out.contains("証明できる候補: grain c, m"), "{out}");
+    assert!(
+        out.contains("there is actually one row per combination of `o.c` and `o.m`"),
+        "{out}"
+    );
+    assert!(out.contains("grains that can be proven: grain c, m"), "{out}");
 }
 
 #[test]
@@ -280,7 +286,7 @@ fn functions_are_proven_and_expanded() {
     d.write("a.sqpt", text);
     let (code, out) = d.run(&["build", "--dialect", "postgres"]);
     assert_eq!(code, 0, "{out}");
-    assert!(out.contains("関数 net_amount") && out.contains("model sales"), "{out}");
+    assert!(out.contains("function net_amount") && out.contains("model sales"), "{out}");
     let sql = fs::read_to_string(d.0.join("sqpt-out/models/001_sales.sql")).unwrap();
     assert!(sql.contains("case when") && !sql.contains("net_amount"), "{sql}");
 
@@ -288,7 +294,7 @@ fn functions_are_proven_and_expanded() {
     d.write("a.sqpt", &text.replace("then 0 else amount end", "then amount else 0 end"));
     let (code, out) = d.run(&["build"]);
     assert_eq!(code, 1, "{out}");
-    assert!(out.contains("引数") && out.contains("→ net_amount の結果"), "{out}");
+    assert!(out.contains("parameter") && out.contains("→ result of net_amount"), "{out}");
     assert!(d.files("models").is_empty());
     assert_eq!(d.run(&["check", "--dialect", "all"]).0, 1);
 
@@ -296,7 +302,7 @@ fn functions_are_proven_and_expanded() {
     d.write("a.sqpt", "function f() returns int ensures result > 1 as 1;");
     let (code, out) = d.run(&["check"]);
     assert_eq!(code, 1, "{out}");
-    assert!(out.contains("→ f の結果"), "{out}");
+    assert!(out.contains("→ result of f"), "{out}");
 }
 
 #[test]
@@ -306,7 +312,7 @@ fn latest_row_per_group() {
     d.write("a.sqpt", text);
     let (code, out) = d.run(&["build", "--dialect", "postgres"]);
     assert_eq!(code, 0, "{out}");
-    assert!(!out.contains("警告"), "{out}");
+    assert!(!out.contains("warning"), "{out}");
     let sql = fs::read_to_string(d.0.join("sqpt-out/models/001_current_plan.sql")).unwrap();
     assert!(sql.contains("changed_at desc nulls last"), "{sql}");
 
@@ -314,10 +320,7 @@ fn latest_row_per_group() {
     d.write("a.sqpt", &text.replace("changed_at desc, change_id desc", "changed_at desc"));
     let (code, out) = d.run(&["check"]);
     assert_eq!(code, 0, "{out}");
-    assert!(
-        out.contains("同点の行がありえます") && out.contains("change_id` を加えると"),
-        "{out}"
-    );
+    assert!(out.contains("can have ties") && out.contains("change_id` to the end"), "{out}");
 }
 
 #[test]
@@ -341,9 +344,9 @@ fn union_of_two_tables() {
     let (code, out) = d.run(&["check"]);
     assert_eq!(code, 1, "{out}");
     for s in [
-        "1つ目と2つ目の SELECT に、order_id が同じ行",
+        "SELECT 1 and SELECT 2 may return rows with the same order_id",
         "grain channel, order_id",
-        "契約が破れるデータの例",
+        "example data that breaks the contract",
     ] {
         assert!(out.contains(s), "{s}\n{out}");
     }

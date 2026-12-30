@@ -73,7 +73,7 @@ fn negate(op: BinOp) -> BinOp {
         BinOp::Le => BinOp::Gt,
         BinOp::Gt => BinOp::Le,
         BinOp::Ge => BinOp::Lt,
-        _ => unreachable!("比較だけ"),
+        _ => unreachable!("comparisons only"),
     }
 }
 
@@ -291,7 +291,7 @@ impl<'a> Prover<'a> {
             l.iter()
                 .map(|i| self.truth(&compare(op, x, i)).not())
                 .reduce(Truth::and)
-                .expect("1つ以上")
+                .expect("at least one")
                 .not()
         };
         let mut out = match e {
@@ -394,7 +394,7 @@ impl<'a> Prover<'a> {
     /// すべての行で、`when` が真なら `target`（NULL でない / 比較が成り立つ）が成り立つか
     pub(super) fn row_claim(&self, when: Option<&Expr>, target: &ClaimKind) -> Result<Deps, Vec<String>> {
         let (ClaimKind::NotNull(i) | ClaimKind::Cmp(i, ..) | ClaimKind::NullOr(i, ..) | ClaimKind::OneOf { col: i, .. }) = target else {
-            return Err(vec!["この形の契約は証明の対象外です".into()]);
+            return Err(vec!["sqpt cannot prove contracts of this form".into()]);
         };
         let when = when.map(|a| {
             a.replace(&|x| {
@@ -419,7 +419,9 @@ impl<'a> Prover<'a> {
     ) -> Result<Deps, Vec<String>> {
         let Some(branch) = when.as_ref().and_then(|a| self.branching(a)).or_else(|| self.branching(&value)) else {
             if *budget == 0 {
-                return Err(vec![format!("case と coalesce の場合分けが多すぎます（上限 {MAX_CASES} 通り）")]);
+                return Err(vec![format!(
+                    "case and coalesce give too many cases to check (the limit is {MAX_CASES})"
+                )]);
             }
             *budget -= 1;
             return self.leaf(when, &value, target, path);
@@ -447,7 +449,7 @@ impl<'a> Prover<'a> {
                     (vec![], Some(is_null(&l[0], false)), rest),
                 ]
             }
-            _ => unreachable!("分岐のある式だけ"),
+            _ => unreachable!("only expressions with branches"),
         };
         let mut deps = Deps::new();
         for (n, (not_true, is_true, result)) in cases.into_iter().enumerate() {
@@ -477,13 +479,13 @@ impl<'a> Prover<'a> {
                         continue;
                     }
                     p.assume(c, &Deps::new());
-                    format!("`{}` のとき", self.p.show(self.q, c))
+                    format!("when `{}`", self.p.show(self.q, c))
                 }
                 None => match &not_true[..] {
-                    [one] => format!("`{}` でないとき", self.p.show(self.q, one)),
+                    [one] => format!("when `{}` is not true", self.p.show(self.q, one)),
                     all => {
                         let all: Vec<_> = all.iter().map(|c| format!("`{}`", self.p.show(self.q, c))).collect();
-                        format!("{} のどれでもないとき", all.join("、"))
+                        format!("when none of {} is true", all.join(", "))
                     }
                 },
             };
@@ -514,21 +516,21 @@ impl<'a> Prover<'a> {
             p.settle();
             p.settle();
             if !truth.certain() {
-                path.push(format!("`{}` のとき", self.p.show(self.q, a)));
+                path.push(format!("when `{}`", self.p.show(self.q, a)));
             }
         }
         let show = self.p.show(self.q, value);
         let place = if path.is_empty() {
             String::new()
         } else {
-            format!("{}、", path.join("、"))
+            format!("{}, ", path.join(", "))
         };
         let not_null = || {
             p.non_null(value).ok_or_else(|| {
                 let what = if *value == Expr::Null {
-                    "結果は NULL です".into()
+                    "the result is NULL".into()
                 } else {
-                    format!("`{show}` は NULL になりえます{}", p.null_hint(value))
+                    format!("`{show}` can be NULL{}", p.null_hint(value))
                 };
                 vec![format!("{place}{what}")]
             })
@@ -541,9 +543,9 @@ impl<'a> Prover<'a> {
             let column = &p.p.query_col_ty(p.q);
             let out = p.q.items[i].ty(column);
             Err(vec![if out == Some(Type::Float) {
-                "浮動小数（割り算と avg の結果）の範囲は、丸め誤差があるので証明しません".to_string()
+                "sqpt does not prove ranges of floating-point values (results of division and avg), because of rounding errors".to_string()
             } else {
-                format!("{place}`{show}` についてわかる範囲は {} です", range_text(&r))
+                format!("{place}the known range of `{show}` is {}", range_text(&r))
             }])
         };
         match target {
@@ -555,14 +557,14 @@ impl<'a> Prover<'a> {
                     return Ok(r);
                 }
                 let n = not_null().map_err(|mut why| {
-                    why.push("比較の契約では、NULL（未設定）は違反です。許すなら `列 is null or 列 >= 0` の形で書いてください".into());
+                    why.push("NULL (not set) violates a comparison contract. To allow it, write `column is null or column >= 0`".into());
                     why
                 })?;
                 Ok(&r | &n)
             }
             ClaimKind::OneOf { values, null, .. } => {
                 let Some((possible, d)) = p.domain(value) else {
-                    return Err(vec![format!("{place}`{show}` がとりうる値を絞り込めません")]);
+                    return Err(vec![format!("{place}the possible values of `{show}` are not known")]);
                 };
                 let extra: Vec<_> = possible
                     .iter()
@@ -570,20 +572,21 @@ impl<'a> Prover<'a> {
                     .map(|v| p.p.show(p.q, v))
                     .collect();
                 if !extra.is_empty() {
-                    return Err(vec![format!("{place}`{show}` は {} になりえます", extra.join("、"))]);
+                    return Err(vec![format!("{place}`{show}` can be {}", extra.join(", "))]);
                 }
                 if *null || self.fault == Fault::ComparisonIgnoresNull {
                     return Ok(d);
                 }
                 let n = not_null().map_err(|mut why| {
                     why.push(
-                        "候補を並べる契約でも、NULL（未設定）は違反です。許すなら `列 is null or 列 in (...)` の形で書いてください".into(),
+                        "NULL (not set) also violates a contract that lists values. To allow it, write `column is null or column in (...)`"
+                            .into(),
                     );
                     why
                 })?;
                 Ok(&d | &n)
             }
-            _ => unreachable!("row_claim で確認済み"),
+            _ => unreachable!("checked in row_claim"),
         }
     }
 }

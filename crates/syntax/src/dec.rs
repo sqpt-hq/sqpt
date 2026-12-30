@@ -57,7 +57,7 @@ impl Dec {
             // ちょうど半分なら0から遠い方
             Round::HalfUp => 2 * rest > p || (2 * rest == p && self.m > 0),
         };
-        Dec::new(floor + up as i128, scale).expect("桁は減るだけ")
+        Dec::new(floor + up as i128, scale).expect("the scale only gets smaller")
     }
 
     pub fn is_int(self) -> bool {

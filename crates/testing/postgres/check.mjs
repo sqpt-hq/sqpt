@@ -15,14 +15,14 @@ const same = (want, got) => {
 }
 
 const mismatch = (want, rows) => {
-  if (want === true) return rows.length > 0 ? null : '違反が見つかるはずが0行'
+  if (want === true) return rows.length > 0 ? null : 'expected a violation, but got 0 rows'
   const rest = rows.map((r) => Object.values(r))
   for (const w of want) {
     const i = rest.findIndex((g) => w.every((x, k) => same(x, g[k])))
-    if (i < 0) return `ない行: ${JSON.stringify(w)}（結果: ${JSON.stringify(rows)}）`
+    if (i < 0) return `missing row: ${JSON.stringify(w)} (result: ${JSON.stringify(rows)})`
     rest.splice(i, 1)
   }
-  return rest.length ? `余分な行: ${JSON.stringify(rest)}` : null
+  return rest.length ? `extra rows: ${JSON.stringify(rest)}` : null
 }
 
 let [cases, queries, failures] = [0, 0, 0]
@@ -45,9 +45,9 @@ for await (const line of createInterface({ input: process.stdin })) {
       }
     }
   } catch (e) {
-    if (++failures <= 5) console.log(`【不一致】${e.message}\n${sql}\n${c.text}\n`)
+    if (++failures <= 5) console.log(`[mismatch] ${e.message}\n${sql}\n${c.text}\n`)
   }
 }
-console.log(`PostgreSQL: 生成 ${cases} 件、照合したクエリ ${queries} 件、問題 ${failures} 件`)
+console.log(`PostgreSQL: generated programs: ${cases}, queries compared: ${queries}, problems: ${failures}`)
 // 1件も読めていないときも失敗にする
 process.exit(cases === 0 || failures ? 1 : 0)

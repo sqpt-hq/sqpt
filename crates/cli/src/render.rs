@@ -73,7 +73,7 @@ pub fn table(header: &[&str], rows: &[Vec<String>]) -> String {
     ];
     out.extend(rows.iter().map(|r| line(r.iter().map(String::as_str).collect())));
     if rows.is_empty() {
-        out.push("  （0行）".into());
+        out.push("  (0 rows)".into());
     }
     out.join("\n")
 }

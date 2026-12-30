@@ -165,6 +165,6 @@ fn materialized_comes_right_after_the_name() {
         "model m materialized materialized grain id as select id from a;",
     ] {
         let e = sqpt_syntax::parse(0, m).unwrap_err();
-        assert!(e.message.contains("名前のすぐ後"), "{}", e.message);
+        assert!(e.message.contains("right after the model name"), "{}", e.message);
     }
 }

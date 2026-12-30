@@ -42,7 +42,7 @@ impl Finding {
         }
     }
     pub fn is_warning(&self) -> bool {
-        self.level == "警告"
+        self.level == "warning"
     }
     pub fn render(&self, files: &[SourceFile]) -> String {
         let mut s = render::diagnostic(self.level, files, &self.diagnostic);
@@ -67,7 +67,7 @@ fn candidates_note(p: &Program, r: RelId, candidates: &[Vec<usize>]) -> Option<S
         )
     };
     Some(format!(
-        "証明できる候補: {}",
+        "grains that can be proven: {}",
         candidates.iter().take(5).map(names).collect::<Vec<_>>().join(" / ")
     ))
 }
@@ -78,15 +78,13 @@ fn names(p: &Program, r: RelId, cols: &[usize]) -> String {
 
 /// 出力の1行が実際には何を表すか
 fn unit_text(p: &Program, q: &Query, unit: &RowUnit) -> String {
-    let (names, each) = match unit {
-        RowUnit::Keys(k) => (
-            k.iter().map(|k| format!("`{}`", p.show(q, &q.group_by[*k]))).collect::<Vec<_>>(),
-            "ごとに1行",
-        ),
-        RowUnit::Rows(t) => (t.iter().map(|t| format!("`{}` の1行", q.tables[*t].alias)).collect(), "につき1行"),
+    let names: Vec<_> = match unit {
+        RowUnit::Keys(k) => k.iter().map(|k| format!("`{}`", p.show(q, &q.group_by[*k]))).collect(),
+        RowUnit::Rows(t) if t.len() == 1 => return format!("row of `{}`", q.tables[t[0]].alias),
+        RowUnit::Rows(t) => t.iter().map(|t| format!("a row of `{}`", q.tables[*t].alias)).collect(),
     };
-    let set = if names.len() > 1 { "の組" } else { "" };
-    format!("{}{set}{each}", names.join(" と "))
+    let set = if names.len() > 1 { "combination of " } else { "" };
+    format!("{set}{}", names.join(" and "))
 }
 
 /// 宣言した grain と、実際の1行の意味の違い
@@ -94,9 +92,9 @@ fn grain_notes(p: &Program, r: RelId, declared: &[usize], e: &Explanation, wrong
     let Some(q) = p.rels[r].query() else { return vec![] };
     let mut notes = vec![];
     if let Some(unit) = &e.unit {
-        let head = if wrong { "実際は" } else { "証明できるのは" };
+        let head = if wrong { "there is actually" } else { "sqpt can only prove" };
         notes.push(format!(
-            "宣言は {} ごとに1行ですが、{head} {}です",
+            "the declaration says one row per {}, but {head} one row per {}",
             names(p, r, declared),
             unit_text(p, q, unit)
         ));
@@ -111,16 +109,13 @@ fn grain_notes(p: &Program, r: RelId, declared: &[usize], e: &Explanation, wrong
             .map(|k| output(k).map_or_else(|| p.show(q, &Expr::Col(k.0, k.1)), |i| p.rels[r].cols[i].name.clone()))
             .collect();
         notes.push(format!(
-            "宣言のほうを直すなら、{} を出力に加え、grain を {} の列にしてください",
-            missing.join("、"),
+            "to fix the declaration, add {} to the output and change the grain to {}",
+            missing.join(", "),
             grain.join(", ")
         ));
     }
     if matches!(e.unit, Some(RowUnit::Rows(_))) && e.fanouts.iter().all(|f| f.fix.is_none()) {
-        notes.push(format!(
-            "SQL のほうを直すなら、GROUP BY で {} ごとに1行にまとめてください",
-            names(p, r, declared)
-        ));
+        notes.push(format!("to fix the SQL, use GROUP BY to get one row per {}", names(p, r, declared)));
     }
     notes
 }
@@ -134,11 +129,17 @@ fn fanouts(p: &Program, r: RelId, e: &Explanation) -> Vec<Place> {
             let t = &q.tables[f.table];
             Place {
                 span: t.span,
-                message: format!("行が増える場所: 左側の1行に、`{}` の行が複数つながります", t.alias),
+                message: format!(
+                    "rows are multiplied here: one row on the left can match several rows of `{}`",
+                    t.alias
+                ),
                 advice: match &f.fix {
                     None => String::new(),
                     Some(Fix::DropJoin) => {
-                        format!("  直し方の案: `{}` の列は使われていないので、この LEFT JOIN を消せます\n", t.alias)
+                        format!(
+                            "  suggested fix: remove this LEFT JOIN, because no column of `{}` is used\n",
+                            t.alias
+                        )
                     }
                     Some(Fix::Aggregate { keys, filters, others }) => aggregate(p, q, f.table, keys, filters, others),
                 },
@@ -157,7 +158,7 @@ fn aggregate(p: &Program, q: &Query, t: usize, keys: &[usize], filters: &[Expr],
     } else {
         format!("{name} {}", table.alias)
     };
-    let mut s = format!("  直し方の案: 先に {k} ごとに1行にまとめ、`{name}` の代わりに `{new}` を結合します\n");
+    let mut s = format!("  suggested fix: first group into one row per {k}, and join `{new}` instead of `{name}`\n");
     s += &format!("    with {new}\n    grain {k}\n    as (\n      select {k}\n      from {from}\n");
     if !filters.is_empty() {
         let f: Vec<_> = filters.iter().map(|f| p.show(q, f)).collect();
@@ -166,12 +167,12 @@ fn aggregate(p: &Program, q: &Query, t: usize, keys: &[usize], filters: &[Expr],
     s += &format!("      group by {k}\n    )\n");
     if !others.is_empty() {
         s += &format!(
-            "    {} も使っているので、`sum` や `max` などで1つの値にまとめて select に加えてください\n",
+            "    {} is also used, so reduce it to one value with `sum`, `max` or similar, and add it to the select\n",
             names(p, table.rel, others)
         );
     }
     if !filters.is_empty() {
-        s += "    where に移した条件は、ON から消してください\n";
+        s += "    remove the conditions that moved to where from ON\n";
     }
     s
 }
@@ -180,7 +181,7 @@ pub fn kind_name(p: &Program, r: RelId) -> &'static str {
     match p.rels[r].kind {
         RelKind::Part { .. } => "SELECT",
         RelKind::Cte { .. } => "CTE",
-        RelKind::Model { .. } if p.is_function => "関数",
+        RelKind::Model { .. } if p.is_function => "function",
         RelKind::Model { .. } => "model",
         RelKind::Source { .. } => "source",
     }
@@ -190,20 +191,16 @@ pub fn missing_grain(p: &Program, r: RelId, candidates: &[Vec<usize>]) -> Diagno
     let rel = &p.rels[r];
     Diagnostic::new(
         rel.span,
-        format!(
-            "{} `{}` に grain がありません。1行が何を表すかを書いてください",
-            kind_name(p, r),
-            rel.name
-        ),
+        format!("{} `{}` has no grain. Declare what one row represents", kind_name(p, r), rel.name),
     )
-    .note(candidates_note(p, r, candidates).unwrap_or("証明できる候補は見つかりませんでした".into()))
+    .note(candidates_note(p, r, candidates).unwrap_or("found no grain that can be proven".into()))
 }
 
 /// CTE は `モデル.CTE` の形で表示する
 pub fn full_name(p: &Program, r: RelId) -> String {
     for (owner, rel) in p.rels.iter().enumerate() {
         if let Some(k) = rel.union().and_then(|(parts, _)| parts.iter().position(|x| *x == r)) {
-            return format!("{} の{}つ目の SELECT", full_name(p, owner), k + 1);
+            return format!("{} (SELECT {})", full_name(p, owner), k + 1);
         }
     }
     let owner = p
@@ -220,7 +217,7 @@ fn is_unproven(o: &Outcome) -> bool {
 /// 積を丸める方言だけで証明できない契約の説明
 fn rounding_note(d: &dyn Dialect) -> String {
     format!(
-        "積に誤差のない方言（duckdb など）では証明できます。{} では decimal 同士の積が小数{}桁までに丸められることがあり、証明できません",
+        "this can be proven on dialects with exact products, such as duckdb. {} may round the product of two decimals to {} decimal places, so it cannot be proven there",
         d.name(),
         d.product_scale().unwrap_or_default()
     )
@@ -248,14 +245,14 @@ pub fn compare(p: &Program, dialects: &[&'static dyn Dialect], schema: Option<&s
                     let mut diagnostic = Diagnostic::new(
                         c.span,
                         format!(
-                            "{} では、`{}` の契約 `{}` を証明できません",
+                            "on {0}, cannot prove contract `{2}` of `{1}`",
                             d.name(),
                             full_name(p, r),
                             p.claim_text(r, c)
                         ),
                     );
-                    diagnostic.notes = why.iter().map(|w| format!("理由: {w}")).chain([rounding_note(*d)]).collect();
-                    details.push(render::diagnostic("未証明", files, &diagnostic));
+                    diagnostic.notes = why.iter().map(|w| format!("reason: {w}")).chain([rounding_note(*d)]).collect();
+                    details.push(render::diagnostic("unproven", files, &diagnostic));
                 }
             }
         }
@@ -265,18 +262,18 @@ pub fn compare(p: &Program, dialects: &[&'static dyn Dialect], schema: Option<&s
             errors.len().to_string(),
             only_here.to_string(),
             warnings.len().to_string(),
-            if d.verified() { "済み" } else { "まだ" }.to_string(),
+            if d.verified() { "yes" } else { "not yet" }.to_string(),
         ]);
-        details.extend(errors.iter().map(|e| render::diagnostic("エラー", files, e)));
-        details.extend(warnings.iter().map(|w| render::diagnostic("警告", files, w)));
+        details.extend(errors.iter().map(|e| render::diagnostic("error", files, e)));
+        details.extend(warnings.iter().map(|w| render::diagnostic("warning", files, w)));
     }
-    println!("\n方言ごとの違い");
+    println!("\nDifferences between dialects");
     let header = [
-        "方言",
-        "エラー",
-        "この方言でだけ未証明",
-        "値が変わりうる箇所",
-        "実際のデータベースでの検証",
+        "dialect",
+        "errors",
+        "unproven only here",
+        "places that may change",
+        "tested on a real engine",
     ];
     println!("{}\n", render::table(&header, &rows));
     details.iter().for_each(|d| eprintln!("{d}"));
@@ -316,7 +313,7 @@ pub fn print(units: &[Unit], d: &dyn Dialect, files: &[SourceFile], list: bool) 
     }
     if list {
         println!(
-            "証明済み {} 件、条件付きの証明 {} 件、テストに回した契約 {} 件、未証明 {} 件",
+            "contracts: {} proven, {} conditional, {} tested, {} unproven",
             s.proven, s.conditional, s.tested, s.unproven
         );
     }
@@ -339,14 +336,14 @@ fn print_claims(p: &Program, proof: &Proof, s: &mut Summary, list: bool) {
             match o {
                 Outcome::Proven(d) if d.is_empty() => {
                     s.proven += 1;
-                    say!("  証明済み    {text}");
+                    say!("  proven       {text}");
                 }
                 Outcome::Proven(deps) => {
                     s.conditional += 1;
-                    say!("  条件付き    {text}");
+                    say!("  conditional  {text}");
                     for (t, m) in deps {
                         say!(
-                            "              次のテストが通る場合だけ成り立つ: {}: {}",
+                            "               holds only if this test passes: {}: {}",
                             name(*t),
                             p.claim_text(*t, &p.rels[*t].claims[*m])
                         );
@@ -354,11 +351,11 @@ fn print_claims(p: &Program, proof: &Proof, s: &mut Summary, list: bool) {
                 }
                 Outcome::Tested => {
                     s.tested += 1;
-                    say!("  テスト      {text}");
+                    say!("  tested       {text}");
                 }
                 Outcome::Unproven(_) => {
                     s.unproven += 1;
-                    say!("  未証明      {text}");
+                    say!("  unproven     {text}");
                 }
             }
         }
@@ -371,7 +368,7 @@ pub fn findings(p: &Program, proof: &Proof, exact: &Proof, d: &dyn Dialect) -> V
     for (r, rel) in p.rels.iter().enumerate() {
         for (n, (c, o)) in rel.claims.iter().zip(&proof.outcomes[r]).enumerate() {
             let Outcome::Unproven(why) = o else { continue };
-            let mut why: Vec<String> = why.iter().map(|w| format!("理由: {w}")).collect();
+            let mut why: Vec<String> = why.iter().map(|w| format!("reason: {w}")).collect();
             if !is_unproven(&exact.outcomes[r][n]) {
                 why.push(rounding_note(d));
             }
@@ -380,43 +377,44 @@ pub fn findings(p: &Program, proof: &Proof, exact: &Proof, d: &dyn Dialect) -> V
     }
     for gap in &proof.gaps {
         let place = match gap.column {
-            Some(c) => format!("の列 `{}` ", p.rels[gap.rel].cols[c].name),
+            Some(c) => format!("column `{}` of ", p.rels[gap.rel].cols[c].name),
             None => String::new(),
         };
         let mut d = Diagnostic::new(
             p.rels[gap.rel].span,
             format!(
-                "`{}` {place}の case に漏れがあります。その行の結果は NULL になります",
+                "the case in {place}`{}` does not cover every row. The result is NULL for the rows it misses",
                 full_name(p, gap.rel)
             ),
         );
         d.notes = gap.notes.clone();
-        d.notes.push("意図したものなら、`else null` と書けばこの警告は出ません".into());
-        out.push(Finding::new("警告", d));
+        d.notes
+            .push("if this is intended, write `else null` to turn off this warning".into());
+        out.push(Finding::new("warning", d));
     }
     for tie in &proof.ties {
-        let q = p.rels[tie.rel].query().expect("row_number() は SELECT だけ");
+        let q = p.rels[tie.rel].query().expect("row_number() appears only in a SELECT");
         let mut d = Diagnostic::new(
             p.rels[tie.rel].span,
             format!(
-                "`{}` の列 `{}` の並び順には、同点の行がありえます。どの行が先になるか決まりません",
+                "the order of column `{1}` in `{0}` can have ties, so it is not fixed which row comes first",
                 full_name(p, tie.rel),
                 p.rels[tie.rel].cols[tie.column].name
             ),
         );
         d.notes
-            .push("同点の行があると、同じデータでも、実行のたびに結果が変わることがあります".into());
+            .push("with ties, the result can change on each run even if the data is the same".into());
         d.notes.push(if tie.add.is_empty() {
-            "行を1つに決める列を `order by` の最後に加えてください".into()
+            "add columns that identify a single row to the end of `order by`".into()
         } else {
             let cols: Vec<_> = tie
                 .add
                 .iter()
                 .map(|(t, c)| format!("`{}`", p.show(q, &Expr::Col(*t, *c))))
                 .collect();
-            format!("`order by` の最後に {} を加えると、順序が1つに決まります", cols.join(", "))
+            format!("add {} to the end of `order by` to make the order unique", cols.join(", "))
         });
-        out.push(Finding::new("警告", d));
+        out.push(Finding::new("warning", d));
     }
     out
 }
@@ -433,24 +431,26 @@ fn failure(p: &Program, proof: &Proof, r: RelId, c: &Claim, mut notes: Vec<Strin
         notes.extend(candidates_note(p, r, &grain_candidates(p, proof, r)));
     }
     let message = if found.is_some() {
-        format!("契約 `{text}` は誤りです（反例あり）")
+        format!("contract `{text}` is false (counterexample found)")
     } else {
-        notes.push("反例は見つかりませんでした。正しいかもしれませんが、証明できません".into());
+        notes.push("no counterexample was found. The contract may be correct, but sqpt cannot prove it".into());
         let upstream = p
             .upstream(r)
             .into_iter()
             .filter(|u| *u != r)
             .any(|u| proof.outcomes[u].iter().any(|o| matches!(o, Outcome::Unproven(_))));
         if upstream {
-            notes.push("上流に未証明の契約があります。未証明の契約は前提に使えないので、先に上流を直してください".into());
+            notes.push(
+                "there is an unproven contract upstream. Unproven contracts cannot be used in proofs, so fix the upstream one first".into(),
+            );
         }
         if !p.is_function {
-            notes.push("証明できない理由がわかっているなら、`tested ... because '理由'` で実行時テストに回せます".into());
+            notes.push("if you know why it cannot be proven, check it on the real data with `tested ... because 'reason'`".into());
         }
-        format!("契約 `{text}` を証明できません")
+        format!("cannot prove contract `{text}`")
     };
     Finding {
-        level: if found.is_some() { "誤り" } else { "未証明" },
+        level: if found.is_some() { "violated" } else { "unproven" },
         diagnostic: Diagnostic {
             span: c.span,
             message,
@@ -467,17 +467,17 @@ fn example(p: &Program, r: RelId, c: &Claim, ce: &Counterexample) -> String {
         let rows: Vec<Vec<String>> = rows.iter().map(|r| r.iter().map(|v| v.to_string()).collect()).collect();
         render::table(&h, &rows)
     };
-    let mut s = String::from("  契約が破れるデータの例:\n");
+    let mut s = String::from("  example data that breaks the contract:\n");
     // 引数のない関数には、示す表がない
     for (t, rows) in ce.sources.iter().filter(|(t, _)| !p.rels[*t].cols.is_empty()) {
         s += &format!("\n  {}\n{}\n", p.rels[*t].name, show(*t, rows));
     }
-    s += &format!("\n  → {} の結果\n{}\n", p.rels[r].name, show(r, &ce.output));
+    s += &format!("\n  → result of {}\n{}\n", p.rels[r].name, show(r, &ce.output));
     if let ClaimKind::SumEq(i, t, j) = c.kind
         && let Some((actual, expected)) = &ce.sums
     {
         s += &format!(
-            "\n  sum({}) は {actual}、sum({}.{}) は {expected} で、一致しません\n",
+            "\n  sum({}) is {actual}, but sum({}.{}) is {expected}\n",
             p.rels[r].cols[i].name, p.rels[t].name, p.rels[t].cols[j].name
         );
     }

@@ -25,7 +25,7 @@ impl Db {
             .args(["-no-init", "-batch", "-bail", "-csv", "-noheader", "t.db", sql])
             .current_dir(&self.0)
             .output()
-            .expect("duckdb コマンドが必要です");
+            .expect("the duckdb command is required");
         assert!(o.status.success(), "{sql}: {}", String::from_utf8_lossy(&o.stderr));
         String::from_utf8(o.stdout).unwrap().trim().replace("\r\n", "\n")
     }
@@ -85,7 +85,7 @@ fn broken_sources_stop_before_any_change() {
         for args in [&["run", "--database", "t.db"][..], &["show", "--database", "t.db", "n"]] {
             let (code, out) = db.sqpt(args);
             assert_eq!(code, 1, "{out}");
-            assert!(out.contains(&format!("宣言 `{want}` と合いません")), "{want}\n{out}");
+            assert!(out.contains(&format!(": `{want}`")), "{want}\n{out}");
         }
         assert_eq!(db.views(), "main.m");
     }
@@ -95,7 +95,7 @@ fn broken_sources_stop_before_any_change() {
 fn failed_tested_contracts_undo_the_views() {
     let db = Db::new("tested");
     let model = |min: i32| {
-        format!("model m grain id tested amount >= {min} because '理由' as select id, amount from orders where amount is not null;")
+        format!("model m grain id tested amount >= {min} because 'reason' as select id, amount from orders where amount is not null;")
     };
     db.write(&model(10));
     let (code, out) = db.run();
@@ -105,7 +105,7 @@ fn failed_tested_contracts_undo_the_views() {
     let (code, out) = db.run();
     assert_eq!(code, 1, "{out}");
     assert!(
-        out.contains("満たしません") && out.contains("データベースは変えていません"),
+        out.contains("does not satisfy") && out.contains("the database was not changed"),
         "{out}"
     );
     assert_eq!(db.views(), "main.m");
@@ -119,7 +119,7 @@ fn other_objects_are_not_replaced() {
     db.sql("create view N as select 'mine' as x");
     let (code, out) = db.run();
     assert_eq!(code, 2, "{out}");
-    assert!(out.contains("上書きしません"), "{out}");
+    assert!(out.contains("it is not replaced"), "{out}");
     assert_eq!(db.sql("from n"), "mine");
     db.sql("drop view n; create table n as select 'table' as x");
     assert_eq!(db.run().0, 2);
@@ -131,7 +131,7 @@ fn other_objects_are_not_replaced() {
     fs::write(db.0.join("a.sqpt"), text).unwrap();
     let (code, out) = db.run();
     assert_eq!(code, 2, "{out}");
-    assert!(out.contains("同じ名前"), "{out}");
+    assert!(out.contains("the same name"), "{out}");
     assert_eq!(db.sql("select count(*) from orders"), "3");
 }
 
@@ -147,15 +147,15 @@ fn show_prints_rows_without_writing() {
     let (code, out) = show("n");
     assert_eq!(code, 0, "{out}");
     assert!(out.contains("  id | twice\n  ---+------\n  2  | 40\n"), "{out}");
-    assert!(!out.contains("証明済み"), "{out}");
+    assert!(!out.contains("proven"), "{out}");
     let (_, out) = show("notes");
     assert!(out.contains("b'c") && out.contains("NULL"), "{out}");
-    assert!(show("none").1.contains("（0行）"));
+    assert!(show("none").1.contains("(0 rows)"));
     assert_eq!(db.views(), "main.big");
 
     db.sql("insert into raw.orders select i, 50, 'a\nb' from range(10, 40) t(i)");
     let (_, out) = show("notes");
-    assert!(out.contains("先頭の 20 行だけ"), "{out}");
+    assert!(out.contains("only the first 20 rows"), "{out}");
     let (code, out) = show("x");
     assert_eq!(code, 2);
     assert!(out.contains("big, n, notes, none"), "{out}");
@@ -167,13 +167,13 @@ fn errors() {
     db.write(MODELS);
     for (args, want) in [
         (&["run"][..], "--database"),
-        (&["run", "--database"], "ファイルが必要"),
-        (&["run", "--database", "typo.db"], "typo.db がありません"),
-        (&["run", "--database", "a.sqpt"], "エラー"),
+        (&["run", "--database"], "--database needs a file"),
+        (&["run", "--database", "typo.db"], "typo.db does not exist"),
+        (&["run", "--database", "a.sqpt"], "error: "),
         (&["run", "--database", "t.db", "--schema", "nope"], "nope"),
-        (&["run", "--database", "t.db", "--dialect", "postgres"], "duckdb だけ"),
-        (&["run", "--database", "t.db", "--dialect", "all"], "check だけ"),
-        (&["show", "--database", "t.db"], "モデルの名前"),
+        (&["run", "--database", "t.db", "--dialect", "postgres"], "only duckdb"),
+        (&["run", "--database", "t.db", "--dialect", "all"], "only with check"),
+        (&["show", "--database", "t.db"], "the name of a model"),
         (&["show", "--database", "t.db", "--schema", "x", "n"], "--schema"),
         (&["build", "--database", "t.db"], "--database"),
     ] {
@@ -186,7 +186,7 @@ fn errors() {
     db.sql("drop table raw.orders");
     let (code, out) = db.run();
     assert_eq!(code, 2, "{out}");
-    assert!(out.contains("確かめられません") && out.contains("orders"), "{out}");
+    assert!(out.contains("cannot check") && out.contains("orders"), "{out}");
     // 未証明なら、データベースを開かない
     db.write("model m grain amount as select id, amount from orders;");
     let (code, out) = db.sqpt(&["run", "--database", "typo.db"]);
@@ -200,7 +200,7 @@ fn errors() {
         .output()
         .unwrap();
     assert_eq!(o.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&o.stderr).contains("`duckdb` コマンドが見つかりません"));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("cannot find the `duckdb` command"));
     assert_eq!(db.views(), "");
 }
 
@@ -219,7 +219,7 @@ fn materialized_models_become_tables() {
     for _ in 0..2 {
         let (code, out) = db.run();
         assert_eq!(code, 0, "{out}");
-        assert!(out.contains("テーブル big") && out.contains("ビュー n"), "{out}");
+        assert!(out.contains("table big") && out.contains("view n"), "{out}");
         assert_eq!((tables().as_str(), db.views().as_str()), ("big", "main.n"));
         assert_eq!(db.sql("from n"), "2,40");
     }
@@ -244,6 +244,6 @@ fn materialized_models_become_tables() {
     db.sql("delete from raw.orders where id = 5; drop view big; create table big as select 'mine' as x");
     let (code, out) = db.run();
     assert_eq!(code, 2, "{out}");
-    assert!(out.contains("テーブル big がすでにあり"), "{out}");
+    assert!(out.contains("table big already exists"), "{out}");
     assert_eq!((db.sql("from big").as_str(), tables().as_str()), ("mine", "big\nn"));
 }

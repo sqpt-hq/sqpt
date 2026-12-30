@@ -5,8 +5,6 @@ You write what must always be true before each query, and sqpt checks it without
 If a contract cannot be proven, you get a compile error and no SQL is written.
 It can also run the proven SQL on DuckDB, after checking that the real data matches your assumptions.
 
-Messages from the tool are currently in Japanese.
-
 ## Installation
 
 You need [Rust](https://www.rust-lang.org/tools/install). In a clone of this repository, run:

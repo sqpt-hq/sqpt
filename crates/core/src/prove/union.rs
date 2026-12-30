@@ -45,7 +45,7 @@ impl<'a> Union<'a> {
                 range: if float {
                     Range::any()
                 } else {
-                    parts().map(|c| c.range.clone()).reduce(Range::hull).expect("2つ以上")
+                    parts().map(|c| c.range.clone()).reduce(Range::hull).expect("two or more")
                 },
                 totals: vec![],
             }
@@ -117,7 +117,7 @@ impl<'a> Union<'a> {
                     None => {
                         overlap = true;
                         why.push(format!(
-                            "{}つ目と{}つ目の SELECT に、{names} が同じ行があるかもしれません",
+                            "SELECT {} and SELECT {} may return rows with the same {names}",
                             a + 1,
                             b + 1
                         ));
@@ -127,7 +127,7 @@ impl<'a> Union<'a> {
         }
         if overlap {
             why.push(
-                "どの SELECT の行かを表す列（`'store' as channel` のように、SELECT ごとに違う定数）を加え、grain に含めると区別できます"
+                "to tell them apart, add a column that shows which SELECT a row comes from (a different constant in each SELECT, such as `'store' as channel`), and include it in the grain"
                     .into(),
             );
         }
@@ -135,7 +135,7 @@ impl<'a> Union<'a> {
     }
 
     fn in_part(&self, k: usize, why: Vec<String>) -> Vec<String> {
-        why.into_iter().map(|w| format!("{}つ目の SELECT: {w}", k + 1)).collect()
+        why.into_iter().map(|w| format!("SELECT {}: {w}", k + 1)).collect()
     }
 
     /// 浮動小数の列に、ほかの型の値をつないでいるか。つなぐと値が変わりうるので、大小を元の値で確かめられない
@@ -152,7 +152,7 @@ impl<'a> Union<'a> {
             ClaimKind::Grain(g) => return self.grain(g).map_or_else(Outcome::Unproven, Outcome::Proven),
             ClaimKind::SumEq(_, t, _) => {
                 return Outcome::Unproven(vec![format!(
-                    "union でつないだ結果の合計は、`{}` だけの合計とは比べられません",
+                    "the total of a union cannot be compared with the total of `{}` alone",
                     self.p.rels[*t].name
                 )]);
             }
@@ -165,7 +165,7 @@ impl<'a> Union<'a> {
         }
         if let Some((_, c)) = used.iter().flat_map(Expr::columns).find(|(_, c)| self.converted(*c)) {
             return Outcome::Unproven(vec![format!(
-                "列 `{}` は、union で浮動小数に変換される値があるので、値についての条件を証明しません",
+                "the union converts some values of column `{}` to floating point, so sqpt does not prove conditions on its values",
                 self.cols[c].name
             )]);
         }
@@ -180,7 +180,7 @@ impl<'a> Union<'a> {
             match p.claim(kind) {
                 Outcome::Proven(d) => deps.extend(d),
                 Outcome::Unproven(w) => why.extend(self.in_part(k, w)),
-                Outcome::Tested => unreachable!("呼び出す前に除いてある"),
+                Outcome::Tested => unreachable!("removed before the call"),
             }
         }
         if why.is_empty() {
