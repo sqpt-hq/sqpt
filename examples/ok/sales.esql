@@ -1,0 +1,16 @@
+source orders from raw.orders (
+  order_id    int not null,
+  customer_id int not null,
+  amount      int not null check (amount >= 0)
+)
+grain order_id;
+
+model customer_sales
+grain customer_id
+ensures customer_id is not null
+ensures total >= 0
+ensures sum(total) = sum(orders.amount)
+as
+select customer_id, sum(amount) as total
+from orders
+group by customer_id;

@@ -1,0 +1,15 @@
+[workspace]
+resolver = "3"
+members = ["crates/syntax", "crates/core", "crates/cli", "crates/testing"]
+# testing は DuckDB をビルドするので、普段の cargo build / test では対象にしない
+default-members = ["crates/syntax", "crates/core", "crates/cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+ensuresql-syntax = { path = "crates/syntax" }
+ensuresql-core = { path = "crates/core" }

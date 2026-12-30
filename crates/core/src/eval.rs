@@ -1,0 +1,404 @@
+//! 小さなデータでクエリを実行する評価器。反例探索とランダム試験に使う。
+//! DuckDB と結果が合うことは、ランダム試験で確かめる。
+
+use crate::ir::*;
+use ensuresql_syntax::Dec;
+use ensuresql_syntax::ast::{AggFunc, BinOp, JoinKind};
+use std::cmp::Ordering;
+use std::collections::{HashMap, HashSet};
+use std::fmt;
+
+#[derive(Debug, Clone, Copy)]
+pub struct Float(pub f64);
+
+impl PartialEq for Float {
+    fn eq(&self, o: &Float) -> bool {
+        self.key() == o.key()
+    }
+}
+impl Eq for Float {}
+impl std::hash::Hash for Float {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        self.key().hash(h)
+    }
+}
+impl Float {
+    fn key(self) -> u64 {
+        if self.0 == 0.0 { 0 } else { self.0.to_bits() }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum Value {
+    Null,
+    Num(Dec),
+    Float(Float),
+    Text(String),
+    Date(String),
+    Bool(bool),
+}
+
+// `coalesce(浮動小数, 1.0)` のように、浮動小数の列に小数の値が混ざることがある。同じ数なら等しいとみなす
+impl PartialEq for Value {
+    fn eq(&self, o: &Value) -> bool {
+        match (self, o) {
+            (Value::Null, Value::Null) => true,
+            (Value::Num(a), Value::Num(b)) => a == b,
+            (Value::Float(a), Value::Float(b)) => a == b,
+            (Value::Num(d), Value::Float(f)) | (Value::Float(f), Value::Num(d)) => Float(d.to_f64()) == *f,
+            (Value::Text(a), Value::Text(b)) | (Value::Date(a), Value::Date(b)) => a == b,
+            (Value::Bool(a), Value::Bool(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+impl Eq for Value {}
+impl std::hash::Hash for Value {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        match self {
+            Value::Null => 0u8.hash(h),
+            Value::Num(d) => Float(d.to_f64()).hash(h),
+            Value::Float(f) => f.hash(h),
+            Value::Text(s) | Value::Date(s) => s.hash(h),
+            Value::Bool(b) => b.hash(h),
+        }
+    }
+}
+
+impl fmt::Display for Value {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Value::Null => write!(f, "NULL"),
+            Value::Num(d) => write!(f, "{d}"),
+            Value::Float(x) => write!(f, "{}", x.0),
+            Value::Text(s) => write!(f, "'{s}'"),
+            Value::Date(s) => write!(f, "{s}"),
+            Value::Bool(b) => write!(f, "{b}"),
+        }
+    }
+}
+
+pub type Row = Vec<Value>;
+/// 表ごとの行。まだ計算していない表は None
+pub type Db = Vec<Option<Vec<Row>>>;
+
+/// 結合の途中の行数の上限。結合を重ねると行が膨らみ、時間がかかりすぎる
+const MAX_ROWS: usize = 2000;
+
+/// 桁あふれ、0除算、行の増えすぎ。このデータでの評価をあきらめる
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GiveUp;
+type R<T> = Result<T, GiveUp>;
+
+fn compare(a: &Value, b: &Value) -> Option<Ordering> {
+    let f = |v: &Value| match v {
+        Value::Num(d) => d.to_f64(),
+        Value::Float(x) => x.0,
+        _ => f64::NAN,
+    };
+    match (a, b) {
+        (Value::Null, _) | (_, Value::Null) => None,
+        (Value::Num(a), Value::Num(b)) => Some(a.cmp(b)),
+        (Value::Float(_), _) | (_, Value::Float(_)) => f(a).partial_cmp(&f(b)),
+        (Value::Text(a), Value::Text(b)) | (Value::Date(a), Value::Date(b)) => Some(a.cmp(b)),
+        (Value::Bool(a), Value::Bool(b)) => Some(a.cmp(b)),
+        _ => unreachable!("型検査済み"),
+    }
+}
+
+fn truth(b: Option<bool>) -> Value {
+    b.map_or(Value::Null, Value::Bool)
+}
+
+fn as_bool(v: Value) -> Option<bool> {
+    if let Value::Bool(b) = v { Some(b) } else { None }
+}
+
+fn cmp_op(op: BinOp, a: &Value, b: &Value) -> Option<bool> {
+    let o = compare(a, b)?;
+    Some(match op {
+        BinOp::Eq => o.is_eq(),
+        BinOp::Ne => o.is_ne(),
+        BinOp::Lt => o.is_lt(),
+        BinOp::Le => o.is_le(),
+        BinOp::Gt => o.is_gt(),
+        BinOp::Ge => o.is_ge(),
+        _ => unreachable!(),
+    })
+}
+
+fn and(a: Option<bool>, b: Option<bool>) -> Option<bool> {
+    match (a, b) {
+        (Some(false), _) | (_, Some(false)) => Some(false),
+        (Some(true), Some(true)) => Some(true),
+        _ => None,
+    }
+}
+
+fn or(a: Option<bool>, b: Option<bool>) -> Option<bool> {
+    and(a.map(|x| !x), b.map(|x| !x)).map(|x| !x)
+}
+
+fn arith(op: BinOp, a: Value, b: Value) -> R<Value> {
+    let f = |v: &Value| match v {
+        Value::Num(d) => d.to_f64(),
+        Value::Float(x) => x.0,
+        _ => unreachable!(),
+    };
+    if a == Value::Null || b == Value::Null {
+        return Ok(Value::Null);
+    }
+    if let (Value::Num(x), Value::Num(y)) = (&a, &b)
+        && op != BinOp::Div
+    {
+        let r = match op {
+            BinOp::Add => x.add(*y),
+            BinOp::Sub => x.sub(*y),
+            _ => x.mul(*y),
+        };
+        return r.map(Value::Num).ok_or(GiveUp);
+    }
+    let (x, y) = (f(&a), f(&b));
+    if op == BinOp::Div && y == 0.0 {
+        return Err(GiveUp);
+    }
+    Ok(Value::Float(Float(match op {
+        BinOp::Add => x + y,
+        BinOp::Sub => x - y,
+        BinOp::Mul => x * y,
+        _ => x / y,
+    })))
+}
+
+/// 評価する場所。`group` があれば集計関数をその行の集まりで計算する
+struct Env<'a> {
+    row: &'a [&'a Row],
+    group: Option<&'a [Vec<&'a Row>]>,
+}
+
+fn eval(e: &Expr, env: &Env) -> R<Value> {
+    let ev = |x: &Expr| eval(x, env);
+    let tri = |x: &Expr| eval(x, env).map(as_bool);
+    Ok(match e {
+        Expr::Col(t, c) => env.row[*t][*c].clone(),
+        Expr::Num { value, .. } => Value::Num(*value),
+        Expr::Str(s) => Value::Text(s.clone()),
+        Expr::Date(s) => Value::Date(s.clone()),
+        Expr::Bool(b) => Value::Bool(*b),
+        Expr::Null => Value::Null,
+        Expr::Neg(x) => match ev(x)? {
+            Value::Num(d) => Value::Num(d.neg().ok_or(GiveUp)?),
+            Value::Float(f) => Value::Float(Float(-f.0)),
+            v => v,
+        },
+        Expr::Not(x) => truth(tri(x)?.map(|b| !b)),
+        Expr::Bin(BinOp::And, a, b) => truth(and(tri(a)?, tri(b)?)),
+        Expr::Bin(BinOp::Or, a, b) => truth(or(tri(a)?, tri(b)?)),
+        Expr::Bin(op, a, b) if op.is_comparison() => truth(cmp_op(*op, &ev(a)?, &ev(b)?)),
+        Expr::Bin(op, a, b) => arith(*op, ev(a)?, ev(b)?)?,
+        Expr::IsNull(x, n) => Value::Bool((ev(x)? == Value::Null) != *n),
+        Expr::In(x, l, n) => {
+            let v = ev(x)?;
+            let mut r = Some(false);
+            for i in l {
+                r = or(r, cmp_op(BinOp::Eq, &v, &ev(i)?));
+            }
+            truth(r.map(|b| b != *n))
+        }
+        Expr::Between(x, a, b, n) => {
+            let v = ev(x)?;
+            let r = and(cmp_op(BinOp::Ge, &v, &ev(a)?), cmp_op(BinOp::Le, &v, &ev(b)?));
+            truth(r.map(|b| b != *n))
+        }
+        Expr::Coalesce(l) => {
+            for x in l {
+                let v = ev(x)?;
+                if v != Value::Null {
+                    return Ok(v);
+                }
+            }
+            Value::Null
+        }
+        Expr::Case(w, els) => {
+            for (c, v) in w {
+                if tri(c)? == Some(true) {
+                    return ev(v);
+                }
+            }
+            els.as_ref().map_or(Ok(Value::Null), |x| ev(x))?
+        }
+        Expr::Agg(f, distinct, arg) => {
+            let rows = env.group.expect("集計関数は集計クエリの中だけ");
+            let Some(arg) = arg else {
+                return Ok(Value::Num(Dec::int(rows.len() as i64)));
+            };
+            let mut vals = vec![];
+            for r in rows {
+                let v = eval(arg, &Env { row: r, group: None })?;
+                if v != Value::Null {
+                    vals.push(v);
+                }
+            }
+            if *distinct {
+                let mut seen = HashSet::new();
+                vals.retain(|v| seen.insert(v.clone()));
+            }
+            if *f == AggFunc::Count {
+                return Ok(Value::Num(Dec::int(vals.len() as i64)));
+            }
+            let n = vals.len();
+            let pick = |want: Ordering| {
+                vals.iter()
+                    .cloned()
+                    .reduce(|a, b| if compare(&b, &a) == Some(want) { b } else { a })
+                    .unwrap_or(Value::Null)
+            };
+            match f {
+                AggFunc::Min => pick(Ordering::Less),
+                AggFunc::Max => pick(Ordering::Greater),
+                _ => {
+                    let sum = vals
+                        .iter()
+                        .cloned()
+                        .map(Ok)
+                        .reduce(|a, b| arith(BinOp::Add, a?, b?))
+                        .unwrap_or(Ok(Value::Null))?;
+                    if *f == AggFunc::Avg && n > 0 {
+                        arith(BinOp::Div, sum, Value::Num(Dec::int(n as i64)))?
+                    } else {
+                        sum
+                    }
+                }
+            }
+        }
+    })
+}
+
+/// CTE / モデルを1つ計算する
+fn run(p: &Program, db: &Db, q: &Query) -> R<Vec<Row>> {
+    let nulls: Vec<Row> = q.tables.iter().map(|t| vec![Value::Null; p.rels[t.rel].cols.len()]).collect();
+    let mut rows: Vec<Vec<&Row>> = vec![vec![]];
+    for (i, t) in q.tables.iter().enumerate() {
+        let right = db[t.rel].as_ref().expect("依存順に計算する");
+        let mut next = vec![];
+        for l in &rows {
+            let mut matched = false;
+            for r in right {
+                let mut row = l.clone();
+                row.push(r);
+                let ok = match &t.on {
+                    None => true,
+                    Some(on) => as_bool(eval(on, &Env { row: &row, group: None })?) == Some(true),
+                };
+                if ok {
+                    matched = true;
+                    next.push(row);
+                }
+            }
+            if !matched && t.join == Some(JoinKind::Left) {
+                let mut row = l.clone();
+                row.push(&nulls[i]);
+                next.push(row);
+            }
+            if next.len() > MAX_ROWS {
+                return Err(GiveUp);
+            }
+        }
+        rows = next;
+    }
+    if let Some(w) = &q.where_ {
+        let mut kept = vec![];
+        for r in rows {
+            if as_bool(eval(w, &Env { row: &r, group: None })?) == Some(true) {
+                kept.push(r);
+            }
+        }
+        rows = kept;
+    }
+    let mut out = vec![];
+    if q.is_aggregate() {
+        let mut groups: Vec<Vec<Vec<&Row>>> = vec![];
+        if q.group_by.is_empty() {
+            groups.push(rows);
+        } else {
+            let mut index: HashMap<Row, usize> = HashMap::new();
+            for r in rows {
+                let key = q
+                    .group_by
+                    .iter()
+                    .map(|k| eval(k, &Env { row: &r, group: None }))
+                    .collect::<R<Row>>()?;
+                let g = *index.entry(key).or_insert_with(|| {
+                    groups.push(vec![]);
+                    groups.len() - 1
+                });
+                groups[g].push(r);
+            }
+        }
+        for g in &groups {
+            let env = Env {
+                row: g.first().map_or(&[], |r| &r[..]),
+                group: Some(g),
+            };
+            if let Some(h) = &q.having
+                && as_bool(eval(h, &env)?) != Some(true)
+            {
+                continue;
+            }
+            out.push(q.items.iter().map(|e| eval(e, &env)).collect::<R<Row>>()?);
+        }
+    } else {
+        for r in &rows {
+            let env = Env { row: r, group: None };
+            out.push(q.items.iter().map(|e| eval(e, &env)).collect::<R<Row>>()?);
+        }
+    }
+    if q.distinct {
+        let mut seen = HashSet::new();
+        out.retain(|r| seen.insert(r.clone()));
+    }
+    Ok(out)
+}
+
+/// source のデータから `rels`（依存順）を計算する
+pub fn compute(p: &Program, db: &mut Db, rels: &[RelId]) -> R<()> {
+    for r in rels {
+        if let Some(q) = p.rels[*r].query() {
+            db[*r] = Some(run(p, db, q)?);
+        }
+    }
+    Ok(())
+}
+
+/// 列の合計。NULL でない値がなければ NULL
+pub fn total(db: &Db, r: RelId, c: usize) -> R<Value> {
+    let rows = db[r].as_ref().expect("計算済み");
+    rows.iter()
+        .map(|r| r[c].clone())
+        .filter(|v| *v != Value::Null)
+        .map(Ok)
+        .reduce(|a, b| arith(BinOp::Add, a?, b?))
+        .unwrap_or(Ok(Value::Null))
+}
+
+/// 契約がこのデータで成り立つか
+pub fn holds(db: &Db, r: RelId, kind: &ClaimKind) -> R<bool> {
+    let rows = db[r].as_ref().expect("計算済み");
+    Ok(match kind {
+        ClaimKind::Grain(g) => {
+            let mut seen = HashSet::new();
+            rows.iter().all(|r| seen.insert(g.iter().map(|c| &r[*c]).collect::<Vec<_>>()))
+        }
+        ClaimKind::NotNull(c) => rows.iter().all(|r| r[*c] != Value::Null),
+        ClaimKind::Cmp(c, op, v) => rows.iter().all(|r| cmp_op(*op, &r[*c], &Value::Num(*v)) != Some(false)),
+        ClaimKind::Row(e) => {
+            for r in rows {
+                if as_bool(eval(e, &Env { row: &[r], group: None })?) == Some(false) {
+                    return Ok(false);
+                }
+            }
+            true
+        }
+        ClaimKind::SumEq(c, t, j) => total(db, r, *c)? == total(db, *t, *j)?,
+    })
+}

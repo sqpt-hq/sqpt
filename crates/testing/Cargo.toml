@@ -1,0 +1,11 @@
+[package]
+name = "ensuresql-testing"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ensuresql-syntax.workspace = true
+ensuresql-core.workspace = true
+duckdb = { version = "1.20001.0", features = ["bundled"] }

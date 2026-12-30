@@ -1,0 +1,375 @@
+//! ランダムな source / CTE / モデルと契約を、この言語の文章として作る。
+//! 構文解析から証明まで、利用者と同じ経路を通すため。
+
+use ensuresql_core::ir::*;
+use ensuresql_core::search::Rng;
+use ensuresql_syntax::ast::Type;
+
+#[derive(Clone)]
+struct Table {
+    name: String,
+    cols: Vec<(String, Type)>,
+    /// 合計の契約の相手にできる、上流の表
+    bases: Vec<(String, String)>,
+}
+
+type Column = (String, Type);
+
+struct Gen<'a> {
+    rng: &'a mut Rng,
+}
+
+pub fn program(rng: &mut Rng) -> (String, Program) {
+    let mut g = Gen { rng };
+    let mut text = String::new();
+    let mut tables = vec![];
+    for i in 0..2 + g.rng.below(2) {
+        let (t, s) = g.source(i);
+        tables.push(t);
+        text += &s;
+    }
+    for i in 0..1 + g.rng.below(2) {
+        let (t, s) = g.model(i, &tables);
+        // 2段目は1段目のモデルを使いやすくする
+        tables.insert(0, t);
+        text += &s;
+    }
+    let items = ensuresql_syntax::parse(0, &text).unwrap_or_else(|e| panic!("{text}\n{e:?}"));
+    let mut p = ensuresql_core::resolve(items).unwrap_or_else(|e| panic!("{text}\n{e:?}"));
+    // grain は1つしか書けないので、1〜2列の組をすべて追加して一度に確かめる
+    for rel in p.rels.iter_mut().filter(|r| r.query().is_some()) {
+        let n = rel.cols.len();
+        for i in 0..n {
+            for j in i..n {
+                let g = if i == j { vec![i] } else { vec![i, j] };
+                rel.claims.push(Claim {
+                    kind: ClaimKind::Grain(g),
+                    tested: None,
+                    span: rel.span,
+                });
+            }
+        }
+    }
+    (text, p)
+}
+
+impl Gen<'_> {
+    fn ty(&mut self) -> Type {
+        match self.rng.below(20) {
+            0..14 => Type::Int,
+            14 | 15 => Type::Decimal,
+            16 | 17 => Type::Text,
+            18 => Type::Date,
+            _ => Type::Bool,
+        }
+    }
+
+    fn num(&mut self) -> String {
+        self.rng.pick(&["-2", "-1", "0", "0", "1", "1", "2", "3"]).to_string()
+    }
+
+    fn constant(&mut self, ty: Type) -> String {
+        match ty {
+            Type::Int => self.num(),
+            Type::Decimal | Type::Float => self.rng.pick(&["-1.5", "-1", "0", "0.5", "1.0", "2"]).to_string(),
+            Type::Text => self.rng.pick(&["'a'", "'b'", "''"]).to_string(),
+            Type::Date => self.rng.pick(&["date '2024-01-01'", "date '2024-01-02'"]).to_string(),
+            Type::Bool => self.rng.pick(&["true", "false"]).to_string(),
+        }
+    }
+
+    fn cmp(&mut self) -> &'static str {
+        self.rng.pick(&["=", "=", "=", ">", ">=", ">=", "<", "<=", "<>"])
+    }
+
+    fn source(&mut self, i: usize) -> (Table, String) {
+        let cols: Vec<Column> = (0..2 + self.rng.below(3))
+            .map(|c| (format!("c{c}"), if c == 0 { Type::Int } else { self.ty() }))
+            .collect();
+        let defs: Vec<String> = cols
+            .iter()
+            .map(|(n, t)| {
+                let mut s = format!("{n} {}", t.name());
+                if self.rng.chance(45) {
+                    s += " not null";
+                }
+                if self.rng.chance(35) {
+                    s += &match self.rng.below(6) {
+                        0 => format!(" check ({n} is not null)"),
+                        1 if t.is_numeric() => format!(" check ({n} between {} and 3)", self.num()),
+                        2 => format!(" check ({n} = {} or {n} >= {})", self.constant(*t), self.constant(*t)),
+                        _ => {
+                            let op = *self.rng.pick(&[">=", ">", "<=", "<>"]);
+                            // 満たす値がなくならないように、数値の下限は小さめにする
+                            let v = if t.is_numeric() {
+                                self.rng.pick(&["-2", "-1", "0"]).to_string()
+                            } else {
+                                self.constant(*t)
+                            };
+                            format!(" check ({n} {op} {v})")
+                        }
+                    };
+                }
+                s
+            })
+            .collect();
+        let grain = match self.rng.below(10) {
+            0 => "unknown".to_string(),
+            1..7 => "c0".into(),
+            7 => "c1".into(),
+            _ => "c0, c1".into(),
+        };
+        let name = format!("s{i}");
+        let text = format!("source {name} from raw.t{i} ({}) grain {grain};\n", defs.join(", "));
+        (Table { name, cols, bases: vec![] }, text)
+    }
+
+    fn model(&mut self, i: usize, tables: &[Table]) -> (Table, String) {
+        let mut scope = tables.to_vec();
+        let mut ctes = vec![];
+        for c in 0..self.rng.below(3) {
+            // 名前は、どのモデルでも同じにする（取り違えを見つけるため）
+            let (t, contract, sql) = self.select(format!("x{c}"), &scope);
+            ctes.push(format!("{} {contract} as ({sql})", t.name));
+            scope.insert(0, t);
+        }
+        let (mut t, contract, sql) = self.select(format!("m{i}"), &scope);
+        t.bases.retain(|(b, _)| !b.starts_with('x'));
+        let with = if ctes.is_empty() {
+            String::new()
+        } else {
+            format!("with {} ", ctes.join(", "))
+        };
+        let text = format!("model {} {contract} as {with}{sql};\n", t.name);
+        (t, text)
+    }
+
+    fn column(&mut self, cols: &[Column], ty: Option<Type>) -> Option<Column> {
+        let c: Vec<_> = cols.iter().filter(|c| ty.is_none_or(|t| t == c.1)).cloned().collect();
+        if c.is_empty() { None } else { Some(self.rng.pick(&c).clone()) }
+    }
+
+    /// 列に対する簡単な条件
+    fn condition(&mut self, cols: &[Column]) -> String {
+        let (c, t) = self.column(cols, None).unwrap();
+        match self.rng.below(12) {
+            0 => format!("{c} is not null"),
+            1 => format!("{c} is null"),
+            2 => format!("({} or {})", self.condition(cols), self.condition(cols)),
+            3 => format!("not ({})", self.condition(cols)),
+            4 => format!("{c} in ({}, {})", self.constant(t), self.constant(t)),
+            5 if t.is_numeric() => format!("{c} between {} and {}", self.constant(t), self.constant(t)),
+            6 | 7 => {
+                let (d, _) = self.column(cols, Some(t)).unwrap();
+                format!("{c} {} {d}", self.cmp())
+            }
+            _ => format!("{c} {} {}", self.cmp(), self.constant(t)),
+        }
+    }
+
+    fn value(&mut self, cols: &[Column]) -> Column {
+        let (c, t) = self.column(cols, None).unwrap();
+        match self.rng.below(12) {
+            0 => (format!("coalesce({c}, {})", self.constant(t)), t),
+            1 if t == Type::Int => (format!("{c} + {}", self.num()), t),
+            2 if t == Type::Int => {
+                let (d, _) = self.column(cols, Some(t)).unwrap();
+                (format!("{c} {} {d}", self.rng.pick(&["+", "-", "*"])), t)
+            }
+            3 if t == Type::Int => {
+                let els = if self.rng.chance(60) {
+                    format!(" else {}", self.num())
+                } else {
+                    String::new()
+                };
+                (
+                    format!(
+                        "case when {} then {} when {} then {c}{els} end",
+                        self.condition(cols),
+                        self.num(),
+                        self.condition(cols)
+                    ),
+                    t,
+                )
+            }
+            4 if t == Type::Int => (format!("-{c}"), t),
+            5 if t.is_numeric() => (format!("{c} / 2"), Type::Float),
+            _ => (c, t),
+        }
+    }
+
+    fn select(&mut self, name: String, scope: &[Table]) -> (Table, String, String) {
+        let n = *self.rng.pick(&[1, 1, 2, 2, 2, 3]);
+        let mut from = String::new();
+        let mut cols: Vec<Column> = vec![];
+        let mut head = None;
+        let mut last: Vec<Column> = vec![];
+        for i in 0..n {
+            // 先頭（いちばん新しい表）を多めに使う
+            let k = if self.rng.chance(40) { 0 } else { self.rng.below(scope.len()) };
+            let t = scope[k].clone();
+            let alias = format!("t{i}");
+            let mine: Vec<Column> = t.cols.iter().map(|(c, ty)| (format!("{alias}.{c}"), *ty)).collect();
+            if i == 0 {
+                from = format!("from {} {alias}", t.name);
+                head = Some(t);
+            } else {
+                let kind = *self.rng.pick(&["join", "left join", "left join", "left join", "cross join"]);
+                from += &format!(" {kind} {} {alias}", t.name);
+                if kind != "cross join" {
+                    let mut on = vec![];
+                    for _ in 0..1 + self.rng.below(3) {
+                        // 右側の先頭の列（grain であることが多い）を結び付ける
+                        let right = if self.rng.chance(60) {
+                            mine[0].clone()
+                        } else {
+                            self.rng.pick(&mine).clone()
+                        };
+                        let all: Vec<Column> = cols.iter().chain(&mine).cloned().collect();
+                        on.push(match self.rng.below(10) {
+                            0 => format!("{} = {}", right.0, self.constant(right.1)),
+                            1 => format!("{} = {}", right.0, self.column(&mine, Some(right.1)).unwrap().0),
+                            2 => self.condition(&all),
+                            3 => self.condition(&cols),
+                            _ => match self.column(&cols, Some(right.1)) {
+                                Some(l) => format!("{} = {}", l.0, right.0),
+                                None => self.condition(&all),
+                            },
+                        });
+                    }
+                    from += &format!(" on {}", on.join(" and "));
+                }
+            }
+            last = mine.clone();
+            cols.extend(mine);
+        }
+        let head = head.unwrap();
+        if self.rng.chance(35) {
+            from += &format!(" where {}", self.condition(&cols));
+            if self.rng.chance(40) {
+                from += &format!(" and {}", self.condition(&cols));
+            }
+        }
+        // 結合した側の列だけを選ぶ形も作る
+        let usable = if self.rng.chance(25) { last } else { cols.clone() };
+        let mut items: Vec<Column> = vec![];
+        let mut distinct = "";
+        let mut tail = String::new();
+        let shape = self.rng.below(10);
+        let numeric: Vec<Column> = cols.iter().filter(|c| c.1.is_numeric()).cloned().collect();
+        let head_numeric: Vec<Column> = numeric.iter().filter(|c| c.0.starts_with("t0.")).cloned().collect();
+        let agg = |g: &mut Self| -> Column {
+            let pool = if !head_numeric.is_empty() && g.rng.chance(60) {
+                &head_numeric
+            } else {
+                &numeric
+            };
+            let Some((c, t)) = g.column(pool, None) else {
+                return ("count(*)".into(), Type::Int);
+            };
+            match g.rng.below(9) {
+                0 => ("count(*)".into(), Type::Int),
+                1 => (format!("count({c})"), Type::Int),
+                2 => (format!("count(distinct {c})"), Type::Int),
+                3 => (format!("min({c})"), t),
+                4 => (format!("max({c})"), t),
+                5 => (format!("avg({c})"), Type::Float),
+                6 => (format!("sum(distinct {c})"), t),
+                _ => (format!("sum({c})"), t),
+            }
+        };
+        match shape {
+            0..4 => {
+                for _ in 0..1 + self.rng.below(3) {
+                    items.push(self.value(&usable));
+                }
+            }
+            4 | 5 => {
+                distinct = "distinct ";
+                for _ in 0..1 + self.rng.below(3) {
+                    items.push(self.value(&usable));
+                }
+            }
+            6 => {
+                for _ in 0..1 + self.rng.below(2) {
+                    items.push(agg(self));
+                }
+            }
+            _ => {
+                let mut keys = vec![];
+                for _ in 0..1 + self.rng.below(2) {
+                    let k = self.value(&usable);
+                    if k.0.starts_with('t') || k.0.starts_with("coalesce") {
+                        keys.push(k);
+                    }
+                }
+                if keys.is_empty() {
+                    keys.push(self.column(&usable, None).unwrap());
+                }
+                tail = format!(" group by {}", keys.iter().map(|k| k.0.as_str()).collect::<Vec<_>>().join(", "));
+                items.extend(keys.iter().filter(|_| self.rng.chance(85)).cloned().collect::<Vec<_>>());
+                for _ in 0..1 + self.rng.below(2) {
+                    items.push(agg(self));
+                }
+                if self.rng.chance(20) {
+                    let (a, t) = agg(self);
+                    tail += &format!(" having {a} {} {}", self.cmp(), self.constant(t));
+                }
+                if self.rng.chance(15) {
+                    distinct = "distinct ";
+                }
+            }
+        }
+        let out: Vec<Column> = items.iter().enumerate().map(|(i, (_, t))| (format!("c{i}"), *t)).collect();
+        let sql = format!(
+            "select {distinct}{} {from}{tail}",
+            items
+                .iter()
+                .enumerate()
+                .map(|(i, (e, _))| format!("{e} as c{i}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        let mut bases = head.bases.clone();
+        bases.extend(
+            head.cols
+                .iter()
+                .filter(|c| matches!(c.1, Type::Int | Type::Decimal))
+                .map(|c| (head.name.clone(), c.0.clone())),
+        );
+        let contract = self.contract(&out, &bases);
+        (Table { name, cols: out, bases }, contract, sql)
+    }
+
+    fn contract(&mut self, out: &[Column], bases: &[(String, String)]) -> String {
+        let mut g = self.rng.pick(out).0.clone();
+        if out.len() > 1 && self.rng.chance(30) {
+            g = "c0, c1".into();
+        }
+        let mut s = format!("grain {g}");
+        if self.rng.chance(20) {
+            s += " tested because 'random'";
+        }
+        for (c, t) in out {
+            let mut claims = vec![format!("{c} is not null")];
+            if t.is_numeric() {
+                for _ in 0..2 {
+                    claims.push(format!("{c} {} {}", self.rng.pick(&[">=", ">=", ">", "<=", "<", "="]), self.num()));
+                }
+            }
+            if matches!(t, Type::Int | Type::Decimal) {
+                for (b, bc) in bases {
+                    claims.push(format!("sum({c}) = sum({b}.{bc})"));
+                }
+            }
+            for x in claims {
+                s += &if self.rng.chance(6) {
+                    format!(" tested {x} because 'random'")
+                } else {
+                    format!(" ensures {x}")
+                };
+            }
+        }
+        s
+    }
+}

@@ -1,0 +1,679 @@
+//! 名前解決と型検査。
+
+use crate::ir::*;
+use ensuresql_syntax::ast::{self, BinOp, ExprKind, Item, Type};
+use ensuresql_syntax::{Diagnostic, Result, Span};
+use std::collections::{HashMap, HashSet};
+
+/// 全ファイルの宣言を解決し、依存順に並べる。
+pub fn resolve(items: Vec<Item>) -> std::result::Result<Program, Vec<Diagnostic>> {
+    let mut errors = vec![];
+    let mut names: HashMap<String, usize> = HashMap::new();
+    for (i, it) in items.iter().enumerate() {
+        let n = item_name(it);
+        if names.contains_key(&n.name) {
+            errors.push(Diagnostic::new(n.span, format!("`{}` は2回宣言されています", n.name)));
+        } else {
+            names.insert(n.name.clone(), i);
+        }
+    }
+    // 引用符なしの実テーブル名。CTE やビューの名前と重なると、別の表を読んでしまう
+    let bare: HashSet<String> = items
+        .iter()
+        .filter_map(|it| match it {
+            Item::Source(s) if s.table.len() == 1 => Some(s.table[0].name.clone()),
+            _ => None,
+        })
+        .collect();
+    for it in &items {
+        let Item::Model(m) = it else { continue };
+        for s in &items {
+            if let Item::Source(s) = s {
+                let own = s.table.last().unwrap().name == m.name.name;
+                if own && (s.table.len() == 1 || s.table[s.table.len() - 2].name == "main") {
+                    errors.push(Diagnostic::new(
+                        m.name.span,
+                        format!(
+                            "model `{}` は、source `{}` の実テーブルと同じ名前です。出力するビューと衝突します",
+                            m.name.name, s.name.name
+                        ),
+                    ));
+                }
+            }
+        }
+        for c in &m.query.ctes {
+            if names.contains_key(&c.name.name) || bare.contains(&c.name.name) {
+                errors.push(Diagnostic::new(
+                    c.name.span,
+                    format!("CTE `{}` は、source / model / 実テーブルと同じ名前です", c.name.name),
+                ));
+            }
+        }
+    }
+
+    let mut b = Builder {
+        items: &items,
+        names,
+        program: Program::default(),
+        state: vec![State::New; items.len()],
+        errors,
+        path: vec![],
+    };
+    for i in 0..items.len() {
+        b.visit(i);
+    }
+    if b.errors.is_empty() { Ok(b.program) } else { Err(b.errors) }
+}
+
+fn item_name(it: &Item) -> &ast::Ident {
+    match it {
+        Item::Source(s) => &s.name,
+        Item::Model(m) => &m.name,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum State {
+    New,
+    Visiting,
+    Done(RelId),
+    Failed,
+}
+
+struct Builder<'a> {
+    items: &'a [Item],
+    names: HashMap<String, usize>,
+    program: Program,
+    state: Vec<State>,
+    errors: Vec<Diagnostic>,
+    path: Vec<usize>,
+}
+
+impl Builder<'_> {
+    fn visit(&mut self, i: usize) {
+        if self.state[i] != State::New {
+            return;
+        }
+        self.state[i] = State::Visiting;
+        self.path.push(i);
+        let items = self.items;
+        let r = match &items[i] {
+            Item::Source(s) => self.source(s),
+            Item::Model(m) => self.model(m),
+        };
+        self.path.pop();
+        self.state[i] = match r {
+            Ok(id) => State::Done(id),
+            Err(Some(d)) => {
+                self.errors.push(d);
+                State::Failed
+            }
+            Err(None) => State::Failed,
+        };
+    }
+
+    /// 名前から参照先を探す。参照先が既に失敗していれば Err(None)（同じ原因のエラーを重ねない）
+    fn lookup(&mut self, n: &ast::Ident, ctes: &[RelId]) -> std::result::Result<RelId, Option<Diagnostic>> {
+        if let Some(c) = ctes.iter().find(|c| self.program.rels[**c].name == n.name) {
+            return Ok(*c);
+        }
+        let Some(&i) = self.names.get(&n.name) else {
+            return Err(Some(Diagnostic::new(
+                n.span,
+                format!("`{}` という source / model / CTE はありません", n.name),
+            )));
+        };
+        if self.state[i] == State::Visiting {
+            let from = self.path.iter().position(|p| *p == i).unwrap();
+            let mut names: Vec<_> = self.path[from..].iter().map(|p| item_name(&self.items[*p]).name.as_str()).collect();
+            names.push(&n.name);
+            return Err(Some(Diagnostic::new(
+                n.span,
+                format!("参照が循環しています: {}", names.join(" → ")),
+            )));
+        }
+        self.visit(i);
+        match self.state[i] {
+            State::Done(id) => Ok(id),
+            _ => Err(None),
+        }
+    }
+
+    fn source(&mut self, s: &ast::Source) -> std::result::Result<RelId, Option<Diagnostic>> {
+        let cols: Vec<Col> = s
+            .columns
+            .iter()
+            .map(|c| Col {
+                name: c.name.name.clone(),
+                ty: c.ty,
+            })
+            .collect();
+        for (i, c) in s.columns.iter().enumerate() {
+            if cols[..i].iter().any(|x| x.name == c.name.name) {
+                return Err(Some(Diagnostic::new(
+                    c.name.span,
+                    format!("列 `{}` は2回宣言されています", c.name.name),
+                )));
+            }
+        }
+        let grain = s.grain.as_ref().map(|g| columns(g, &cols)).transpose()?;
+        let mut checks = vec![];
+        let scope = Scope {
+            tables: vec![(s.name.name.clone(), &cols)],
+        };
+        for c in &s.columns {
+            if let Some(e) = &c.check {
+                let (x, _) = scope.boolean(e, "check")?;
+                no_agg(e, "check")?;
+                checks.push(x);
+            }
+        }
+        let not_null = s.columns.iter().map(|c| c.not_null.is_some()).collect();
+        let table = s.table.iter().map(|t| t.name.clone()).collect();
+        Ok(self.push(Rel {
+            name: s.name.name.clone(),
+            span: s.name.span,
+            cols,
+            kind: RelKind::Source {
+                table,
+                grain,
+                not_null,
+                checks,
+            },
+            claims: vec![],
+        }))
+    }
+
+    fn push(&mut self, r: Rel) -> RelId {
+        self.program.rels.push(r);
+        self.program.rels.len() - 1
+    }
+
+    fn model(&mut self, m: &ast::Model) -> std::result::Result<RelId, Option<Diagnostic>> {
+        let mut ctes = vec![];
+        for c in &m.query.ctes {
+            if ctes.iter().any(|x: &RelId| self.program.rels[*x].name == c.name.name) {
+                return Err(Some(Diagnostic::new(
+                    c.name.span,
+                    format!("CTE `{}` は2回宣言されています", c.name.name),
+                )));
+            }
+            let (query, cols) = self.select(&c.select, &ctes)?;
+            let claims = self.contract(&c.contract, &cols, &ctes)?;
+            let id = self.push(Rel {
+                name: c.name.name.clone(),
+                span: c.name.span,
+                cols,
+                kind: RelKind::Cte { query },
+                claims,
+            });
+            ctes.push(id);
+        }
+        let (query, cols) = self.select(&m.query.select, &ctes)?;
+        let claims = self.contract(&m.contract, &cols, &ctes)?;
+        Ok(self.push(Rel {
+            name: m.name.name.clone(),
+            span: m.name.span,
+            cols,
+            kind: RelKind::Model { ctes, query },
+            claims,
+        }))
+    }
+
+    fn select(&mut self, s: &ast::Select, ctes: &[RelId]) -> std::result::Result<(Query, Vec<Col>), Option<Diagnostic>> {
+        let mut refs = vec![(&s.from, None, None)];
+        refs.extend(s.joins.iter().map(|j| (&j.table, Some(j.kind), j.on.as_ref())));
+        let mut ids = vec![];
+        for (t, ..) in &refs {
+            ids.push(self.lookup(&t.name, ctes)?);
+        }
+        let mut scope = Scope { tables: vec![] };
+        let mut tables = vec![];
+        for ((t, join, on), rel) in refs.into_iter().zip(ids) {
+            if scope.tables.iter().any(|(a, _)| *a == t.alias.name) {
+                return Err(Some(Diagnostic::new(
+                    t.alias.span,
+                    format!("表の名前 `{}` が重複しています。別名を付けてください", t.alias.name),
+                )));
+            }
+            scope.tables.push((t.alias.name.clone(), &self.program.rels[rel].cols));
+            let on = match on {
+                None => None,
+                Some(e) => {
+                    no_agg(e, "ON")?;
+                    Some(scope.boolean(e, "ON")?.0)
+                }
+            };
+            tables.push(Table {
+                rel,
+                alias: t.alias.name.clone(),
+                join,
+                on,
+            });
+        }
+        let mut where_ = None;
+        if let Some(e) = &s.where_ {
+            no_agg(e, "WHERE")?;
+            where_ = Some(scope.boolean(e, "WHERE")?.0);
+        }
+        let mut group_by = vec![];
+        for e in &s.group_by {
+            no_agg(e, "GROUP BY")?;
+            let k = scope.typed(e)?.0;
+            if k.columns().is_empty() {
+                return Err(Some(Diagnostic::new(e.span, "GROUP BY に定数は書けません")));
+            }
+            group_by.push(k);
+        }
+        let mut items = vec![];
+        let mut cols: Vec<Col> = vec![];
+        for it in &s.items {
+            let (e, ty) = scope.typed(&it.expr)?;
+            let name = match (&it.alias, &it.expr.kind) {
+                (Some(a), _) => a,
+                (None, ExprKind::Column { name, .. }) => name,
+                _ => {
+                    return Err(Some(Diagnostic::new(
+                        it.expr.span,
+                        "計算した列には名前が必要です。`as 名前` を付けてください",
+                    )));
+                }
+            };
+            if cols.iter().any(|c| c.name == name.name) {
+                return Err(Some(Diagnostic::new(
+                    name.span,
+                    format!("出力の列 `{}` が重複しています", name.name),
+                )));
+            }
+            cols.push(Col {
+                name: name.name.clone(),
+                ty,
+            });
+            items.push(e);
+        }
+        let having = s.having.as_ref().map(|e| scope.boolean(e, "HAVING").map(|x| x.0)).transpose()?;
+        let q = Query {
+            distinct: s.distinct,
+            items,
+            tables,
+            where_,
+            group_by,
+            having,
+        };
+        if q.is_aggregate() {
+            for (e, a) in q
+                .items
+                .iter()
+                .zip(&s.items)
+                .map(|(e, a)| (e, &a.expr))
+                .chain(q.having.iter().zip(&s.having))
+            {
+                if let Some((t, c)) = ungrouped(e, &q.group_by) {
+                    let name = format!("{}.{}", scope.tables[t].0, scope.tables[t].1[c].name);
+                    return Err(Some(Diagnostic::new(
+                        a.span,
+                        format!("`{name}` は GROUP BY になく、集計もされていません"),
+                    )));
+                }
+            }
+        }
+        Ok((q, cols))
+    }
+
+    fn contract(&mut self, c: &ast::Contract, cols: &[Col], ctes: &[RelId]) -> std::result::Result<Vec<Claim>, Option<Diagnostic>> {
+        let mut out = vec![];
+        if let Some(g) = &c.grain {
+            out.push(Claim {
+                kind: ClaimKind::Grain(columns(&g.columns, cols)?),
+                tested: g.tested.clone(),
+                span: g.span,
+            });
+        }
+        for cl in &c.claims {
+            for e in ast_conjuncts(&cl.expr) {
+                let kind = self.claim(e, cols, ctes, cl.tested.is_some())?;
+                out.push(Claim {
+                    kind,
+                    tested: cl.tested.clone(),
+                    span: e.span,
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    fn claim(&mut self, e: &ast::Expr, cols: &[Col], ctes: &[RelId], tested: bool) -> std::result::Result<ClaimKind, Option<Diagnostic>> {
+        if let ExprKind::Binary(BinOp::Eq, a, b) = &e.kind
+            && let (Some(l), Some(r)) = (sum_of(a), sum_of(b))
+        {
+            // 参照元は `表.列`、出力は表の名前なし。左右どちらに書いてもよい
+            let (out, base) = if l.0.is_none() { (l, r) } else { (r, l) };
+            let (None, Some(t)) = (out.0, base.0) else {
+                return Err(Some(Diagnostic::new(
+                    e.span,
+                    "合計の契約は `sum(出力列) = sum(参照元の表.列)` の形で書いてください",
+                )));
+            };
+            let i = column(out.1, cols)?;
+            let rel = self.lookup(t, ctes)?;
+            let j = column(base.1, &self.program.rels[rel].cols)?;
+            for (ty, n) in [(cols[i].ty, out.1), (self.program.rels[rel].cols[j].ty, base.1)] {
+                if !matches!(ty, Type::Int | Type::Decimal) {
+                    return Err(Some(Diagnostic::new(
+                        n.span,
+                        format!("合計の契約には int か decimal の列が必要ですが、`{}` は {} です", n.name, ty.name()),
+                    )));
+                }
+            }
+            return Ok(ClaimKind::SumEq(i, rel, j));
+        }
+        if has_agg(e) {
+            return Err(Some(
+                Diagnostic::new(e.span, "この形の集計の契約には対応していません")
+                    .note("書けるのは `sum(出力列) = sum(参照元の表.列)` です"),
+            ));
+        }
+        let scope = Scope {
+            tables: vec![(String::new(), cols)],
+        };
+        let (x, _) = scope.boolean(e, "契約")?;
+        Ok(match classify(&x, cols) {
+            Some(k) => k,
+            None if tested => ClaimKind::Row(x),
+            None => {
+                return Err(Some(
+                    Diagnostic::new(e.span, "この形の契約は証明の対象外です")
+                        .note("証明できる形: `列 is not null`、`列 (= < <= > >=) 数値`、`sum(出力列) = sum(参照元の表.列)`、これらの `and`")
+                        .note("実行時に確かめるなら `tested 条件 because '理由'` と書けます"),
+                ));
+            }
+        })
+    }
+}
+
+/// 証明できる形の契約に分類する
+fn classify(x: &Expr, cols: &[Col]) -> Option<ClaimKind> {
+    match x {
+        Expr::IsNull(e, true) => match &**e {
+            Expr::Col(_, c) => Some(ClaimKind::NotNull(*c)),
+            _ => None,
+        },
+        Expr::Bin(op, a, b) if op.is_comparison() && *op != BinOp::Ne => {
+            let (c, op, v) = match (&**a, &**b) {
+                (Expr::Col(_, c), Expr::Num { value, .. }) => (*c, *op, *value),
+                (Expr::Num { value, .. }, Expr::Col(_, c)) => (*c, op.flip(), *value),
+                _ => return None,
+            };
+            cols[c].ty.is_numeric().then_some(ClaimKind::Cmp(c, op, v))
+        }
+        _ => None,
+    }
+}
+
+fn sum_of(e: &ast::Expr) -> Option<(Option<&ast::Ident>, &ast::Ident)> {
+    match &e.kind {
+        ExprKind::Agg {
+            func: ast::AggFunc::Sum,
+            distinct: false,
+            arg: Some(a),
+        } => match &a.kind {
+            ExprKind::Column { table, name } => Some((table.as_ref(), name)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn ast_conjuncts(e: &ast::Expr) -> Vec<&ast::Expr> {
+    match &e.kind {
+        ExprKind::Binary(BinOp::And, a, b) => [ast_conjuncts(a), ast_conjuncts(b)].concat(),
+        _ => vec![e],
+    }
+}
+
+fn column(n: &ast::Ident, cols: &[Col]) -> Result<usize> {
+    cols.iter().position(|c| c.name == n.name).ok_or_else(|| {
+        Diagnostic::new(n.span, format!("列 `{}` はありません", n.name)).note(format!(
+            "ある列: {}",
+            cols.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(", ")
+        ))
+    })
+}
+
+fn columns(names: &[ast::Ident], cols: &[Col]) -> Result<Vec<usize>> {
+    let mut v = vec![];
+    for n in names {
+        let i = column(n, cols)?;
+        if v.contains(&i) {
+            return Err(Diagnostic::new(n.span, format!("列 `{}` が重複しています", n.name)));
+        }
+        v.push(i);
+    }
+    Ok(v)
+}
+
+/// GROUP BY のキーでも集計でもない列を探す
+fn ungrouped(e: &Expr, keys: &[Expr]) -> Option<(usize, usize)> {
+    if keys.contains(e) || matches!(e, Expr::Agg(..)) {
+        return None;
+    }
+    if let Expr::Col(t, c) = e {
+        return Some((*t, *c));
+    }
+    e.children().into_iter().find_map(|x| ungrouped(x, keys))
+}
+
+fn ast_children(e: &ast::Expr) -> Vec<&ast::Expr> {
+    match &e.kind {
+        ExprKind::Column { .. } | ExprKind::Number { .. } | ExprKind::Str(_) | ExprKind::Date(_) | ExprKind::Bool(_) | ExprKind::Null => {
+            vec![]
+        }
+        ExprKind::Neg(a) | ExprKind::Not(a) | ExprKind::IsNull { expr: a, .. } => vec![a],
+        ExprKind::Binary(_, a, b) => vec![a, b],
+        ExprKind::In { expr, list, .. } => std::iter::once(&**expr).chain(list).collect(),
+        ExprKind::Between { expr, lo, hi, .. } => vec![expr, lo, hi],
+        ExprKind::Coalesce(l) => l.iter().collect(),
+        ExprKind::Case { whens, else_ } => whens.iter().flat_map(|(a, b)| [a, b]).chain(else_.as_deref()).collect(),
+        ExprKind::Agg { arg, .. } => arg.as_deref().into_iter().collect(),
+    }
+}
+
+fn find_agg(e: &ast::Expr) -> Option<Span> {
+    match e.kind {
+        ExprKind::Agg { .. } => Some(e.span),
+        _ => ast_children(e).into_iter().find_map(find_agg),
+    }
+}
+
+fn has_agg(e: &ast::Expr) -> bool {
+    find_agg(e).is_some()
+}
+
+fn no_agg(e: &ast::Expr, place: &str) -> Result<()> {
+    match find_agg(e) {
+        Some(s) => Err(Diagnostic::new(s, format!("{place} の中で集計関数は使えません"))),
+        None => Ok(()),
+    }
+}
+
+struct Scope<'a> {
+    tables: Vec<(String, &'a [Col])>,
+}
+
+// Vec<Col> への参照をそのまま渡せるようにする
+impl<'a> Scope<'a> {
+    fn boolean(&self, e: &ast::Expr, place: &str) -> Result<(Expr, Type)> {
+        let (x, t) = self.typed(e)?;
+        if t != Type::Bool {
+            return Err(Diagnostic::new(
+                e.span,
+                format!("{place} には bool の条件が必要ですが、{} です", t.name()),
+            ));
+        }
+        Ok((x, t))
+    }
+
+    /// 型が決まる式。NULL だけの式はエラー
+    fn typed(&self, e: &ast::Expr) -> Result<(Expr, Type)> {
+        match self.expr(e)? {
+            (x, Some(t)) => Ok((x, t)),
+            _ => {
+                Err(Diagnostic::new(e.span, "NULL だけの式は使えません。型が決まりません")
+                    .note("NULL かどうかの判定は `is null` と書きます"))
+            }
+        }
+    }
+
+    fn numeric(&self, e: &ast::Expr) -> Result<(Expr, Type)> {
+        let (x, t) = self.typed(e)?;
+        if !t.is_numeric() {
+            return Err(Diagnostic::new(e.span, format!("数値が必要ですが、{} です", t.name())));
+        }
+        Ok((x, t))
+    }
+
+    fn comparable(&self, a: &ast::Expr, b: &ast::Expr) -> Result<(Expr, Expr)> {
+        let ((x, t), (y, u)) = (self.typed(a)?, self.typed(b)?);
+        if unify(Some(t), Some(u)).is_err() {
+            return Err(Diagnostic::new(
+                a.span.to(b.span),
+                format!("型が違うので比較できません（{} と {}）", t.name(), u.name()),
+            ));
+        }
+        Ok((x, y))
+    }
+
+    fn unify_all<'e>(&self, es: impl Iterator<Item = &'e ast::Expr>) -> Result<(Vec<Expr>, Option<Type>)> {
+        let (mut v, mut ty) = (vec![], None);
+        for e in es {
+            let (x, t) = self.expr(e)?;
+            ty = unify(ty, t).map_err(|_| {
+                Diagnostic::new(
+                    e.span,
+                    format!("型が揃っていません（{} と {}）", ty.unwrap().name(), t.unwrap().name()),
+                )
+            })?;
+            v.push(x);
+        }
+        Ok((v, ty))
+    }
+
+    fn expr(&self, e: &ast::Expr) -> Result<(Expr, Option<Type>)> {
+        let b = Box::new;
+        let bool_ = Some(Type::Bool);
+        Ok(match &e.kind {
+            ExprKind::Column { table, name } => {
+                let hits: Vec<(usize, usize)> = self
+                    .tables
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, (a, _))| table.as_ref().is_none_or(|t| t.name == *a))
+                    .filter_map(|(i, (_, cols))| cols.iter().position(|c| c.name == name.name).map(|j| (i, j)))
+                    .collect();
+                match hits[..] {
+                    [(i, j)] => (Expr::Col(i, j), Some(self.tables[i].1[j].ty)),
+                    [] => {
+                        if let Some(t) = table
+                            && !self.tables.iter().any(|(a, _)| *a == t.name)
+                        {
+                            return Err(Diagnostic::new(t.span, format!("`{}` という表は、ここでは参照できません", t.name)));
+                        }
+                        let known: Vec<_> = self
+                            .tables
+                            .iter()
+                            .filter(|(a, _)| table.as_ref().is_none_or(|t| t.name == *a))
+                            .flat_map(|(_, c)| c.iter().map(|c| c.name.as_str()))
+                            .collect();
+                        return Err(Diagnostic::new(name.span, format!("列 `{}` はありません", name.name))
+                            .note(format!("ある列: {}", known.join(", "))));
+                    }
+                    _ => {
+                        let c: Vec<_> = hits.iter().map(|(i, _)| format!("{}.{}", self.tables[*i].0, name.name)).collect();
+                        return Err(
+                            Diagnostic::new(name.span, format!("列 `{}` は複数の表にあり、どれか決まりません", name.name))
+                                .note(format!("候補: {}", c.join(", "))),
+                        );
+                    }
+                }
+            }
+            ExprKind::Number { value, decimal } => (
+                Expr::Num {
+                    value: *value,
+                    decimal: *decimal,
+                },
+                Some(if *decimal { Type::Decimal } else { Type::Int }),
+            ),
+            ExprKind::Str(s) => (Expr::Str(s.clone()), Some(Type::Text)),
+            ExprKind::Date(s) => (Expr::Date(s.clone()), Some(Type::Date)),
+            ExprKind::Bool(v) => (Expr::Bool(*v), bool_),
+            ExprKind::Null => (Expr::Null, None),
+            ExprKind::Neg(a) => {
+                let (x, t) = self.numeric(a)?;
+                (Expr::Neg(b(x)), Some(t))
+            }
+            ExprKind::Not(a) => (Expr::Not(b(self.boolean(a, "not")?.0)), bool_),
+            ExprKind::Binary(op, l, r) if op.is_arith() => {
+                let ((x, t), (y, u)) = (self.numeric(l)?, self.numeric(r)?);
+                let ty = if *op == BinOp::Div {
+                    Some(Type::Float)
+                } else {
+                    unify(Some(t), Some(u)).unwrap()
+                };
+                (Expr::Bin(*op, b(x), b(y)), ty)
+            }
+            ExprKind::Binary(op, l, r) if op.is_comparison() => {
+                let (x, y) = self.comparable(l, r)?;
+                (Expr::Bin(*op, b(x), b(y)), bool_)
+            }
+            ExprKind::Binary(op, l, r) => (
+                Expr::Bin(*op, b(self.boolean(l, op.sql())?.0), b(self.boolean(r, op.sql())?.0)),
+                bool_,
+            ),
+            ExprKind::IsNull { expr, negated } => (Expr::IsNull(b(self.typed(expr)?.0), *negated), bool_),
+            ExprKind::In { expr, list, negated } => {
+                let mut l = vec![];
+                for i in list {
+                    l.push(self.comparable(expr, i)?.1);
+                }
+                (Expr::In(b(self.typed(expr)?.0), l, *negated), bool_)
+            }
+            ExprKind::Between { expr, lo, hi, negated } => {
+                let (x, l) = self.comparable(expr, lo)?;
+                let (_, h) = self.comparable(expr, hi)?;
+                (Expr::Between(b(x), b(l), b(h), *negated), bool_)
+            }
+            ExprKind::Coalesce(l) => {
+                let (v, t) = self.unify_all(l.iter())?;
+                (Expr::Coalesce(v), t)
+            }
+            ExprKind::Case { whens, else_ } => {
+                let conds = whens
+                    .iter()
+                    .map(|(c, _)| Ok(self.boolean(c, "when")?.0))
+                    .collect::<Result<Vec<_>>>()?;
+                let (mut v, t) = self.unify_all(whens.iter().map(|(_, x)| x).chain(else_.as_deref()))?;
+                let last = if else_.is_some() { v.pop().map(b) } else { None };
+                (Expr::Case(conds.into_iter().zip(v).collect(), last), t)
+            }
+            ExprKind::Agg { func, distinct, arg } => {
+                let Some(a) = arg else {
+                    return Ok((Expr::Agg(*func, false, None), Some(Type::Int)));
+                };
+                if let Some(s) = find_agg(a) {
+                    return Err(Diagnostic::new(s, "集計関数を入れ子にはできません"));
+                }
+                use ast::AggFunc::*;
+                let (x, t) = match func {
+                    Sum | Avg => self.numeric(a)?,
+                    _ => self.typed(a)?,
+                };
+                let ty = match func {
+                    Count => Type::Int,
+                    Avg => Type::Float,
+                    _ => t,
+                };
+                (Expr::Agg(*func, *distinct, Some(b(x))), Some(ty))
+            }
+        })
+    }
+}
