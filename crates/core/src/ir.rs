@@ -56,6 +56,8 @@ pub enum RelKind {
     Model {
         ctes: Vec<RelId>,
         body: Body,
+        /// ビューではなく、テーブルとして保存する
+        materialized: bool,
     },
     Cte {
         body: Body,
@@ -110,6 +112,9 @@ impl Rel {
             } => Some((parts, *all)),
             _ => None,
         }
+    }
+    pub fn is_materialized(&self) -> bool {
+        matches!(self.kind, RelKind::Model { materialized: true, .. })
     }
     pub fn is_source(&self) -> bool {
         matches!(self.kind, RelKind::Source { .. })

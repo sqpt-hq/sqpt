@@ -292,14 +292,18 @@ impl Emitter<'_> {
         format!("{}{}", self.with_sql(ctes), self.select_sql(r))
     }
 
-    /// ビューを作る SQL。契約をコメントとして添える
-    pub fn view_sql(&self, r: RelId) -> String {
+    /// ビューかテーブルを作る SQL。契約をコメントとして添える
+    pub fn create_sql(&self, r: RelId) -> String {
         let rel = &self.p.rels[r];
         let mut s = String::new();
         for c in &rel.claims {
             s += &format!("-- {}\n", self.p.claim_text(r, c));
         }
-        s + &format!("create or replace view {} as\n{};\n", self.physical(r), self.model_sql(r))
+        let (name, select) = (self.physical(r), self.model_sql(r));
+        if rel.is_materialized() {
+            return s + &self.d.create_table(&name, &select);
+        }
+        s + &format!("create or replace view {name} as\n{select};\n")
     }
 
     /// 契約に違反する行を返す SQL（0行なら合格）。`owner` は CTE を持つモデル

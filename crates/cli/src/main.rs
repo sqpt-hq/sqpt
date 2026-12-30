@@ -46,7 +46,7 @@ fn usage() -> String {
   {NAME} check [オプション] [パス...]  契約を証明する
   {NAME} build [オプション] [パス...]  すべて証明できたら SQL を出力する
   {NAME} run --database FILE [オプション] [パス...]
-                                      すべて証明できたら、データが source の宣言と合うことを確かめ、ビューを作る
+                                      すべて証明できたら、データが source の宣言と合うことを確かめ、ビューやテーブルを作る
   {NAME} show --database FILE [オプション] モデル [パス...]
                                       同じことを確かめ、モデルの結果を表示する（データベースは変えない）
   {NAME} lsp                          エディタ用のサーバーを標準入出力で動かす
@@ -56,7 +56,7 @@ fn usage() -> String {
   --strict        `tested` の契約が1件でもあれば失敗にする
   --dialect NAME  SQL の方言: {}（省略時は {}）
                   check では `all` も使え、方言ごとの違いを比べる
-  --schema NAME   ビューを作るスキーマ（BigQuery ではデータセット。build に必須）
+  --schema NAME   ビューやテーブルを作るスキーマ（BigQuery ではデータセット。build に必須）
   --out DIR       出力先（build だけ。省略時は {NAME}-out）
 
 `run` と `show` には `duckdb` コマンドが必要で、今は DuckDB だけに対応している
@@ -223,7 +223,10 @@ fn run(args: &Args) -> u8 {
             return ERROR;
         }
         if args.mode == Mode::Build && d.requires_schema() && schema.is_none() {
-            eprintln!("エラー: {} では、ビューを作る場所を --schema で指定してください", d.name());
+            eprintln!(
+                "エラー: {} では、ビューやテーブルを作る場所を --schema で指定してください",
+                d.name()
+            );
             return ERROR;
         }
         let summary = report::print(&report::units(&program, d), d, &files, !matches!(args.mode, Mode::Show(_)));
@@ -412,7 +415,7 @@ fn write_sql(sql: &Emitter, out: &Path) -> std::io::Result<(usize, usize)> {
             RelKind::Model { .. } => {
                 models += 1;
                 // 番号順に実行すれば、参照先が先に作られる
-                write("models", format!("{models:03}_{}.sql", rel.name), sql.view_sql(r))?;
+                write("models", format!("{models:03}_{}.sql", rel.name), sql.create_sql(r))?;
                 for t in sql.claim_tests(r) {
                     tests += 1;
                     write(

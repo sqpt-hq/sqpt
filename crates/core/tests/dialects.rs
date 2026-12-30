@@ -24,7 +24,7 @@ fn view(dialect: &str, model: &str) -> String {
         d: d(dialect),
         schema: Some("marts"),
     }
-    .view_sql(r)
+    .create_sql(r)
 }
 
 #[test]
@@ -137,4 +137,34 @@ fn rounding_only_affects_bounds_finer_than_the_scale() {
     assert_eq!(proven(None), [true; 4]);
     assert_eq!(proven(Some(12)), [true, true, true, false]);
     assert_eq!(proven(Some(14)), [true; 4]);
+}
+
+#[test]
+fn materialized_models_are_tables() {
+    let m = "model m materialized grain id as select id from a;";
+    for n in ["duckdb", "bigquery", "snowflake"] {
+        assert!(view(n, m).contains("\ncreate or replace table marts.m as\nselect"), "{n}");
+    }
+    let sql = view("postgres", m);
+    let at = |s: &str| sql.find(s).unwrap_or_else(|| panic!("{s}\n{sql}"));
+    let order = [
+        "\nbegin;",
+        "\ndrop table if exists marts.m;",
+        "\ncreate table marts.m as",
+        "\ncommit;",
+    ]
+    .map(at);
+    assert!(order.is_sorted(), "{sql}");
+    assert!(view("duckdb", "model materialized grain id as select id from a;").contains("create or replace view marts.materialized"));
+}
+
+#[test]
+fn materialized_comes_right_after_the_name() {
+    for m in [
+        "model m grain id materialized as select id from a;",
+        "model m materialized materialized grain id as select id from a;",
+    ] {
+        let e = sqpt_syntax::parse(0, m).unwrap_err();
+        assert!(e.message.contains("名前のすぐ後"), "{}", e.message);
+    }
 }

@@ -9,7 +9,7 @@ fn is_source(rel: &Rel) -> bool {
     matches!(rel.kind, RelKind::Source { .. })
 }
 
-/// source の実テーブルと、モデルのビューを作る
+/// source の実テーブルと、モデルのビューやテーブルを作る
 pub fn create_tables(e: &Emitter) -> String {
     let mut sql = String::new();
     for (r, rel) in e.p.rels.iter().enumerate() {
@@ -33,14 +33,29 @@ pub fn create_tables(e: &Emitter) -> String {
                 e.physical(r),
                 cols.join(", ")
             );
-        } else if matches!(rel.kind, RelKind::Model { .. }) {
-            // PostgreSQL の create or replace view は、列の型や構成を変えられない
-            sql += &format!("drop view if exists {} cascade;\n{}", e.physical(r), e.view_sql(r));
         }
+    }
+    sql + &create_models(e)
+}
+
+/// モデルのビューとテーブルを作り直す
+fn create_models(e: &Emitter) -> String {
+    let mut sql = String::new();
+    let models: Vec<_> = (0..e.p.rels.len())
+        .filter(|r| matches!(e.p.rels[*r].kind, RelKind::Model { .. }))
+        .collect();
+    // PostgreSQL では、参照しているビューがあるとテーブルを消せないので、先にすべて消す
+    for r in &models {
+        let (kind, name) = (if e.p.rels[*r].is_materialized() { "table" } else { "view" }, e.physical(*r));
+        sql += &format!("drop {kind} if exists {name} cascade;\n");
+    }
+    for r in &models {
+        sql += &e.create_sql(*r);
     }
     sql
 }
 
+/// source の行を入れ替える
 pub fn insert_rows(e: &Emitter, db: &Db) -> String {
     let literal = |v: &Value| match v {
         Value::Null => "null".into(),
@@ -62,6 +77,10 @@ pub fn insert_rows(e: &Emitter, db: &Db) -> String {
                 .collect();
             sql += &format!("insert into {t} values {};", v.join(", "));
         }
+    }
+    // テーブルは作ったときのデータのままなので、作り直す
+    if e.p.rels.iter().any(Rel::is_materialized) {
+        sql += &format!("\n{}", create_models(e));
     }
     sql
 }
