@@ -95,7 +95,7 @@ impl Duck {
         self.c.execute_batch(&sql).map_err(|e| format!("{e}\n{sql}"))?;
         let owner = owners(p);
         for (r, rel) in p.rels.iter().enumerate() {
-            for (_, what, sql) in e.source_tests(r) {
+            for (what, sql) in e.source_tests(r).into_iter().map(|t| (t.text, t.sql)) {
                 if !rng.chance(percent) {
                     continue;
                 }

@@ -1,0 +1,265 @@
+//! `run` と `show`: 証明の前提を実際のデータで確かめてから、データベースで実行する
+
+use crate::duckdb::{Row, Session};
+use crate::render;
+use crate::{ERROR, UNPROVEN};
+use serde_json::Value;
+use sqpt_core::NAME;
+use sqpt_core::dialect::Dialect;
+use sqpt_core::emit::Emitter;
+use sqpt_core::ir::*;
+use sqpt_syntax::{Diagnostic, SourceFile, Span};
+use std::path::Path;
+
+/// 違反の例として表示する行数
+const EXAMPLES: usize = 5;
+/// `show` で表示する行数
+const ROWS: usize = 20;
+/// 表示する値の長さ
+const VALUE: usize = 60;
+
+pub enum Failure {
+    /// 実際のデータが、宣言や契約と合わない
+    Violated,
+    Error(String),
+    /// 変更を確定するときのエラー
+    Commit(String),
+}
+
+impl From<String> for Failure {
+    fn from(e: String) -> Failure {
+        Failure::Error(e)
+    }
+}
+
+fn exit_code(r: Result<(), Failure>, unchanged: &str) -> u8 {
+    let code = match r {
+        Err(Failure::Commit(e)) => {
+            eprintln!("エラー: 変更を確定できたかわかりません。ビューを確かめてください\n{e}");
+            return ERROR;
+        }
+        Ok(()) => return 0,
+        Err(Failure::Violated) => UNPROVEN,
+        Err(Failure::Error(e)) => {
+            eprintln!("エラー: {e}");
+            ERROR
+        }
+    };
+    eprintln!("{unchanged}");
+    code
+}
+
+/// ビューを作る。途中で失敗したら、何も変えない
+pub fn run(sql: &Emitter, database: &Path, files: &[SourceFile]) -> u8 {
+    exit_code(create_views(sql, database, files), "データベースは変えていません")
+}
+
+/// モデルの結果を表示する。データベースは読み取り専用で開く
+pub fn show(p: &Program, d: &dyn Dialect, model: RelId, database: &Path, files: &[SourceFile]) -> u8 {
+    // 上流のモデルは、この接続だけの一時的なビューにする
+    let sql = Emitter {
+        p,
+        d,
+        schema: Some("temp"),
+    };
+    exit_code(show_rows(&sql, model, database, files), "結果は表示していません")
+}
+
+pub fn models(p: &Program) -> impl Iterator<Item = RelId> {
+    (0..p.rels.len()).filter(|r| matches!(p.rels[*r].kind, RelKind::Model { .. }))
+}
+
+fn create_views(sql: &Emitter, database: &Path, files: &[SourceFile]) -> Result<(), Failure> {
+    let p = sql.p;
+    same_name(p, sql.schema)?;
+    let mut db = Session::open(database, false)?;
+    db.query("begin")?;
+    let sources: Vec<RelId> = (0..p.rels.len()).filter(|r| p.rels[*r].is_source()).collect();
+    check_sources(&mut db, sql, &sources, files)?;
+    for r in models(p) {
+        own_view(&mut db, sql, r)?;
+        let name = sql.physical(r);
+        let failed = |e| format!("ビュー {name} を作れません\n{e}");
+        db.query(&sql.view_sql(r)).map_err(failed)?;
+        db.query(&format!("comment on view {name} is '{}'", mark())).map_err(failed)?;
+    }
+    let mut violated = false;
+    let mut tests = 0;
+    for r in models(p) {
+        for t in sql.claim_tests(r) {
+            tests += 1;
+            let rows = violations(&mut db, &t.sql).map_err(|e| format!("{} の契約 `{}` を確かめられません\n{e}", t.owner, t.text))?;
+            if !rows.is_empty() {
+                violated = true;
+                report(
+                    files,
+                    t.span,
+                    &format!("{} のデータが、契約 `{}` を満たしません", t.owner, t.text),
+                    &rows,
+                );
+            }
+        }
+    }
+    if violated {
+        return Err(Failure::Violated);
+    }
+    db.query("commit").map_err(Failure::Commit)?;
+    if tests > 0 {
+        println!("`tested` の契約 {tests} 件が、実際のデータで成り立ちます");
+    }
+    println!("{} にビューを {} 件作りました", database.display(), models(p).count());
+    for r in models(p) {
+        println!("  {}", sql.physical(r));
+    }
+    eprintln!("{}", crate::duckdb::optimizer_note());
+    Ok(())
+}
+
+fn show_rows(sql: &Emitter, model: RelId, database: &Path, files: &[SourceFile]) -> Result<(), Failure> {
+    let p = sql.p;
+    same_name(p, None)?;
+    let mut db = Session::open(database, true)?;
+    db.query("begin")?;
+    let upstream = p.upstream(model);
+    let sources: Vec<RelId> = upstream.iter().copied().filter(|r| p.rels[*r].is_source()).collect();
+    check_sources(&mut db, sql, &sources, files)?;
+    let name = &p.rels[model].name;
+    let failed = |e| format!("{name} を計算できません\n{e}");
+    for r in models(p).filter(|r| upstream.contains(r)) {
+        db.query(&format!("create temp view {} as\n{}", sql.physical(r), sql.model_sql(r)))
+            .map_err(failed)?;
+    }
+    let mut rows = first_rows(&mut db, &format!("select * from {}", sql.physical(model)), ROWS).map_err(failed)?;
+    let more = rows.len() > ROWS;
+    rows.truncate(ROWS);
+    let header: Vec<_> = p.rels[model].cols.iter().map(|c| c.name.as_str()).collect();
+    println!("{name}\n{}", render::table(&header, &cells(&rows)));
+    if more {
+        println!("  先頭の {ROWS} 行だけを表示しています");
+    }
+    Ok(())
+}
+
+/// source の宣言（証明の前提）と、実際のデータを比べる
+fn check_sources(db: &mut Session, sql: &Emitter, sources: &[RelId], files: &[SourceFile]) -> Result<(), Failure> {
+    let (mut violated, mut n) = (false, 0);
+    for &r in sources {
+        let rel = &sql.p.rels[r];
+        let mut types_ok = true;
+        // 型の検査が先に並ぶ。型が違えば、ほかの検査は実行できないことがある
+        for t in sql.source_tests(r) {
+            if !t.is_type && !types_ok {
+                break;
+            }
+            n += 1;
+            let rows = violations(db, &t.sql).map_err(|e| format!("source {} の宣言 `{}` を確かめられません\n{e}", rel.name, t.text))?;
+            if !rows.is_empty() {
+                violated = true;
+                types_ok &= !t.is_type;
+                report(
+                    files,
+                    rel.span,
+                    &format!(
+                        "{} のデータが、source {} の宣言 `{}` と合いません",
+                        sql.physical(r),
+                        rel.name,
+                        t.text
+                    ),
+                    &rows,
+                );
+            }
+        }
+    }
+    if violated {
+        return Err(Failure::Violated);
+    }
+    println!("source の宣言 {n} 件が、実際のデータと合っています");
+    Ok(())
+}
+
+/// 先頭の行と、続きがあるかを知るための1行。値は表示用に文字列で受け取る
+fn first_rows(db: &mut Session, sql: &str, limit: usize) -> Result<Vec<Row>, String> {
+    db.query(&format!("select columns(*)::varchar from (\n{sql}\n) limit {}", limit + 1))
+}
+
+fn violations(db: &mut Session, sql: &str) -> Result<Vec<Row>, String> {
+    first_rows(db, sql, EXAMPLES)
+}
+
+fn cells(rows: &[Row]) -> Vec<Vec<String>> {
+    let cell = |v: &Value| match v {
+        Value::String(s) => {
+            let s: String = s
+                .chars()
+                .flat_map(|c| if c.is_control() { c.escape_default().collect() } else { vec![c] })
+                .collect();
+            match s.char_indices().nth(VALUE) {
+                Some((i, _)) => s[..i].to_string() + "…",
+                None => s,
+            }
+        }
+        Value::Null => "NULL".into(),
+        v => v.to_string(),
+    };
+    rows.iter().map(|r| r.values().map(cell).collect()).collect()
+}
+
+fn report(files: &[SourceFile], span: Span, message: &str, rows: &[Row]) {
+    let mut d = Diagnostic::new(span, message);
+    d.notes = vec!["合わない行の例を下に示します".into()];
+    let shown = &rows[..rows.len().min(EXAMPLES)];
+    let header: Vec<_> = rows[0].keys().map(String::as_str).collect();
+    eprintln!("{}{}", render::diagnostic("誤り", files, &d), render::table(&header, &cells(shown)));
+    if rows.len() > EXAMPLES {
+        eprintln!("  ほかにもあります");
+    }
+    eprintln!();
+}
+
+/// 自分が作ったビューに付けるコメント
+fn mark() -> String {
+    format!("generated by {NAME}; do not edit")
+}
+
+/// 同じ名前のビューがあるとき、自分が作ったものでなければ止める
+fn own_view(db: &mut Session, sql: &Emitter, r: RelId) -> Result<(), String> {
+    let text = |s: &str| format!("'{}'", s.replace('\'', "''"));
+    let (catalog, schema) = match sql.schema.map(|s| s.split_once('.').unwrap_or(("", s))) {
+        None => ("current_database()".into(), "current_schema()".into()),
+        Some(("", s)) => ("current_database()".into(), text(s)),
+        Some((c, s)) => (text(c), text(s)),
+    };
+    let found = db.query(&format!(
+        "select comment from duckdb_views() where lower(database_name) = lower({catalog}) and lower(schema_name) = lower({schema}) and lower(view_name) = lower({})",
+        text(&sql.p.rels[r].name)
+    ))?;
+    if found.iter().any(|v| v["comment"].as_str() != Some(&mark())) {
+        return Err(format!(
+            "ビュー {} がすでにあり、{NAME} run が作ったものではないので、上書きしません。置き換えてよければ、先に削除してください",
+            sql.physical(r)
+        ));
+    }
+    Ok(())
+}
+
+/// モデルのビューが、source の表そのものと重ならないかを調べる
+fn same_name(p: &Program, schema: Option<&str>) -> Result<(), String> {
+    let place = |schema: Option<&str>, name: &str| {
+        let schema = schema.map_or("main", |s| s.rsplit('.').next().unwrap());
+        (schema.to_lowercase(), name.to_lowercase())
+    };
+    for rel in &p.rels {
+        let RelKind::Source { table, .. } = &rel.kind else { continue };
+        let (name, parents) = table.split_last().expect("表の名前");
+        let source = place(parents.last().map(String::as_str), name);
+        if let Some(m) = models(p).find(|m| place(schema, &p.rels[*m].name) == source) {
+            return Err(format!(
+                "モデル {} のビューが、source {} の表 {} と同じ名前になります。どちらかの名前を変えるか、--schema で別のスキーマを指定してください",
+                p.rels[m].name,
+                rel.name,
+                table.join(".")
+            ));
+        }
+    }
+    Ok(())
+}

@@ -301,41 +301,51 @@ pub fn units<'a>(p: &'a Program, d: &dyn Dialect) -> Vec<Unit<'a>> {
     .collect()
 }
 
-pub fn print(units: &[Unit], d: &dyn Dialect, files: &[SourceFile]) -> Summary {
+/// 契約の一覧と問題点を表示する。`list` が偽なら、未証明がないときは一覧を省く
+pub fn print(units: &[Unit], d: &dyn Dialect, files: &[SourceFile], list: bool) -> Summary {
     let mut s = Summary::default();
+    let list = list || units.iter().any(|u| u.proof.outcomes.iter().flatten().any(is_unproven));
     for u in units {
-        print_claims(u.program, &u.proof, &mut s);
+        print_claims(u.program, &u.proof, &mut s, list);
     }
-    println!();
+    if list {
+        println!();
+    }
     for f in units.iter().flat_map(|u| findings(u.program, &u.proof, &u.exact, d)) {
         eprintln!("{}", f.render(files));
     }
-    println!(
-        "証明済み {} 件、条件付きの証明 {} 件、テストに回した契約 {} 件、未証明 {} 件",
-        s.proven, s.conditional, s.tested, s.unproven
-    );
+    if list {
+        println!(
+            "証明済み {} 件、条件付きの証明 {} 件、テストに回した契約 {} 件、未証明 {} 件",
+            s.proven, s.conditional, s.tested, s.unproven
+        );
+    }
     s
 }
 
-fn print_claims(p: &Program, proof: &Proof, s: &mut Summary) {
+fn print_claims(p: &Program, proof: &Proof, s: &mut Summary, list: bool) {
+    // 数えるのは、表示しないときも同じ
+    macro_rules! say {
+        ($($t:tt)*) => { if list { println!($($t)*) } };
+    }
     let name = |r: RelId| full_name(p, r);
     for (r, rel) in p.rels.iter().enumerate() {
         if rel.is_source() || rel.is_part() {
             continue;
         }
-        println!("{} {}", kind_name(p, r), name(r));
+        say!("{} {}", kind_name(p, r), name(r));
         for (c, o) in rel.claims.iter().zip(&proof.outcomes[r]) {
             let text = p.claim_text(r, c);
             match o {
                 Outcome::Proven(d) if d.is_empty() => {
                     s.proven += 1;
-                    println!("  証明済み    {text}");
+                    say!("  証明済み    {text}");
                 }
                 Outcome::Proven(deps) => {
                     s.conditional += 1;
-                    println!("  条件付き    {text}");
+                    say!("  条件付き    {text}");
                     for (t, m) in deps {
-                        println!(
+                        say!(
                             "              次のテストが通る場合だけ成り立つ: {}: {}",
                             name(*t),
                             p.claim_text(*t, &p.rels[*t].claims[*m])
@@ -344,11 +354,11 @@ fn print_claims(p: &Program, proof: &Proof, s: &mut Summary) {
                 }
                 Outcome::Tested => {
                     s.tested += 1;
-                    println!("  テスト      {text}");
+                    say!("  テスト      {text}");
                 }
                 Outcome::Unproven(_) => {
                     s.unproven += 1;
-                    println!("  未証明      {text}");
+                    say!("  未証明      {text}");
                 }
             }
         }
