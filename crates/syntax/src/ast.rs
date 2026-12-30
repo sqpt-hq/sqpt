@@ -68,6 +68,8 @@ pub struct ColumnDef {
 #[derive(Debug, Clone)]
 pub struct Model {
     pub name: Ident,
+    /// ビューではなく、テーブルとして保存する
+    pub materialized: bool,
     pub contract: Contract,
     pub query: Query,
 }

@@ -31,6 +31,8 @@ for await (const line of createInterface({ input: process.stdin })) {
   cases++
   let sql = c.setup
   try {
+    // 前の件のモデルを消す。同じ名前でも、ビューとテーブルの間は置き換えられない
+    await db.exec('rollback; drop schema public cascade; create schema public')
     await db.exec(sql)
     for (const d of c.data) {
       sql = d.insert

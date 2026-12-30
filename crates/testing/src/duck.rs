@@ -65,7 +65,16 @@ impl Duck {
     }
 
     pub fn setup(&mut self, p: &Program) {
-        let sql = create_tables(&emitter(p));
+        // 前の件のモデルを消す。同じ名前でも、ビューとテーブルの間は置き換えられない
+        let old = "select 'drop view \"' || view_name || '\"' from duckdb_views() where not internal and schema_name = 'main'
+            union all select 'drop table \"' || table_name || '\"' from duckdb_tables() where not internal and schema_name = 'main'";
+        let mut sql: String = self
+            .rows(old)
+            .unwrap()
+            .iter()
+            .map(|r| format!("{};\n", r[0].as_ref().unwrap()))
+            .collect();
+        sql += &create_tables(&emitter(p));
         self.c
             .execute_batch(&sql)
             .unwrap_or_else(|e| panic!("DuckDB で実行できない SQL: {e}\n{sql}"));
