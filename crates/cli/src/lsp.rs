@@ -35,6 +35,8 @@ struct Analysis {
     files: Vec<SourceFile>,
     program: Program,
     proof: Proof,
+    /// 関数ごとの証明
+    functions: Vec<Proof>,
 }
 
 struct State {
@@ -88,7 +90,8 @@ pub fn main() -> ExitCode {
             "initialize" => {
                 let result = initialize(&mut lock(&state), params);
                 if let (Ok(_), Some((state, changes))) = (&result, worker.take()) {
-                    std::thread::spawn(move || work(state, changes));
+                    let thread = std::thread::Builder::new().stack_size(crate::STACK);
+                    thread.spawn(move || work(state, changes)).expect("スレッドを作る");
                 }
                 result
             }
@@ -399,7 +402,11 @@ fn check(files: &[SourceFile], d: &'static dyn Dialect) -> (Vec<Finding>, Option
     if !errors.is_empty() {
         return (errors.into_iter().map(error).collect(), Some((program, proof)));
     }
-    let mut found = report::findings(&program, &proof, &exact, d);
+    let units = report::units(&program, d);
+    let mut found: Vec<Finding> = units
+        .iter()
+        .flat_map(|u| report::findings(u.program, &u.proof, &u.exact, d))
+        .collect();
     found.extend(dialect::warnings(&program, d).into_iter().map(|w| Finding::new("警告", w)));
     (found, Some((program, proof)))
 }
@@ -433,6 +440,11 @@ fn refresh(state: &Shared) {
                 Analysis {
                     paths,
                     files,
+                    functions: program
+                        .functions
+                        .iter()
+                        .map(|f| prove::prove_for(&f.program, dialect.product_scale()))
+                        .collect(),
                     program,
                     proof,
                 },
@@ -505,6 +517,9 @@ fn to_lsp(f: &Finding, paths: &[PathBuf], files: &[SourceFile], docs: &HashMap<P
 enum Target {
     Rel(RelId, Span),
     Claim(RelId, usize),
+    /// 関数の名前か呼び出し
+    Function(usize, Span),
+    FunctionClaim(usize, usize),
 }
 
 fn contains(span: Span, file: usize, at: usize) -> bool {
@@ -538,6 +553,17 @@ fn target<'a>(s: &'a State, params: &Value) -> Option<(&'a Analysis, usize, Targ
     let text = &a.files[file].text;
     let at = offset(text, &params["position"])?;
     let p = &a.program;
+    if let Some((span, f)) = p.calls.iter().find(|(s, _)| contains(*s, file, at)) {
+        return Some((a, file, Target::Function(*f, *span)));
+    }
+    for (i, f) in p.functions.iter().enumerate() {
+        if contains(f.span, file, at) {
+            return Some((a, file, Target::Function(i, f.span)));
+        }
+        if let Some(n) = f.program.rels[1].claims.iter().position(|c| contains(c.span, file, at)) {
+            return Some((a, file, Target::FunctionClaim(i, n)));
+        }
+    }
     for (r, rel) in p.rels.iter().enumerate() {
         if contains(rel.span, file, at) {
             return Some((a, file, Target::Rel(r, rel.span)));
@@ -562,10 +588,12 @@ fn target<'a>(s: &'a State, params: &Value) -> Option<(&'a Analysis, usize, Targ
 }
 
 fn definition(s: &State, params: &Value) -> Option<Value> {
-    let (a, _, Target::Rel(r, _)) = target(s, params)? else {
-        return None;
+    let (a, _, target) = target(s, params)?;
+    let span = match target {
+        Target::Rel(r, _) => a.program.rels[r].span,
+        Target::Function(f, _) => a.program.functions[f].span,
+        Target::Claim(..) | Target::FunctionClaim(..) => return None,
     };
-    let span = a.program.rels[r].span;
     if !fresh(s, a, span.file) {
         return None;
     }
@@ -579,7 +607,12 @@ fn hover(s: &State, params: &Value) -> Option<Value> {
     let (a, file, target) = target(s, params)?;
     let (span, text) = match target {
         Target::Rel(r, span) => (span, describe(a, r)),
-        Target::Claim(r, n) => (a.program.rels[r].claims[n].span, status(a, r, n)),
+        Target::Claim(r, n) => (a.program.rels[r].claims[n].span, status(&a.program, &a.proof, r, n)),
+        Target::Function(f, span) => (span, describe_function(&a.program.functions[f], &a.functions[f])),
+        Target::FunctionClaim(f, n) => {
+            let p = &a.program.functions[f].program;
+            (p.rels[1].claims[n].span, status(p, &a.functions[f], 1, n))
+        }
     };
     Some(json!({
         "contents": { "kind": "markdown", "value": text },
@@ -596,9 +629,8 @@ fn mark(o: &Outcome) -> &'static str {
     }
 }
 
-fn status(a: &Analysis, r: RelId, n: usize) -> String {
-    let p = &a.program;
-    let o = &a.proof.outcomes[r][n];
+fn status(p: &Program, proof: &Proof, r: RelId, n: usize) -> String {
+    let o = &proof.outcomes[r][n];
     let mut s = format!("**{}** `{}`", mark(o), p.claim_text(r, &p.rels[r].claims[n]));
     match o {
         Outcome::Proven(deps) if !deps.is_empty() => {
@@ -609,6 +641,15 @@ fn status(a: &Analysis, r: RelId, n: usize) -> String {
         }
         Outcome::Tested => s += "\n\n証明はせず、`build` が出力するテスト用の SQL で確かめます。",
         _ => {}
+    }
+    s
+}
+
+fn describe_function(f: &Function, proof: &Proof) -> String {
+    let params: Vec<_> = f.params.iter().map(|c| format!("{} {}", c.name, c.ty.name())).collect();
+    let mut s = format!("**関数** `{}({}) returns {}`\n\n", f.name, params.join(", "), f.returns.name());
+    for (c, o) in f.program.rels[1].claims.iter().zip(&proof.outcomes[1]) {
+        s += &format!("- {}: `{}`\n", mark(o), f.program.claim_text(1, c));
     }
     s
 }
@@ -695,7 +736,7 @@ mod tests {
                         let start = std::time::Instant::now();
                         let (found, _) = check(&files, dialect::ALL[0]);
                         for f in &found {
-                            to_lsp(f, &[path.clone()], &files, &HashMap::new());
+                            to_lsp(f, std::slice::from_ref(path), &files, &HashMap::new());
                         }
                         let time = start.elapsed();
                         assert!(time < Duration::from_secs(5), "{time:?}\n{text}");

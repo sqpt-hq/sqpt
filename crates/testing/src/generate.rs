@@ -15,13 +15,59 @@ struct Table {
 
 type Column = (String, Type);
 
+/// 関数。計算式の `{0}` と `{1}` が引数
+struct Function {
+    name: String,
+    params: Vec<Type>,
+    returns: Type,
+    body: String,
+}
+
 struct Gen<'a> {
     rng: &'a mut Rng,
+    functions: Vec<Function>,
+}
+
+/// 関数の呼び出しと、書き下した計算式を並べて書く印。入れ子にはしない
+const CALL: [char; 3] = ['\u{1}', '\u{2}', '\u{3}'];
+
+/// else のない `case` で始まる計算式の印
+const CASE: &str = "\u{5}";
+
+/// 印の付いた文章から、呼び出し（`expand` なら書き下した計算式）だけを残す
+fn choose(text: &str, expand: bool) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once(CALL[0]) {
+        let (call, after) = after.split_once(CALL[1]).unwrap();
+        let (body, after) = after.split_once(CALL[2]).unwrap();
+        out += before;
+        out += if expand { body } else { call };
+        rest = after;
+    }
+    out + rest
+}
+
+/// 位置情報を除いた比較用の文字
+fn shape(p: &Program) -> String {
+    let mut p = p.clone();
+    (p.functions, p.calls) = (vec![], vec![]);
+    for r in &mut p.rels {
+        r.span = Default::default();
+        r.claims.iter_mut().for_each(|c| c.span = Default::default());
+        if let RelKind::Model { query, .. } | RelKind::Cte { query } = &mut r.kind {
+            query.tables.iter_mut().for_each(|t| t.span = Default::default());
+        }
+    }
+    format!("{p:?}")
 }
 
 pub fn program(rng: &mut Rng) -> (String, Program) {
-    let mut g = Gen { rng };
+    let mut g = Gen { rng, functions: vec![] };
     let mut text = String::new();
+    for i in 0..g.rng.below(3) {
+        text += &g.function(i);
+    }
     let mut tables = vec![];
     for i in 0..2 + g.rng.below(2) {
         let (t, s) = g.source(i);
@@ -34,8 +80,17 @@ pub fn program(rng: &mut Rng) -> (String, Program) {
         tables.insert(0, t);
         text += &s;
     }
-    let items = ensuresql_syntax::parse(0, &text).unwrap_or_else(|e| panic!("{text}\n{e:?}"));
-    let mut p = ensuresql_core::resolve(items).unwrap_or_else(|e| panic!("{text}\n{e:?}"));
+    let resolve = |text: &str| {
+        let items = ensuresql_syntax::parse(0, text).unwrap_or_else(|e| panic!("{text}\n{e:?}"));
+        ensuresql_core::resolve(items).unwrap_or_else(|e| panic!("{text}\n{e:?}"))
+    };
+    let expanded = choose(&text, true);
+    let text = choose(&text, false);
+    let mut p = resolve(&text);
+    if !p.functions.is_empty() {
+        // 関数を使っても、計算式を書き下したのと同じになる
+        assert_eq!(shape(&p), shape(&resolve(&expanded)), "{text}\n{expanded}");
+    }
     // grain は1つしか書けないので、1〜2列の組をすべて追加して一度に確かめる
     for rel in p.rels.iter_mut().filter(|r| r.query().is_some()) {
         let n = rel.cols.len();
@@ -130,6 +185,83 @@ impl Gen<'_> {
         (Table { name, cols, bases: vec![] }, text)
     }
 
+    fn function(&mut self, i: usize) -> String {
+        let params: Vec<Type> = (0..1 + self.rng.below(2)).map(|_| self.ty()).collect();
+        // 列と同じ名前の引数にして、取り違えを見つける
+        let cols: Vec<Column> = params.iter().enumerate().map(|(i, t)| (format!("{{{i}}}"), *t)).collect();
+        // 前に作った関数を呼び出すこともある
+        let (mut body, returns) = match self.rng.below(4) {
+            0 => self.call(&cols).unwrap_or_else(|| self.value(&cols)),
+            _ => self.value(&cols),
+        };
+        if body.starts_with("case") && !body.contains(" else ") {
+            // 展開した側は、漏れの警告を出さないように else null になる
+            body = format!("{CASE}{}", &body["case".len()..]);
+        }
+        let name = format!("f{i}");
+        let names = ["c1", "c0"];
+        let fill = |s: &str| (0..params.len()).fold(s.to_string(), |s, i| s.replace(&format!("{{{i}}}"), names[i]));
+        let mut out: Vec<Column> = vec![("result".into(), returns)];
+        out.extend(params.iter().zip(names).map(|(t, n)| (n.to_string(), *t)));
+        let mut contract = String::new();
+        for _ in 0..1 + self.rng.below(4) {
+            let c = self.implication(&out, "result", returns);
+            contract += &format!(" ensures {c}");
+        }
+        let list: Vec<_> = params.iter().zip(names).map(|(t, n)| format!("{n} {}", t.name())).collect();
+        let text = format!(
+            "function {name}({}) returns {}{contract} as {};\n",
+            list.join(", "),
+            returns.name(),
+            fill(&choose(&body, false)).replace(CASE, "case")
+        );
+        let body = choose(&body, true);
+        self.functions.push(Function {
+            name,
+            params,
+            returns,
+            body: match body.strip_prefix(CASE) {
+                Some(b) => format!("case{} else null end", b.strip_suffix(" end").unwrap()),
+                None => body,
+            },
+        });
+        text
+    }
+
+    /// 関数の呼び出し。引数に合う列がなければ None
+    fn call(&mut self, cols: &[Column]) -> Option<Column> {
+        if self.functions.is_empty() {
+            return None;
+        }
+        let f = self.rng.below(self.functions.len());
+        let mut args = vec![];
+        for ty in self.functions[f].params.clone() {
+            // int は decimal の引数にも渡せる
+            let ty = if ty == Type::Decimal && self.rng.chance(40) {
+                Type::Int
+            } else {
+                ty
+            };
+            let (c, _) = self.column(cols, Some(ty))?;
+            args.push(if ty == Type::Int && self.rng.chance(30) {
+                format!("{c} - 1")
+            } else {
+                c
+            });
+        }
+        let f = &self.functions[f];
+        // 引数の文字に `{1}` が入ることがあるので、いったん別の印に置き換える
+        let mut body = f.body.clone();
+        for i in 0..args.len() {
+            body = body.replace(&format!("{{{i}}}"), &format!("\u{4}{i}"));
+        }
+        for (i, a) in args.iter().enumerate() {
+            body = body.replace(&format!("\u{4}{i}"), &format!("({a})"));
+        }
+        let [a, b, c] = CALL;
+        Some((format!("{a}{}({}){b}({body}){c}", f.name, args.join(", ")), f.returns))
+    }
+
     fn model(&mut self, i: usize, tables: &[Table]) -> (Table, String) {
         let mut scope = tables.to_vec();
         let mut ctes = vec![];
@@ -174,6 +306,11 @@ impl Gen<'_> {
     }
 
     fn value(&mut self, cols: &[Column]) -> Column {
+        if self.rng.chance(25)
+            && let Some(x) = self.call(cols)
+        {
+            return x;
+        }
         let (c, t) = self.column(cols, None).unwrap();
         match self.rng.below(13) {
             0 => (format!("coalesce({c}, {})", self.constant(t)), t),
@@ -353,7 +490,7 @@ impl Gen<'_> {
                 let mut keys = vec![];
                 for _ in 0..1 + self.rng.below(2) {
                     let k = self.value(&usable);
-                    if k.0.starts_with('t') || k.0.starts_with("coalesce") || k.0.starts_with("case") {
+                    if k.0.starts_with('t') || k.0.starts_with(CALL[0]) || k.0.starts_with("coalesce") || k.0.starts_with("case") {
                         keys.push(k);
                     }
                 }

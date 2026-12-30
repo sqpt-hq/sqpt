@@ -269,3 +269,30 @@ fn places_and_unknown_methods() {
     c.notify("exit", Value::Null);
     assert!(c.child.wait().unwrap().success());
 }
+
+#[test]
+fn functions_in_the_editor() {
+    let d = dir("functions");
+    let path = d.join("a.esql");
+    let text = "source o from raw.o (id int not null) grain id;
+function plus(a int) returns int
+ensures a >= 0 implies result >= 1
+ensures result is not null
+as a + 1;
+model m grain id as select id, plus(id) as x from o;";
+    let mut c = Client::start(&d, Value::Null);
+    c.open(&path, text);
+    let shown = c.wait(&path, 1);
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert_eq!(shown[0]["range"]["start"], json!({ "line": 3, "character": 8 }));
+    let to = c.at("textDocument/definition", &path, text, "plus(id)");
+    assert_eq!(to["range"]["start"], json!({ "line": 1, "character": 9 }));
+    let h = c.at("textDocument/hover", &path, text, "plus(id)");
+    let h = h["contents"]["value"].as_str().unwrap();
+    assert!(
+        h.contains("plus(a int) returns int") && h.contains("証明済み") && h.contains("未証明"),
+        "{h}"
+    );
+    let h = c.at("textDocument/hover", &path, text, "a >= 0 implies");
+    assert!(h["contents"]["value"].as_str().unwrap().starts_with("**証明済み**"), "{h}");
+}

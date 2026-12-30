@@ -41,6 +41,24 @@ source の `check` だけは、データベースの CHECK 制約と同じ意味
 
 例: `cargo run -- check examples/status`
 
+### 関数
+
+よく使う計算に名前を付けて、使い回せる。
+
+```
+function net_amount(amount int, cancelled_at date) returns int
+ensures cancelled_at is not null implies result = 0
+as
+case when cancelled_at is not null then 0 else amount end;
+```
+
+- 契約は、どんな引数（NULL を含む）でも成り立つことを、定義した場所で証明する。`result` は関数の結果を表す
+- 使う側では、計算式を展開して証明する。関数の契約に書いていない性質も証明できる
+- 出力する SQL にも計算式を展開するので、データベースに関数は作らない
+- 書けるのは、1つの値を返す計算だけ。`select`、集計、再帰、`tested` は書けない
+
+例: `cargo run -- check examples/function`
+
 ### grain が宣言と違うとき
 
 grain を証明できないときは、出力の1行が実際には何を表すか、どの `JOIN` で行が増えたか、どう直せるかを示す。合計の契約でも、行を増やす `JOIN` を示す。

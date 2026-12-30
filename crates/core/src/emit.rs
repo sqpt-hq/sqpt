@@ -112,7 +112,15 @@ fn display(e: &Expr, col: &dyn Fn(usize, usize) -> String, ty: &dyn Fn(usize, us
 impl Program {
     /// クエリの中の列を `別名.列` で表示する
     pub fn show(&self, q: &Query, e: &Expr) -> String {
-        let col = |t: usize, c: usize| format!("{}.{}", q.tables[t].alias, self.rels[q.tables[t].rel].cols[c].name);
+        let col = |t: usize, c: usize| {
+            let name = &self.rels[q.tables[t].rel].cols[c].name;
+            // 関数の引数には、表の名前がない
+            if q.tables[t].alias.is_empty() {
+                name.clone()
+            } else {
+                format!("{}.{name}", q.tables[t].alias)
+            }
+        };
         display(e, &col, &self.query_col_ty(q))
     }
 

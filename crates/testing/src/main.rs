@@ -214,6 +214,28 @@ fn check_fixes(p: &Program, proof: &Proof) -> Result<u64, String> {
     Ok(n)
 }
 
+/// 関数の「証明済み」の契約が、いろいろな引数で成り立つか確かめる。証明された数を返す
+fn check_functions(p: &Program, rng: &mut Rng) -> Result<u64, String> {
+    let mut n = 0;
+    for f in &p.functions {
+        let p = &f.program;
+        for (scale, modes) in [(None, &MODES[..1]), (Some(ROUND_SCALE), &MODES[..])] {
+            let proof = prove_for(p, scale);
+            let proven = proven(&proof.outcomes);
+            n += if scale.is_none() { proven.len() as u64 } else { 0 };
+            let pool = Pool::new(p, &[0, 1]);
+            for i in 0..20 {
+                let rounding = scale.map(|s| (s, modes[i % modes.len()]));
+                let Some(db) = dataset(p, &pool, rng, rounding) else { continue };
+                if let Some((r, n)) = violations(p, &db, &proven).first() {
+                    return Err(describe(&f.name, p, &db, *r, *n));
+                }
+            }
+        }
+    }
+    Ok(n)
+}
+
 /// `tested` の契約がすべて成り立っているか
 fn tested_hold(p: &Program, db: &Db) -> bool {
     p.rels.iter().enumerate().all(|(r, rel)| {
@@ -258,7 +280,7 @@ fn random(count: u64, seed: u64) -> bool {
     let (rounded, overflowed, crashed) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
     // 漏れなしと判定した case、警告した case、そのうち実際に漏れたもの
     let (complete, warned, leaked) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
-    let fixes = AtomicU64::new(0);
+    let (fixes, functions) = (AtomicU64::new(0), AtomicU64::new(0));
     let failures = Mutex::new(vec![]);
     parallel(|| {
         let mut duck = duck::Duck::new(true);
@@ -268,6 +290,12 @@ fn random(count: u64, seed: u64) -> bool {
                 return;
             }
             let (text, p, mut rng) = case(seed.wrapping_mul(1_000_000_007).wrapping_add(i));
+            match check_functions(&p, &mut rng) {
+                Ok(n) => {
+                    functions.fetch_add(n, Relaxed);
+                }
+                Err(e) => failures.lock().unwrap().push(format!("【関数の契約の反例】\n{e}\n{text}")),
+            }
             let proof = prove(&p);
             match check_fixes(&p, &proof) {
                 Ok(n) => {
@@ -395,6 +423,7 @@ fn random(count: u64, seed: u64) -> bool {
         warned.into_inner(),
         leaked.into_inner()
     );
+    println!("証明された関数の契約 {} 件", functions.into_inner());
     println!("適用して確かめた直し方 {} 件", fixes.into_inner());
     println!("積を丸めて実行したデータ {} 組", rounded.into_inner());
     println!(

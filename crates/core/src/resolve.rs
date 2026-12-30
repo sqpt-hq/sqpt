@@ -3,6 +3,7 @@
 use crate::ir::*;
 use ensuresql_syntax::ast::{self, BinOp, ExprKind, Item, Type};
 use ensuresql_syntax::{Diagnostic, Result, Span};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 /// 全ファイルの宣言を解決し、依存順に並べる。
@@ -48,6 +49,7 @@ pub fn resolve(items: Vec<Item>) -> std::result::Result<Program, Vec<Diagnostic>
     }
 
     let mut b = Builder {
+        fns: Fns::default(),
         items: &items,
         names,
         program: Program::default(),
@@ -55,17 +57,71 @@ pub fn resolve(items: Vec<Item>) -> std::result::Result<Program, Vec<Diagnostic>
         errors,
         path: vec![],
     };
+    b.functions();
+    if !b.errors.is_empty() {
+        // 関数が決まらないと、使う側の型も決まらない
+        return Err(b.errors);
+    }
     for i in 0..items.len() {
         b.visit(i);
     }
-    if b.errors.is_empty() { Ok(b.program) } else { Err(b.errors) }
+    if !b.errors.is_empty() {
+        return Err(b.errors);
+    }
+    let mut calls = b.fns.calls.into_inner();
+    calls.sort_by_key(|(s, _)| (s.file, s.start));
+    calls.dedup();
+    b.program.calls = calls;
+    Ok(b.program)
 }
 
 fn item_name(it: &Item) -> &ast::Ident {
     match it {
         Item::Source(s) => &s.name,
         Item::Model(m) => &m.name,
+        Item::Function(f) => &f.name,
     }
+}
+
+/// 定義の確認が済んだ関数
+struct Def {
+    /// `Program::functions` の番号
+    index: usize,
+    params: Vec<(String, Type)>,
+    body: ast::Expr,
+}
+
+#[derive(Default)]
+struct Fns {
+    defs: HashMap<String, Def>,
+    calls: RefCell<Vec<(Span, usize)>>,
+}
+
+/// 展開した計算式の大きさの上限。何重にも呼び出すと、急に大きくなる
+const MAX_SIZE: usize = 2000;
+const MAX_DEPTH: usize = 100;
+
+fn size(e: &Expr) -> (usize, usize) {
+    let (n, d) = e.children().into_iter().map(size).fold((0, 0), |(n, d), (m, e)| (n + m, d.max(e)));
+    (n + 1, d + 1)
+}
+
+/// この型の値を、`to` 型の引数や結果として使えるか
+fn assignable(from: Type, to: Type) -> bool {
+    let rank = |t| match t {
+        Type::Int => 0,
+        Type::Decimal => 1,
+        _ => 2,
+    };
+    from == to || (from.is_numeric() && to.is_numeric() && rank(from) <= rank(to))
+}
+
+/// 呼び出している関数の名前
+fn called<'e>(e: &'e ast::Expr, out: &mut Vec<&'e ast::Ident>) {
+    if let ExprKind::Call { name, .. } = &e.kind {
+        out.push(name);
+    }
+    ast_children(e).into_iter().for_each(|x| called(x, out));
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -77,6 +133,7 @@ enum State {
 }
 
 struct Builder<'a> {
+    fns: Fns,
     items: &'a [Item],
     names: HashMap<String, usize>,
     program: Program,
@@ -86,6 +143,182 @@ struct Builder<'a> {
 }
 
 impl Builder<'_> {
+    /// すべての関数を、呼び出される側から順に確かめる
+    fn functions(&mut self) {
+        for i in 0..self.items.len() {
+            self.function_after_callees(i);
+        }
+        // 表の参照を調べる前に、循環の検出に使った印を消す
+        let items = self.items;
+        for (s, it) in self.state.iter_mut().zip(items) {
+            *s = if matches!(it, Item::Function(_)) {
+                State::Failed
+            } else {
+                State::New
+            };
+        }
+    }
+
+    fn function_after_callees(&mut self, i: usize) {
+        let items = self.items;
+        let Item::Function(f) = &items[i] else { return };
+        if self.state[i] != State::New {
+            return;
+        }
+        if self.path.len() > MAX_DEPTH {
+            self.errors.push(Diagnostic::new(f.name.span, "関数の呼び出しが深すぎます"));
+            self.state[i] = State::Failed;
+            return;
+        }
+        self.state[i] = State::Visiting;
+        self.path.push(i);
+        let mut callees = vec![];
+        called(&f.body, &mut callees);
+        for c in &f.contract.claims {
+            c.when.iter().chain([&c.expr]).for_each(|e| called(e, &mut callees));
+        }
+        let mut ok = true;
+        for n in callees {
+            let Some(&j) = self.names.get(&n.name) else { continue };
+            if self.state[j] == State::Visiting {
+                let from = self.path.iter().position(|p| *p == j).unwrap();
+                let mut names: Vec<_> = self.path[from..].iter().map(|p| item_name(&items[*p]).name.as_str()).collect();
+                names.push(&n.name);
+                self.errors.push(Diagnostic::new(
+                    n.span,
+                    format!("関数の再帰には対応していません: {}", names.join(" → ")),
+                ));
+                ok = false;
+                continue;
+            }
+            self.function_after_callees(j);
+            // 呼び出す関数が失敗していれば、同じ原因のエラーを重ねない
+            ok &= self.state[j] != State::Failed;
+        }
+        self.path.pop();
+        let result = if ok { self.function(f).map_err(Some) } else { Err(None) };
+        self.state[i] = match result {
+            Ok(()) => State::Done(0),
+            Err(e) => {
+                self.errors.extend(e.flatten());
+                State::Failed
+            }
+        };
+    }
+
+    fn function(&mut self, f: &ast::Function) -> std::result::Result<(), Option<Diagnostic>> {
+        let mut params: Vec<Col> = vec![];
+        for (n, ty) in &f.params {
+            if n.name == "result" {
+                return Err(Some(Diagnostic::new(
+                    n.span,
+                    "`result` は関数の結果を表すので、引数の名前には使えません",
+                )));
+            }
+            if params.iter().any(|p| p.name == n.name) {
+                return Err(Some(Diagnostic::new(n.span, format!("引数 `{}` は2回宣言されています", n.name))));
+            }
+            params.push(Col {
+                name: n.name.clone(),
+                ty: *ty,
+            });
+        }
+        if ["sum", "count", "min", "max", "avg", "coalesce"].contains(&f.name.name.as_str()) {
+            return Err(Some(Diagnostic::new(
+                f.name.span,
+                format!("`{}` は、もとからある関数の名前です", f.name.name),
+            )));
+        }
+        if let Some(g) = &f.contract.grain {
+            return Err(Some(Diagnostic::new(g.span, "関数は1つの値を返すので、grain は書けません")));
+        }
+        for c in &f.contract.claims {
+            if c.tested.is_some() {
+                return Err(Some(
+                    Diagnostic::new(c.span, "関数の契約は、`tested` で実行時テストに回せません")
+                        .note("証明できない性質は、関数を使うモデルの契約に `tested` で書いてください"),
+                ));
+            }
+            no_agg(&c.expr, "関数の契約")?;
+        }
+        no_agg(&f.body, "関数")?;
+        let scope = Scope {
+            tables: vec![(String::new(), &params)],
+            fns: &self.fns,
+            args: None,
+        };
+        let (body, ty) = scope.typed(&f.body)?;
+        check_size(&body, f.body.span)?;
+        if !assignable(ty, f.returns) {
+            return Err(Some(Diagnostic::new(
+                f.returns_span,
+                format!("結果の型は {} と宣言されていますが、計算式は {} です", f.returns.name(), ty.name()),
+            )));
+        }
+        let mut cols = vec![Col { name: "result".into(), ty }];
+        cols.extend(params.iter().cloned());
+        let claims = self.contract(&f.contract, &cols, &[]).map_err(|e| {
+            e.map(|mut d| {
+                d.notes.retain(|n| !n.contains("tested"));
+                d
+            })
+        })?;
+        let span = f.name.span;
+        let input = Rel {
+            name: "引数".into(),
+            span,
+            cols: params.clone(),
+            kind: RelKind::Source {
+                table: vec![],
+                grain: None,
+                not_null: vec![false; params.len()],
+                checks: vec![],
+            },
+            claims: vec![],
+        };
+        let query = Query {
+            distinct: false,
+            items: std::iter::once(body).chain((0..params.len()).map(|c| Expr::Col(0, c))).collect(),
+            tables: vec![Table {
+                rel: 0,
+                alias: String::new(),
+                span,
+                join: None,
+                on: None,
+            }],
+            where_: None,
+            group_by: vec![],
+            having: None,
+        };
+        let output = Rel {
+            name: f.name.name.clone(),
+            span,
+            cols,
+            kind: RelKind::Model { ctes: vec![], query },
+            claims,
+        };
+        self.fns.defs.insert(
+            f.name.name.clone(),
+            Def {
+                index: self.program.functions.len(),
+                params: params.iter().map(|p| (p.name.clone(), p.ty)).collect(),
+                body: f.body.clone(),
+            },
+        );
+        self.program.functions.push(Function {
+            name: f.name.name.clone(),
+            span,
+            params,
+            returns: f.returns,
+            program: Program {
+                rels: vec![input, output],
+                is_function: true,
+                ..Program::default()
+            },
+        });
+        Ok(())
+    }
+
     fn visit(&mut self, i: usize) {
         if self.state[i] != State::New {
             return;
@@ -96,6 +329,7 @@ impl Builder<'_> {
         let r = match &items[i] {
             Item::Source(s) => self.source(s),
             Item::Model(m) => self.model(m),
+            Item::Function(_) => return,
         };
         self.path.pop();
         self.state[i] = match r {
@@ -119,6 +353,12 @@ impl Builder<'_> {
                 format!("`{}` という source / model / CTE はありません", n.name),
             )));
         };
+        if matches!(self.items[i], Item::Function(_)) {
+            return Err(Some(Diagnostic::new(
+                n.span,
+                format!("`{}` は関数なので、表としては使えません", n.name),
+            )));
+        }
         if self.state[i] == State::Visiting {
             let from = self.path.iter().position(|p| *p == i).unwrap();
             let mut names: Vec<_> = self.path[from..].iter().map(|p| item_name(&self.items[*p]).name.as_str()).collect();
@@ -156,6 +396,8 @@ impl Builder<'_> {
         let mut checks = vec![];
         let scope = Scope {
             tables: vec![(s.name.name.clone(), &cols)],
+            fns: &self.fns,
+            args: None,
         };
         for c in &s.columns {
             if let Some(e) = &c.check {
@@ -223,7 +465,11 @@ impl Builder<'_> {
         for (t, ..) in &refs {
             ids.push(self.lookup(&t.name, ctes)?);
         }
-        let mut scope = Scope { tables: vec![] };
+        let mut scope = Scope {
+            tables: vec![],
+            fns: &self.fns,
+            args: None,
+        };
         let mut tables = vec![];
         for ((t, join, on), rel) in refs.into_iter().zip(ids) {
             if scope.tables.iter().any(|(a, _)| *a == t.alias.name) {
@@ -336,6 +582,8 @@ impl Builder<'_> {
                     no_agg(a, "`implies`")?;
                     let scope = Scope {
                         tables: vec![(String::new(), cols)],
+                        fns: &self.fns,
+                        args: None,
                     };
                     kind = ClaimKind::Implies(scope.boolean(a, "`implies` の左側")?.0, Box::new(kind));
                 }
@@ -382,6 +630,8 @@ impl Builder<'_> {
         }
         let scope = Scope {
             tables: vec![(String::new(), cols)],
+            fns: &self.fns,
+            args: None,
         };
         let (x, _) = scope.boolean(e, "契約")?;
         Ok(match classify(&x, cols) {
@@ -516,7 +766,7 @@ fn ast_children(e: &ast::Expr) -> Vec<&ast::Expr> {
         ExprKind::Binary(_, a, b) => vec![a, b],
         ExprKind::In { expr, list, .. } => std::iter::once(&**expr).chain(list).collect(),
         ExprKind::Between { expr, lo, hi, .. } => vec![expr, lo, hi],
-        ExprKind::Coalesce(l) => l.iter().collect(),
+        ExprKind::Coalesce(l) | ExprKind::Call { args: l, .. } => l.iter().collect(),
         ExprKind::Case { whens, else_ } => whens.iter().flat_map(|(a, b)| [a, b]).chain(else_.as_deref()).collect(),
         ExprKind::Agg { arg, .. } => arg.as_deref().into_iter().collect(),
     }
@@ -542,6 +792,17 @@ fn no_agg(e: &ast::Expr, place: &str) -> Result<()> {
 
 struct Scope<'a> {
     tables: Vec<(String, &'a [Col])>,
+    fns: &'a Fns,
+    /// 関数を展開しているときの、引数の名前と値。このときは表の列を参照しない
+    args: Option<Vec<(&'a str, Expr, Type)>>,
+}
+
+fn check_size(e: &Expr, span: Span) -> Result<()> {
+    let (n, depth) = size(e);
+    if n > MAX_SIZE || depth > MAX_DEPTH {
+        return Err(Diagnostic::new(span, "関数を展開すると、計算式が大きくなりすぎます").note("途中の結果を WITH に分けてください"));
+    }
+    Ok(())
 }
 
 // Vec<Col> への参照をそのまま渡せるようにする
@@ -602,44 +863,93 @@ impl<'a> Scope<'a> {
         Ok((v, ty))
     }
 
+    /// 関数の呼び出しを展開する。再帰が深くなるので、`expr` のスタックを小さく保つために分けてある
+    fn call(&self, span: Span, name: &ast::Ident, args: &[ast::Expr]) -> Result<(Expr, Option<Type>)> {
+        let Some(f) = self.fns.defs.get(&name.name) else {
+            let mut known: Vec<&str> = self.fns.defs.keys().map(String::as_str).collect();
+            known.sort();
+            let known = ["sum", "count", "min", "max", "avg", "coalesce"].into_iter().chain(known);
+            return Err(Diagnostic::new(name.span, format!("関数 `{}` はありません", name.name))
+                .note(format!("使える関数: {}", known.collect::<Vec<_>>().join(", "))));
+        };
+        if args.len() != f.params.len() {
+            let params: Vec<_> = f.params.iter().map(|(n, t)| format!("{n} {}", t.name())).collect();
+            return Err(Diagnostic::new(
+                span,
+                format!("`{}` の引数は {} 個ですが、{} 個あります", name.name, f.params.len(), args.len()),
+            )
+            .note(format!("定義: {}({})", name.name, params.join(", "))));
+        }
+        let mut values = vec![];
+        for (a, (param, want)) in args.iter().zip(&f.params) {
+            let (x, t) = self.typed(a)?;
+            if !assignable(t, *want) {
+                return Err(Diagnostic::new(
+                    a.span,
+                    format!("引数 `{param}` には {} が必要ですが、{} です", want.name(), t.name()),
+                ));
+            }
+            values.push((param.as_str(), x, t));
+        }
+        self.fns.calls.borrow_mut().push((name.span, f.index));
+        // 引数の値を当てはめて、計算式をもう一度たどる。型は実際の引数から決め直す
+        let inner = Scope {
+            tables: vec![],
+            fns: self.fns,
+            args: Some(values),
+        };
+        let (x, t) = inner.typed(&f.body)?;
+        check_size(&x, span)?;
+        Ok((x, Some(t)))
+    }
+
+    fn column(&self, table: Option<&ast::Ident>, name: &ast::Ident) -> Result<(Expr, Option<Type>)> {
+        let hits: Vec<(usize, usize)> = self
+            .tables
+            .iter()
+            .enumerate()
+            .filter(|(_, (a, _))| table.is_none_or(|t| t.name == *a))
+            .filter_map(|(i, (_, cols))| cols.iter().position(|c| c.name == name.name).map(|j| (i, j)))
+            .collect();
+        Ok(match hits[..] {
+            [(i, j)] => (Expr::Col(i, j), Some(self.tables[i].1[j].ty)),
+            [] => {
+                if let Some(t) = table
+                    && !self.tables.iter().any(|(a, _)| *a == t.name)
+                {
+                    return Err(Diagnostic::new(t.span, format!("`{}` という表は、ここでは参照できません", t.name)));
+                }
+                let known: Vec<_> = self
+                    .tables
+                    .iter()
+                    .filter(|(a, _)| table.is_none_or(|t| t.name == *a))
+                    .flat_map(|(_, c)| c.iter().map(|c| c.name.as_str()))
+                    .collect();
+                return Err(
+                    Diagnostic::new(name.span, format!("列 `{}` はありません", name.name)).note(format!("ある列: {}", known.join(", ")))
+                );
+            }
+            _ => {
+                let c: Vec<_> = hits.iter().map(|(i, _)| format!("{}.{}", self.tables[*i].0, name.name)).collect();
+                return Err(
+                    Diagnostic::new(name.span, format!("列 `{}` は複数の表にあり、どれか決まりません", name.name))
+                        .note(format!("候補: {}", c.join(", "))),
+                );
+            }
+        })
+    }
+
     fn expr(&self, e: &ast::Expr) -> Result<(Expr, Option<Type>)> {
         let b = Box::new;
         let bool_ = Some(Type::Bool);
         Ok(match &e.kind {
-            ExprKind::Column { table, name } => {
-                let hits: Vec<(usize, usize)> = self
-                    .tables
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, (a, _))| table.as_ref().is_none_or(|t| t.name == *a))
-                    .filter_map(|(i, (_, cols))| cols.iter().position(|c| c.name == name.name).map(|j| (i, j)))
-                    .collect();
-                match hits[..] {
-                    [(i, j)] => (Expr::Col(i, j), Some(self.tables[i].1[j].ty)),
-                    [] => {
-                        if let Some(t) = table
-                            && !self.tables.iter().any(|(a, _)| *a == t.name)
-                        {
-                            return Err(Diagnostic::new(t.span, format!("`{}` という表は、ここでは参照できません", t.name)));
-                        }
-                        let known: Vec<_> = self
-                            .tables
-                            .iter()
-                            .filter(|(a, _)| table.as_ref().is_none_or(|t| t.name == *a))
-                            .flat_map(|(_, c)| c.iter().map(|c| c.name.as_str()))
-                            .collect();
-                        return Err(Diagnostic::new(name.span, format!("列 `{}` はありません", name.name))
-                            .note(format!("ある列: {}", known.join(", "))));
-                    }
-                    _ => {
-                        let c: Vec<_> = hits.iter().map(|(i, _)| format!("{}.{}", self.tables[*i].0, name.name)).collect();
-                        return Err(
-                            Diagnostic::new(name.span, format!("列 `{}` は複数の表にあり、どれか決まりません", name.name))
-                                .note(format!("候補: {}", c.join(", "))),
-                        );
-                    }
-                }
+            ExprKind::Call { name, args } => self.call(e.span, name, args)?,
+            ExprKind::Column { table: None, name } if self.args.is_some() => {
+                let args = self.args.as_ref().unwrap();
+                let (_, x, t) = args.iter().find(|(n, ..)| *n == name.name).expect("定義のときに確認済み");
+                (x.clone(), Some(*t))
             }
+            ExprKind::Column { table, name } => self.column(table.as_ref(), name)?,
             ExprKind::Number { value, decimal } => (
                 Expr::Num {
                     value: *value,
@@ -696,7 +1006,14 @@ impl<'a> Scope<'a> {
                     .map(|(c, _)| Ok(self.boolean(c, "when")?.0))
                     .collect::<Result<Vec<_>>>()?;
                 let (mut v, t) = self.unify_all(whens.iter().map(|(_, x)| x).chain(else_.as_deref()))?;
-                let last = if else_.is_some() { v.pop().map(b) } else { None };
+                let last = if else_.is_some() {
+                    v.pop().map(b)
+                } else if self.args.is_some() {
+                    // 漏れの警告は、関数の定義で1回だけ出す
+                    Some(b(Expr::Null))
+                } else {
+                    None
+                };
                 (Expr::Case(conds.into_iter().zip(v).collect(), last), t)
             }
             ExprKind::Agg { func, distinct, arg } => {

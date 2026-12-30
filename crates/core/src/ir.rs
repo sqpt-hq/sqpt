@@ -10,6 +10,22 @@ pub type RelId = usize;
 #[derive(Debug, Clone, Default)]
 pub struct Program {
     pub rels: Vec<Rel>,
+    pub functions: Vec<Function>,
+    /// 関数を呼び出している場所と、`functions` の番号
+    pub calls: Vec<(Span, usize)>,
+    /// 関数の契約を確かめるためのプログラム
+    pub is_function: bool,
+}
+
+/// 利用者が定義した関数。使う側では計算式に展開済み
+#[derive(Debug, Clone)]
+pub struct Function {
+    pub name: String,
+    pub span: Span,
+    pub params: Vec<Col>,
+    pub returns: Type,
+    /// 契約を確かめるためのプログラム。引数の表と、`result` と引数を列に持つモデルからなる
+    pub program: Program,
 }
 
 #[derive(Debug, Clone)]

@@ -16,6 +16,7 @@ pub struct Ident {
 pub enum Item {
     Source(Source),
     Model(Model),
+    Function(Function),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -40,7 +41,7 @@ impl Type {
             Type::Text => "text",
             Type::Date => "date",
             Type::Bool => "bool",
-            Type::Float => "浮動小数",
+            Type::Float => "float",
         }
     }
 }
@@ -69,6 +70,17 @@ pub struct Model {
     pub name: Ident,
     pub contract: Contract,
     pub query: Query,
+}
+
+/// 1つの値を返す計算
+#[derive(Debug, Clone)]
+pub struct Function {
+    pub name: Ident,
+    pub params: Vec<(Ident, Type)>,
+    pub returns: Type,
+    pub returns_span: Span,
+    pub contract: Contract,
+    pub body: Expr,
 }
 
 #[derive(Debug, Clone)]
@@ -243,6 +255,11 @@ pub enum ExprKind {
     Date(String),
     Bool(bool),
     Null,
+    /// 利用者が定義した関数の呼び出し
+    Call {
+        name: Ident,
+        args: Vec<Expr>,
+    },
     Neg(Box<Expr>),
     Not(Box<Expr>),
     Binary(BinOp, Box<Expr>, Box<Expr>),

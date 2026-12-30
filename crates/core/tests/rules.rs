@@ -478,3 +478,178 @@ fn possible_values_pass_through_models() {
     assert!(matches!(proof.outcomes[3][1], Outcome::Unproven(_)));
     assert_eq!(proof.gaps.len(), 1);
 }
+
+const F: &str = "source o from raw.o (id int not null, amount int check (amount >= 0), price decimal not null, cancelled_at date) grain id;
+    function net(amount int, cancelled_at date) returns int
+    ensures cancelled_at is not null implies result = 0
+    ensures (cancelled_at is null and amount >= 0) implies result >= 0
+    as case when cancelled_at is not null then 0 else amount end;";
+
+fn resolve(src: &str) -> Result<Program, String> {
+    let items = ensuresql_syntax::parse(0, src).map_err(|e| e.message)?;
+    ensuresql_core::resolve(items).map_err(|e| e.iter().map(|d| d.message.clone()).collect::<Vec<_>>().join(" / "))
+}
+
+#[test]
+fn function_contracts() {
+    let p = resolve(F).unwrap();
+    let proof = prove(&p.functions[0].program);
+    assert!(
+        proof.outcomes[1].iter().all(|o| matches!(o, Outcome::Proven(_))),
+        "{:?}",
+        proof.outcomes
+    );
+
+    // NULL の引数で破れる契約と、その反例
+    let p = resolve("function f(a int) returns int ensures a >= 0 implies result > 0 ensures result is not null as a + 1;").unwrap();
+    let f = &p.functions[0].program;
+    let proof = prove(f);
+    assert!(matches!(proof.outcomes[1][0], Outcome::Proven(_)));
+    assert!(matches!(proof.outcomes[1][1], Outcome::Unproven(_)));
+    assert!(counterexample(f, 1, &f.rels[1].claims[1].kind).is_some());
+    // 漏れの警告は定義だけに出る
+    let p = resolve(&format!(
+        "{F} function g(a int) returns int as case when a > 0 then 1 end; model m grain id as select id, g(amount) as x from o;"
+    ))
+    .unwrap();
+    assert_eq!(prove(&p.functions[1].program).gaps.len(), 1);
+    assert_eq!(prove(&p).gaps.len(), 0);
+}
+
+#[test]
+fn functions_are_expanded_where_used() {
+    for (m, want) in [
+        // 計算式に書いてある性質は、関数の契約になくても使える
+        (
+            "model m grain id ensures x is null or x >= 0 as select id, net(amount, cancelled_at) as x from o;",
+            true,
+        ),
+        (
+            "model m grain id ensures c is not null implies x = 0 as select id, cancelled_at as c, net(amount, cancelled_at) as x from o;",
+            true,
+        ),
+        // 引数の中と関数の中で同じ名前を使っても、混ざらない
+        (
+            "function swap(a int, b int) returns int as a - b; model m grain id ensures x = -1 as select id, swap(1, 2) as x from o;",
+            true,
+        ),
+        (
+            "function sub(b int, a int) returns int as a - b; function twice(a int, b int) returns int as sub(a, b) + sub(b, a);
+          model m grain id ensures x = 0 as select id, twice(1, 5) as x from o;",
+            true,
+        ),
+        (
+            "model m grain id ensures x is not null as select id, net(amount, cancelled_at) as x from o;",
+            false,
+        ),
+        // 集計の中と外
+        (
+            "model m grain k ensures x is null or x >= 0 as select net(amount, cancelled_at) as k, sum(net(amount, cancelled_at)) as x
+          from o group by net(amount, cancelled_at);",
+            true,
+        ),
+        (
+            "model m grain k ensures x is null or x >= 0 as select id as k, net(sum(amount), null_date) as x from o2 group by id, null_date;",
+            true,
+        ),
+        (
+            "function rate() returns decimal as 0.1; model m grain id ensures x = 0.1 as select id, rate() as x from o;",
+            true,
+        ),
+        // 引数は decimal でも、int を渡せば int のまま
+        (
+            "function same(a decimal) returns decimal as a; model m grain id ensures x is not null as select id, same(id) as x from o;",
+            true,
+        ),
+        (
+            "function half(a int) returns float as a / 2; model m grain id ensures id is not null as select id, half(amount) as x from o;",
+            true,
+        ),
+    ] {
+        let extra = "source o2 from raw.o2 (id int not null, amount int check (amount >= 0), null_date date) grain unknown;";
+        let p = resolve(&format!("{F} {extra} {m}")).unwrap_or_else(|e| panic!("{m}: {e}"));
+        let r = p.rels.iter().position(|r| r.name == "m").unwrap();
+        let o = prove(&p).outcomes[r].last().unwrap().clone();
+        assert_eq!(matches!(o, Outcome::Proven(_)), want, "{m}: {o:?}");
+    }
+}
+
+/// CLI とエディタ用のサーバーと同じ大きさのスタックで動かす
+#[test]
+fn function_errors() {
+    let thread = std::thread::Builder::new().stack_size(64 << 20);
+    thread.spawn(check_function_errors).unwrap().join().unwrap();
+}
+
+fn check_function_errors() {
+    let nested = |n: usize| {
+        let mut s = String::from("function f0(a int) returns int as a + a;");
+        for i in 1..n {
+            s += &format!(" function f{i}(a int) returns int as f{}(a) + f{}(a);", i - 1, i - 1);
+        }
+        s
+    };
+    let deep = |n: usize| {
+        let mut s = String::from("function f0(a int) returns int as a;");
+        for i in 1..n {
+            s += &format!(" function f{i}(a int) returns int as f{}(a) + 1;", i - 1);
+        }
+        s
+    };
+    for (src, want) in [
+        (
+            "function f(a int) returns int as f(a);".to_string(),
+            "再帰には対応していません: f → f",
+        ),
+        (
+            "function f(a int) returns int as g(a); function g(a int) returns int as f(a);".into(),
+            "f → g → f",
+        ),
+        ("function f(a int) returns text as a;".into(), "結果の型は text"),
+        ("function f(a decimal) returns int as a;".into(), "結果の型は int"),
+        ("function f(a int, a int) returns int as a;".into(), "2回宣言"),
+        ("function f(result int) returns int as 1;".into(), "`result`"),
+        ("function f(a int) returns int as b;".into(), "列 `b`"),
+        ("function f(a int) returns int as sum(a);".into(), "集計関数"),
+        ("function f(a int) returns int as select a;".into(), "`select` は書けません"),
+        ("function f(a int not null) returns int as a;".into(), "`not null`"),
+        ("function f(a int) returns int grain a as a;".into(), "grain は書けません"),
+        (
+            "function f(a int) returns int tested result > 0 because 'x' as a;".into(),
+            "`tested`",
+        ),
+        (
+            "function f(a int) returns int ensures sum(result) = sum(o.a) as a;".into(),
+            "集計関数",
+        ),
+        ("function sum(a int) returns int as a;".into(), "もとからある関数"),
+        (
+            format!("{F} model m grain id as select id, net(id) as x from o;"),
+            "引数は 2 個ですが、1 個",
+        ),
+        (
+            format!("{F} model m grain id as select id, net(price, cancelled_at) as x from o;"),
+            "`amount` には int が必要ですが、decimal",
+        ),
+        (
+            format!("{F} model m grain id as select id, net(null, cancelled_at) as x from o;"),
+            "NULL だけの式",
+        ),
+        (
+            format!("{F} model m grain id as select id, nope(id) as x from o;"),
+            "関数 `nope` はありません",
+        ),
+        (
+            format!("{F} model m grain id as select id from net;"),
+            "関数なので、表としては使えません",
+        ),
+        (format!("{F} model net grain id as select id from o;"), "2回宣言"),
+        // 何重にも呼び出す関数でも、時間や記憶域を使い切らない
+        (nested(60), "大きくなりすぎます"),
+        (deep(5000), "大きくなりすぎます"),
+        (deep(5000).split_inclusive(';').rev().collect(), "深すぎます"),
+    ] {
+        let e = resolve(&src).err().unwrap_or_else(|| panic!("エラーにならない: {src}"));
+        assert!(e.contains(want), "{want}: {}", &e[..e.len().min(400)]);
+    }
+}

@@ -210,8 +210,10 @@ impl Parser<'_> {
             Ok(Item::Source(self.source()?))
         } else if self.eat("model") {
             Ok(Item::Model(self.model()?))
+        } else if self.eat("function") {
+            Ok(Item::Function(self.function()?))
         } else {
-            self.unexpected("`source` か `model` ")
+            self.unexpected("`source` か `model` か `function` ")
         }
     }
 
@@ -257,18 +259,21 @@ impl Parser<'_> {
         })
     }
 
-    fn column_def(&mut self) -> Result<ColumnDef> {
-        let name = self.ident("列名")?;
-        let t = self.ident("列の型")?;
+    /// `float` は割り算と avg の結果の型なので、関数だけで書ける
+    fn ty(&mut self, what: &str, float: bool) -> Result<(Type, Span)> {
+        let t = self.ident(what)?;
         let ty = match t.name.as_str() {
             "int" => Type::Int,
             "decimal" => Type::Decimal,
             "text" => Type::Text,
             "date" => Type::Date,
             "bool" => Type::Bool,
+            "float" if float => Type::Float,
             o => {
-                return Err(Diagnostic::new(t.span, format!("型 `{o}` には対応していません"))
-                    .note("使える型は int / decimal / text / date / bool です"));
+                return Err(Diagnostic::new(t.span, format!("型 `{o}` には対応していません")).note(format!(
+                    "使える型は int / decimal / text / date / bool{} です",
+                    if float { " / float" } else { "" }
+                )));
             }
         };
         if self.at_sym("(") {
@@ -277,6 +282,50 @@ impl Parser<'_> {
                 "型の桁数の指定には対応していません。`decimal` とだけ書いてください",
             ));
         }
+        Ok((ty, t.span))
+    }
+
+    fn function(&mut self) -> Result<Function> {
+        let name = self.ident("関数の名前")?;
+        self.expect_sym("(")?;
+        let mut params = vec![];
+        while !self.at_sym(")") {
+            if !params.is_empty() {
+                self.expect_sym(",")?;
+            }
+            let p = self.ident("引数の名前")?;
+            params.push((p, self.ty("引数の型", true)?.0));
+            if self.at("not") || self.at("check") {
+                return Err(Diagnostic::new(self.peek().span, "引数に `not null` や `check` は書けません")
+                    .note("引数の条件は、契約に `ensures 条件 implies result ...` の形で書いてください"));
+            }
+        }
+        self.expect_sym(")")?;
+        self.expect("returns")?;
+        let (returns, returns_span) = self.ty("結果の型", true)?;
+        let contract = self.contract()?;
+        self.expect("as")?;
+        if self.at("select") || self.at("with") {
+            return Err(Diagnostic::new(
+                self.peek().span,
+                "関数には、1つの値を返す計算式だけを書けます。`select` は書けません",
+            ));
+        }
+        let body = self.expr()?;
+        self.expect_sym(";")?;
+        Ok(Function {
+            name,
+            params,
+            returns,
+            returns_span,
+            contract,
+            body,
+        })
+    }
+
+    fn column_def(&mut self) -> Result<ColumnDef> {
+        let name = self.ident("列名")?;
+        let ty = self.ty("列の型", false)?.0;
         let (mut not_null, mut check) = (None, None);
         loop {
             if self.at("not") && not_null.is_none() {
@@ -826,8 +875,23 @@ impl Parser<'_> {
                 return Ok(ExprKind::Coalesce(v));
             }
             _ => {
-                return Err(Diagnostic::new(start, format!("関数 `{name}` には対応していません"))
-                    .note("使える関数は sum / count / min / max / avg / coalesce です"));
+                let mut args = vec![];
+                while !self.at_sym(")") {
+                    if !args.is_empty() {
+                        self.expect_sym(",")?;
+                    }
+                    args.push(self.expr()?);
+                }
+                self.expect_sym(")")?;
+                if self.at("over") || self.at("filter") {
+                    return self.unexpected("");
+                }
+                let name = Ident {
+                    name: name.into(),
+                    raw: self.src[start.start..start.end].into(),
+                    span: start,
+                };
+                return Ok(ExprKind::Call { name, args });
             }
         };
         let (distinct, arg) = if func == AggFunc::Count && self.eat_sym("*") {
@@ -896,7 +960,6 @@ mod tests {
             ("select * from a", "select *"),
             ("select a.* from a", "列名"),
             ("select distinct on (k) k from a", "DISTINCT ON"),
-            ("select lower(k) as k from a", "lower"),
             ("select k from raw.a", "source"),
             ("select k from a where k like 'x'", "LIKE"),
             ("select k from a where k not like 'x'", "LIKE"),

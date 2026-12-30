@@ -3,7 +3,7 @@
 use crate::render;
 use ensuresql_core::dialect::{self, Dialect};
 use ensuresql_core::ir::*;
-use ensuresql_core::prove::{Explanation, Fix, Outcome, Proof, Unit, explain, grain_candidates, prove_for};
+use ensuresql_core::prove::{Explanation, Fix, Outcome, Proof, Unit as RowUnit, explain, grain_candidates, prove_for};
 use ensuresql_core::search::{Counterexample, counterexample};
 use ensuresql_syntax::{Diagnostic, SourceFile, Span};
 
@@ -77,13 +77,13 @@ fn names(p: &Program, r: RelId, cols: &[usize]) -> String {
 }
 
 /// 出力の1行が実際には何を表すか
-fn unit_text(p: &Program, q: &Query, unit: &Unit) -> String {
+fn unit_text(p: &Program, q: &Query, unit: &RowUnit) -> String {
     let (names, each) = match unit {
-        Unit::Keys(k) => (
+        RowUnit::Keys(k) => (
             k.iter().map(|k| format!("`{}`", p.show(q, &q.group_by[*k]))).collect::<Vec<_>>(),
             "ごとに1行",
         ),
-        Unit::Rows(t) => (t.iter().map(|t| format!("`{}` の1行", q.tables[*t].alias)).collect(), "につき1行"),
+        RowUnit::Rows(t) => (t.iter().map(|t| format!("`{}` の1行", q.tables[*t].alias)).collect(), "につき1行"),
     };
     let set = if names.len() > 1 { "の組" } else { "" };
     format!("{}{set}{each}", names.join(" と "))
@@ -116,7 +116,7 @@ fn grain_notes(p: &Program, r: RelId, declared: &[usize], e: &Explanation, wrong
             grain.join(", ")
         ));
     }
-    if matches!(e.unit, Some(Unit::Rows(_))) && e.fanouts.iter().all(|f| f.fix.is_none()) {
+    if matches!(e.unit, Some(RowUnit::Rows(_))) && e.fanouts.iter().all(|f| f.fix.is_none()) {
         notes.push(format!(
             "SQL のほうを直すなら、GROUP BY で {} ごとに1行にまとめてください",
             names(p, r, declared)
@@ -179,6 +179,7 @@ fn aggregate(p: &Program, q: &Query, t: usize, keys: &[usize], filters: &[Expr],
 pub fn kind_name(p: &Program, r: RelId) -> &'static str {
     match p.rels[r].kind {
         RelKind::Cte { .. } => "CTE",
+        RelKind::Model { .. } if p.is_function => "関数",
         RelKind::Model { .. } => "model",
         RelKind::Source { .. } => "source",
     }
@@ -220,17 +221,19 @@ fn rounding_note(d: &dyn Dialect) -> String {
 }
 
 /// 方言ごとの違いを表示する。(未証明があるか, エラーがあるか) を返す
-pub fn compare(p: &Program, exact: &Proof, dialects: &[&'static dyn Dialect], schema: Option<&str>, files: &[SourceFile]) -> (bool, bool) {
+pub fn compare(p: &Program, dialects: &[&'static dyn Dialect], schema: Option<&str>, files: &[SourceFile]) -> (bool, bool) {
     let (mut unproven, mut failed) = (false, false);
     let mut rows = vec![];
     let mut details = vec![];
     for d in dialects {
         let errors = dialect::check(p, *d, schema);
         let warnings = dialect::warnings(p, *d);
-        let proof = prove_for(p, d.product_scale());
         let mut only_here = 0;
-        for (r, rel) in p.rels.iter().enumerate() {
-            for ((c, here), base) in rel.claims.iter().zip(&proof.outcomes[r]).zip(&exact.outcomes[r]) {
+        for (p, r, rel, u) in units(p, *d)
+            .iter()
+            .flat_map(|u| u.program.rels.iter().enumerate().map(move |(r, rel)| (u.program, r, rel, u)))
+        {
+            for ((c, here), base) in rel.claims.iter().zip(&u.proof.outcomes[r]).zip(&u.exact.outcomes[r]) {
                 unproven |= is_unproven(here);
                 if let Outcome::Unproven(why) = here
                     && !is_unproven(base)
@@ -274,9 +277,41 @@ pub fn compare(p: &Program, exact: &Proof, dialects: &[&'static dyn Dialect], sc
     (unproven, failed)
 }
 
-/// `proof` はこの方言での証明、`exact` は積に誤差がないときの証明
-pub fn print(p: &Program, proof: &Proof, exact: &Proof, d: &dyn Dialect, files: &[SourceFile]) -> Summary {
+/// 一緒に証明するまとまり。`proof` はこの方言での証明、`exact` は積に誤差がないときの証明
+pub struct Unit<'a> {
+    pub program: &'a Program,
+    pub proof: Proof,
+    pub exact: Proof,
+}
+
+/// 関数を1つずつ、最後に source とモデルを証明する
+pub fn units<'a>(p: &'a Program, d: &dyn Dialect) -> Vec<Unit<'a>> {
+    let all = p.functions.iter().map(|f| &f.program).chain([p]);
+    all.map(|program| Unit {
+        program,
+        proof: prove_for(program, d.product_scale()),
+        exact: prove_for(program, None),
+    })
+    .collect()
+}
+
+pub fn print(units: &[Unit], d: &dyn Dialect, files: &[SourceFile]) -> Summary {
     let mut s = Summary::default();
+    for u in units {
+        print_claims(u.program, &u.proof, &mut s);
+    }
+    println!();
+    for f in units.iter().flat_map(|u| findings(u.program, &u.proof, &u.exact, d)) {
+        eprintln!("{}", f.render(files));
+    }
+    println!(
+        "証明済み {} 件、条件付きの証明 {} 件、テストに回した契約 {} 件、未証明 {} 件",
+        s.proven, s.conditional, s.tested, s.unproven
+    );
+    s
+}
+
+fn print_claims(p: &Program, proof: &Proof, s: &mut Summary) {
     let name = |r: RelId| full_name(p, r);
     for (r, rel) in p.rels.iter().enumerate() {
         if rel.query().is_none() {
@@ -312,15 +347,6 @@ pub fn print(p: &Program, proof: &Proof, exact: &Proof, d: &dyn Dialect, files: 
             }
         }
     }
-    println!();
-    for f in findings(p, proof, exact, d) {
-        eprintln!("{}", f.render(files));
-    }
-    println!(
-        "証明済み {} 件、条件付きの証明 {} 件、テストに回した契約 {} 件、未証明 {} 件",
-        s.proven, s.conditional, s.tested, s.unproven
-    );
-    s
 }
 
 /// 証明できなかった契約と、`case` の漏れ
@@ -376,7 +402,9 @@ fn failure(p: &Program, proof: &Proof, r: RelId, c: &Claim, mut notes: Vec<Strin
         if upstream {
             notes.push("上流に未証明の契約があります。未証明の契約は前提に使えないので、先に上流を直してください".into());
         }
-        notes.push("証明できない理由がわかっているなら、`tested ... because '理由'` で実行時テストに回せます".into());
+        if !p.is_function {
+            notes.push("証明できない理由がわかっているなら、`tested ... because '理由'` で実行時テストに回せます".into());
+        }
         format!("契約 `{text}` を証明できません")
     };
     Finding {
@@ -398,7 +426,8 @@ fn example(p: &Program, r: RelId, c: &Claim, ce: &Counterexample) -> String {
         render::table(&h, &rows)
     };
     let mut s = String::from("  契約が破れるデータの例:\n");
-    for (t, rows) in &ce.sources {
+    // 引数のない関数には、示す表がない
+    for (t, rows) in ce.sources.iter().filter(|(t, _)| !p.rels[*t].cols.is_empty()) {
         s += &format!("\n  {}\n{}\n", p.rels[*t].name, show(*t, rows));
     }
     s += &format!("\n  → {} の結果\n{}\n", p.rels[r].name, show(r, &ce.output));

@@ -10,14 +10,14 @@
       "patterns": [{ "name": "constant.character.escape.ensuresql", "match": "''" }]
     },
     {
-      "match": "(?i)\\b(source|model)\\s+([\\p{L}_][\\p{L}\\p{N}_]*)",
+      "match": "(?i)\\b(source|model|function)\\s+([\\p{L}_][\\p{L}\\p{N}_]*)",
       "captures": {
         "1": { "name": "keyword.declaration.ensuresql" },
         "2": { "name": "entity.name.type.ensuresql" }
       }
     },
-    { "name": "keyword.control.contract.ensuresql", "match": "(?i)\\b(grain|ensures|tested|because|implies|check|unknown)\\b" },
-    { "name": "storage.type.ensuresql", "match": "(?i)\\b(int|decimal|text|date|bool)\\b" },
+    { "name": "keyword.control.contract.ensuresql", "match": "(?i)\\b(grain|ensures|tested|because|implies|check|unknown|returns)\\b" },
+    { "name": "storage.type.ensuresql", "match": "(?i)\\b(int|decimal|text|date|bool|float)\\b" },
     { "name": "constant.language.ensuresql", "match": "(?i)\\b(null|true|false)\\b" },
     { "name": "support.function.ensuresql", "match": "(?i)\\b(sum|count|min|max|avg|coalesce)\\b(?=\\s*\\()" },
     {

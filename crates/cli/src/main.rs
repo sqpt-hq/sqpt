@@ -14,6 +14,9 @@ use std::process::ExitCode;
 const UNPROVEN: u8 = 1;
 const ERROR: u8 = 2;
 
+/// 証明を行うスレッドのスタックの大きさ
+const STACK: usize = 64 << 20;
+
 struct Args {
     build: bool,
     strict: bool,
@@ -114,7 +117,13 @@ fn main() -> ExitCode {
             return ExitCode::from(ERROR);
         }
     };
-    let code = run(&args);
+    // 式をたどる処理は再帰なので、深い式でもあふれない大きさにする
+    let code = std::thread::scope(|s| {
+        let thread = std::thread::Builder::new().stack_size(STACK);
+        thread.spawn_scoped(s, || run(&args)).expect("スレッドを作る").join()
+    });
+    // 内部エラーのときも、下で古い SQL を消す
+    let code = code.unwrap_or(ERROR);
     if args.build && code != 0 {
         // 古い SQL が実行されるのを防ぐ
         match clean(&args.out) {
@@ -176,8 +185,7 @@ fn run(args: &Args) -> u8 {
             eprintln!("エラー: {} では、ビューを作る場所を --schema で指定してください", d.name());
             return ERROR;
         }
-        let here = prove::prove_for(&program, d.product_scale());
-        let summary = report::print(&program, &here, &proof, d, &files);
+        let summary = report::print(&report::units(&program, d), d, &files);
         for w in dialect::warnings(&program, d) {
             eprintln!("{}", render::diagnostic("警告", &files, &w));
         }
@@ -189,8 +197,9 @@ fn run(args: &Args) -> u8 {
         }
     } else {
         // 誤差のない意味での結果を示してから、方言ごとの違いを比べる
-        let summary = report::print(&program, &proof, &proof, args.dialects[0], &files);
-        let (unproven, errors) = report::compare(&program, &proof, &args.dialects, schema, &files);
+        let exact = dialect::ALL[0];
+        let summary = report::print(&report::units(&program, exact), exact, &files);
+        let (unproven, errors) = report::compare(&program, &args.dialects, schema, &files);
         if errors {
             return ERROR;
         }

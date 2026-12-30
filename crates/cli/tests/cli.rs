@@ -272,3 +272,29 @@ fn build_mentions_duckdb_bugs() {
     assert!(d.run(&["build"]).1.contains("disabled_optimizers"));
     assert!(!d.run(&["build", "--dialect", "postgres"]).1.contains("disabled_optimizers"));
 }
+
+#[test]
+fn functions_are_proven_and_expanded() {
+    let d = Dir::new("functions");
+    let text = include_str!("../../../examples/function/net_amount.esql");
+    d.write("a.esql", text);
+    let (code, out) = d.run(&["build", "--dialect", "postgres"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("関数 net_amount") && out.contains("model sales"), "{out}");
+    let sql = fs::read_to_string(d.0.join("ensuresql-out/models/001_sales.sql")).unwrap();
+    assert!(sql.contains("case when") && !sql.contains("net_amount"), "{sql}");
+
+    // 関数の契約が破れていれば、SQL は出力しない
+    d.write("a.esql", &text.replace("then 0 else amount end", "then amount else 0 end"));
+    let (code, out) = d.run(&["build"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("引数") && out.contains("→ net_amount の結果"), "{out}");
+    assert!(d.files("models").is_empty());
+    assert_eq!(d.run(&["check", "--dialect", "all"]).0, 1);
+
+    // 引数のない関数でも、失敗を表示できる
+    d.write("a.esql", "function f() returns int ensures result > 1 as 1;");
+    let (code, out) = d.run(&["check"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("→ f の結果"), "{out}");
+}
