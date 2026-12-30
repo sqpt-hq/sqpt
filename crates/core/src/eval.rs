@@ -2,8 +2,8 @@
 //! DuckDB と結果が合うことは、ランダム試験で確かめる。
 
 use crate::ir::*;
-use ensuresql_syntax::ast::{AggFunc, BinOp, JoinKind};
-use ensuresql_syntax::{Dec, Round};
+use sqpt_syntax::ast::{AggFunc, BinOp, JoinKind};
+use sqpt_syntax::{Dec, Round};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -234,6 +234,7 @@ fn eval(e: &Expr, env: &Env) -> R<Value> {
             }
             els.as_ref().map_or(Ok(Value::Null), |x| ev(x))?
         }
+        Expr::RowNumber { .. } => unreachable!("出力の列の一番外側だけ。`run` が計算する"),
         Expr::Agg(f, distinct, arg) => {
             let rows = env.group.expect("集計関数は集計クエリの中だけ");
             let Some(arg) = arg else {
@@ -286,6 +287,42 @@ fn eval(e: &Expr, env: &Env) -> R<Value> {
             }
         }
     })
+}
+
+/// 行ごとの番号。並び順が同点なら、先にある行を先にする
+fn row_numbers(partition: &[Expr], order: &[Order], rows: &[Vec<&Row>], rounding: Rounding) -> R<Vec<i64>> {
+    let mut groups: HashMap<Row, Vec<(Row, usize)>> = HashMap::new();
+    for (i, row) in rows.iter().enumerate() {
+        let env = Env {
+            rounding,
+            row,
+            group: None,
+        };
+        let part = partition.iter().map(|e| eval(e, &env)).collect::<R<Row>>()?;
+        let keys = order.iter().map(|o| eval(&o.expr, &env)).collect::<R<Row>>()?;
+        groups.entry(part).or_default().push((keys, i));
+    }
+    let mut out = vec![0; rows.len()];
+    for mut g in groups.into_values() {
+        g.sort_by(|(a, _), (b, _)| {
+            let each = order.iter().zip(a.iter().zip(b)).map(|(o, (a, b))| match (a, b) {
+                (Value::Null, Value::Null) => Ordering::Equal,
+                (Value::Null, _) if o.nulls_first => Ordering::Less,
+                (Value::Null, _) => Ordering::Greater,
+                (_, Value::Null) if o.nulls_first => Ordering::Greater,
+                (_, Value::Null) => Ordering::Less,
+                _ => {
+                    let c = compare(a, b).unwrap_or(Ordering::Equal);
+                    if o.desc { c.reverse() } else { c }
+                }
+            });
+            each.fold(Ordering::Equal, Ordering::then)
+        });
+        for (n, (_, i)) in g.iter().enumerate() {
+            out[*i] = n as i64 + 1;
+        }
+    }
+    Ok(out)
 }
 
 /// CTE / モデルを1つ計算する
@@ -389,13 +426,25 @@ fn run(p: &Program, db: &Db, q: &Query, rounding: Rounding) -> R<Vec<Row>> {
             out.push(q.items.iter().map(|e| eval(e, &env)).collect::<R<Row>>()?);
         }
     } else {
-        for r in &rows {
+        let numbers = q
+            .items
+            .iter()
+            .map(|e| match e {
+                Expr::RowNumber { partition, order } => row_numbers(partition, order, &rows, rounding),
+                _ => Ok(vec![]),
+            })
+            .collect::<R<Vec<_>>>()?;
+        for (i, r) in rows.iter().enumerate() {
             let env = Env {
                 rounding,
                 row: r,
                 group: None,
             };
-            out.push(q.items.iter().map(|e| eval(e, &env)).collect::<R<Row>>()?);
+            let item = |(e, n): (&Expr, &Vec<i64>)| match e {
+                Expr::RowNumber { .. } => Ok(Value::Num(Dec::int(n[i]))),
+                _ => eval(e, &env),
+            };
+            out.push(q.items.iter().zip(&numbers).map(item).collect::<R<Row>>()?);
         }
     }
     if q.distinct {
@@ -410,6 +459,20 @@ pub fn compute(p: &Program, db: &mut Db, rels: &[RelId], rounding: Rounding) -> 
     for r in rels {
         if let Some(q) = p.rels[*r].query() {
             db[*r] = Some(run(p, db, q, rounding)?);
+        } else if let Some((parts, all)) = p.rels[*r].union() {
+            let mut rows: Vec<Row> = parts
+                .iter()
+                .flat_map(|x| db[*x].as_ref().expect("依存順に計算する"))
+                .cloned()
+                .collect();
+            if !all {
+                let mut seen = HashSet::new();
+                rows.retain(|r| seen.insert(r.clone()));
+            }
+            if rows.len() > MAX_ROWS {
+                return Err(GiveUp);
+            }
+            db[*r] = Some(rows);
         }
     }
     Ok(())

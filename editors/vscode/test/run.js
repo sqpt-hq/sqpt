@@ -6,13 +6,13 @@ const os = require("node:os");
 const path = require("node:path");
 
 const root = path.resolve(__dirname, "../../..");
-const temp = fs.mkdtempSync(path.join(os.tmpdir(), "esql-"));
+const temp = fs.mkdtempSync(path.join(os.tmpdir(), "sqpt-"));
 const workspace = path.join(temp, "workspace");
 fs.cpSync(path.join(root, "examples"), workspace, { recursive: true });
 fs.mkdirSync(path.join(temp, "user/User"), { recursive: true });
 fs.writeFileSync(
   path.join(temp, "user/User/settings.json"),
-  JSON.stringify({ "ensuresql.path": path.join(root, "target/debug/ensuresql"), "ensuresql.projects": ["*"] }),
+  JSON.stringify({ "sqpt.path": path.join(root, "target/debug/sqpt"), "sqpt.projects": ["*"] }),
 );
 const result = path.join(temp, "result.txt");
 const r = spawnSync(
@@ -29,7 +29,7 @@ const r = spawnSync(
     `--extensionTestsPath=${path.join(__dirname, "suite.js")}`,
     workspace,
   ],
-  { stdio: "inherit", timeout: 90_000, env: { ...process.env, ENSURESQL_TEST_RESULT: result } },
+  { stdio: "inherit", timeout: 90_000, env: { ...process.env, SQPT_TEST_RESULT: result } },
 );
 const text = fs.existsSync(result) ? fs.readFileSync(result, "utf8") : `結果がありません（終了コード ${r.status}）`;
 console.log(text);

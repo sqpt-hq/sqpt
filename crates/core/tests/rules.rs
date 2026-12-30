@@ -1,8 +1,8 @@
 //! 4章の規則ごとの単体テスト。
 
-use ensuresql_core::ir::Program;
-use ensuresql_core::prove::{Outcome, prove};
-use ensuresql_core::search::counterexample;
+use sqpt_core::ir::Program;
+use sqpt_core::prove::{Outcome, prove};
+use sqpt_core::search::counterexample;
 
 const SOURCES: &str = "
 source a (id int not null, k int, v int check (v >= 0)) grain id;
@@ -14,8 +14,8 @@ source u (x int not null, d decimal check (d > 0)) grain unknown;
 fn compile(models: &str) -> Program {
     // source に実テーブルを補う
     let src = SOURCES.replace(" (", " from raw.t (").replace("check from raw.t (", "check (");
-    let items = ensuresql_syntax::parse(0, &format!("{src}{models}")).unwrap_or_else(|e| panic!("{models}: {e:?}"));
-    ensuresql_core::resolve(items).unwrap_or_else(|e| panic!("{models}: {e:?}"))
+    let items = sqpt_syntax::parse(0, &format!("{src}{models}")).unwrap_or_else(|e| panic!("{models}: {e:?}"));
+    sqpt_core::resolve(items).unwrap_or_else(|e| panic!("{models}: {e:?}"))
 }
 
 /// 最後のモデルの、最後の契約の結果
@@ -261,7 +261,7 @@ fn name_errors() {
         ),
     ] {
         let src = SOURCES.replace(" (", " from raw.t (").replace("check from raw.t (", "check (");
-        let e = ensuresql_core::resolve(ensuresql_syntax::parse(0, &format!("{src}{m}")).unwrap()).expect_err(m);
+        let e = sqpt_core::resolve(sqpt_syntax::parse(0, &format!("{src}{m}")).unwrap()).expect_err(m);
         assert!(e[0].message.contains(want), "{m}: {}", e[0].message);
     }
 }
@@ -431,7 +431,7 @@ fn possible_values_and_gaps() {
         ("coalesce(n, 'z')", "x in ('x', 'y', 'z')", true, None),
     ] {
         let src = format!("{STATUS} model m grain id ensures {c} as select id, {e} as x from o;");
-        let p = ensuresql_core::resolve(ensuresql_syntax::parse(0, &src).unwrap()).unwrap();
+        let p = sqpt_core::resolve(sqpt_syntax::parse(0, &src).unwrap()).unwrap();
         let proof = prove(&p);
         let o = proof.outcomes[1].last().unwrap();
         assert_eq!(matches!(o, Outcome::Proven(_)), want, "{e} / {c}: {o:?}");
@@ -450,9 +450,7 @@ fn possible_values_and_gaps() {
 fn gaps_consider_filters_and_places() {
     let gaps = |q: &str| {
         let src = format!("{STATUS} model m grain c tested because 'x' as {q};");
-        prove(&ensuresql_core::resolve(ensuresql_syntax::parse(0, &src).unwrap()).unwrap())
-            .gaps
-            .len()
+        prove(&sqpt_core::resolve(sqpt_syntax::parse(0, &src).unwrap()).unwrap()).gaps.len()
     };
     let case = "case when s = 'new' then 1 when s = 'paid' then 2 end";
     assert_eq!(gaps(&format!("select {case} as c from o")), 1);
@@ -472,7 +470,7 @@ fn possible_values_pass_through_models() {
          model m2 grain id ensures v in (0, 1) as select id, case l when 'ok' then 1 when 'ng' then 0 end as v from m1;
          model m3 grain id ensures v in (0, 1) as select o.id, case m1.l when 'ok' then 1 when 'ng' then 0 end as v from o left join m1 on o.r = m1.id;"
     );
-    let proof = prove(&ensuresql_core::resolve(ensuresql_syntax::parse(0, &src).unwrap()).unwrap());
+    let proof = prove(&sqpt_core::resolve(sqpt_syntax::parse(0, &src).unwrap()).unwrap());
     assert!(matches!(proof.outcomes[2][1], Outcome::Proven(_)));
     // LEFT JOIN で相手がない行は、どの条件にも当てはまらない
     assert!(matches!(proof.outcomes[3][1], Outcome::Unproven(_)));
@@ -486,8 +484,8 @@ const F: &str = "source o from raw.o (id int not null, amount int check (amount 
     as case when cancelled_at is not null then 0 else amount end;";
 
 fn resolve(src: &str) -> Result<Program, String> {
-    let items = ensuresql_syntax::parse(0, src).map_err(|e| e.message)?;
-    ensuresql_core::resolve(items).map_err(|e| e.iter().map(|d| d.message.clone()).collect::<Vec<_>>().join(" / "))
+    let items = sqpt_syntax::parse(0, src).map_err(|e| e.message)?;
+    sqpt_core::resolve(items).map_err(|e| e.iter().map(|d| d.message.clone()).collect::<Vec<_>>().join(" / "))
 }
 
 #[test]
@@ -651,5 +649,238 @@ fn check_function_errors() {
     ] {
         let e = resolve(&src).err().unwrap_or_else(|| panic!("エラーにならない: {src}"));
         assert!(e.contains(want), "{want}: {}", &e[..e.len().min(400)]);
+    }
+}
+
+const EVENTS: &str = "source e from raw.e (id int not null, k int not null, at date, amount int not null) grain id;";
+
+fn latest(over: &str, rest: &str) -> String {
+    format!("{EVENTS} model m grain k as with r grain id as (select id, k, at, amount, row_number() over ({over}) as n from e) {rest};")
+}
+
+#[test]
+fn row_number_keeps_one_row_per_group() {
+    let by_k = "partition by k order by at desc, id";
+    for (src, want) in [
+        (latest(by_k, "select k, amount from r where n = 1"), true),
+        // 同点がありうるときも、1行だけ残ることは変わらない
+        (latest("partition by k order by at", "select k, amount from r where n = 1"), true),
+        (latest(by_k, "select k, amount from r"), false),
+        (latest(by_k, "select k, amount from r where n <= 2"), false),
+        (latest("partition by id order by at", "select k, amount from r where n = 1"), false),
+        (latest("order by id", "select k, amount from r where n = 1"), true),
+        // 結合の条件に書いてもよい
+        (
+            latest(by_k, "select a.id as k, r.amount from e a left join r on a.k = r.k and r.n = 1"),
+            true,
+        ),
+        (latest(by_k, "select a.id as k, r.amount from e a left join r on a.k = r.k"), false),
+    ] {
+        let p = resolve(&src).unwrap_or_else(|e| panic!("{src}: {e}"));
+        let r = p.rels.iter().position(|r| r.name == "m").unwrap();
+        let o = &prove(&p).outcomes[r][0];
+        assert_eq!(matches!(o, Outcome::Proven(_)), want, "{src}: {o:?}");
+    }
+    // 番号は1以上で、NULL にならない
+    let p = resolve(&format!(
+        "{EVENTS} model m grain id ensures n >= 1 as select id, row_number() over (order by id) as n from e;"
+    ))
+    .unwrap();
+    assert!(matches!(prove(&p).outcomes[1][1], Outcome::Proven(_)));
+}
+
+#[test]
+fn row_number_ties() {
+    for (over, add) in [
+        ("partition by k order by at desc, id", None),
+        ("order by id", None),
+        ("partition by id order by at", None),
+        ("partition by k order by at", Some(vec![(0, 0)])),
+        // 計算した値は、違う行で同じになりうる
+        ("partition by k order by id * id", Some(vec![(0, 0)])),
+    ] {
+        let p = resolve(&latest(over, "select k, amount from r where n = 1")).unwrap();
+        let proof = prove(&p);
+        assert_eq!(proof.ties.first().map(|t| t.add.clone()), add, "{over}");
+        assert_eq!(proof.stable(2), add.is_none(), "{over}");
+        // 計算し直すたびに結果が変わる表とは、合計を比べられない
+        let more = "model t grain k ensures sum(amount) = sum(m.amount) as select k, amount from m;";
+        let p = resolve(&(latest(over, "select k, amount from r where n = 1") + more)).unwrap();
+        let o = &prove(&p).outcomes[3][1];
+        assert_eq!(matches!(o, Outcome::Proven(_)), add.is_none(), "{over}: {o:?}");
+    }
+}
+
+#[test]
+fn row_number_errors() {
+    for (select, want) in [
+        ("id, row_number() over (partition by k) as n from e", "`order by` が必要"),
+        ("id, row_number() over () as n from e", "`order by` が必要"),
+        ("id, row_number() over (order by 1) as n from e", "定数"),
+        ("id, row_number() over (partition by 1 order by id) as n from e", "定数"),
+        (
+            "id, row_number() over (partition by amount / 2 order by id) as n from e",
+            "浮動小数",
+        ),
+        ("id, row_number() over (order by sum(id)) as n from e", "集計関数"),
+        ("id, row_number() over (order by id) + 1 as n from e", "形だけ"),
+        ("id from e where row_number() over (order by id) = 1", "形だけ"),
+        ("id, row_number() over (order by id) as n from e group by id", "GROUP BY"),
+        ("id, sum(amount) over (partition by k) as n from e", "`row_number()"),
+        ("id, rank() over (order by k) as n from e", "`row_number()"),
+        ("id, row_number() as n from e", "over"),
+        ("id, row_number() over (order by id nulls) as n from e", "last"),
+    ] {
+        let e = resolve(&format!("{EVENTS} model m grain id as select {select};")).expect_err(select);
+        assert!(e.contains(want), "{select}: {e}");
+    }
+    let e = resolve("function row_number(a int) returns int as a;").unwrap_err();
+    assert!(e.contains("もとからある関数"), "{e}");
+}
+
+/// WHERE に移した等式がないと grain を証明できないなら、直し方として示さない
+#[test]
+fn fix_does_not_rely_on_moved_conditions() {
+    let src = "source a from raw.a (id int not null) grain id;
+        source b from raw.b (k int not null, v int not null, id int not null) grain id;
+        model m grain v as select b.v from a join b on a.id = b.k and b.k = b.v;";
+    let p = resolve(src).unwrap();
+    let proof = prove(&p);
+    let e = sqpt_core::prove::explain(&p, &proof, 2, &p.rels[2].claims[0].kind).unwrap();
+    assert_eq!(e.fanouts.len(), 1);
+    assert_eq!(e.fanouts[0].fix, None);
+}
+
+const SHOPS: &str = "source s from raw.s (id int not null, amount int not null check (amount >= 0), at date, kind text check (kind in ('a', 'b'))) grain id;
+    source o from raw.o (id int not null, amount int not null check (amount >= 5), coupon text) grain id;";
+
+#[test]
+fn union_contracts() {
+    for (model, want) in [
+        // SELECT ごとに違う定数があれば、行が重ならない
+        (
+            "grain c, id as select 'x' as c, id from s union all select 'y' as c, id from o",
+            true,
+        ),
+        ("grain id as select 'x' as c, id from s union all select 'y' as c, id from o", false),
+        (
+            "grain c, id as select 'x' as c, id from s union all select 'x' as c, id from o",
+            false,
+        ),
+        // 3つのうち2つが重なる
+        (
+            "grain c, id as select 'x' as c, id from s union all select 'y' as c, id from o union all select 'x' as c, id from s",
+            false,
+        ),
+        // それぞれの SELECT の中でも、行が決まらないといけない
+        (
+            "grain c, amount as select 'x' as c, amount from s union all select 'y' as c, amount from o",
+            false,
+        ),
+        // 条件で分けた場合。kind が NULL の行は、どちらの条件も真にならない
+        (
+            "grain id, kind as select id, kind from s where kind = 'a' union all select id, kind from s where kind <> 'a'",
+            true,
+        ),
+        (
+            "grain id, kind as select id, kind from s where kind = 'a' union all select id, kind from s where kind is null",
+            true,
+        ),
+        (
+            "grain id, kind as select id, kind from s where kind = 'a' or kind is null union all select id, kind from s where kind = 'b' or kind is null",
+            false,
+        ),
+        // 範囲が重ならない
+        (
+            "grain id, amount as select id, amount from s where amount < 5 union all select id, amount from o",
+            true,
+        ),
+        (
+            "grain id, amount as select id, amount from s where amount <= 5 union all select id, amount from o",
+            false,
+        ),
+        // 重複を除く union
+        ("grain id as select id from s union select id from o", true),
+        ("grain id as select id from s union all select id from o", false),
+        ("grain id as select id, amount from s union select id, amount from o", false),
+        // 1行ごとの契約は、すべての SELECT で成り立てばよい
+        (
+            "grain c, id ensures amount >= 0 as select 'x' as c, id, amount from s union all select 'y' as c, id, amount from o",
+            true,
+        ),
+        (
+            "grain c, id ensures amount >= 5 as select 'x' as c, id, amount from s union all select 'y' as c, id, amount from o",
+            false,
+        ),
+        (
+            "grain c, id ensures c = 'y' implies amount >= 5 as select 'x' as c, id, amount from s union all select 'y' as c, id, amount from o",
+            true,
+        ),
+        (
+            "grain c, id ensures c in ('x', 'y') as select 'x' as c, id from s union all select 'y' as c, id from o",
+            true,
+        ),
+        // null だけの列
+        (
+            "grain c, id ensures c = 'x' implies p is null or p = 'z' as select 'x' as c, id, null as p from s union all select 'y' as c, id, coupon as p from o",
+            true,
+        ),
+        (
+            "grain c, id ensures p is not null as select 'x' as c, id, null as p from s union all select 'y' as c, id, 'q' as p from o",
+            false,
+        ),
+    ] {
+        let p = resolve(&format!("{SHOPS} model m {model};")).unwrap_or_else(|e| panic!("{model}: {e}"));
+        let r = p.rels.iter().position(|r| r.name == "m").unwrap();
+        let o = prove(&p).outcomes[r].last().unwrap().clone();
+        assert_eq!(matches!(o, Outcome::Proven(_)), want, "{model}: {o:?}");
+        if !want {
+            assert!(counterexample(&p, r, &p.rels[r].claims.last().unwrap().kind).is_some(), "{model}");
+        }
+    }
+    // つないだ結果の事実は、後続のモデルでも使える
+    let p = resolve(&format!(
+        "{SHOPS} model m grain c, id as select 'x' as c, id, amount from s union all select 'y' as c, id, amount from o;
+         model t grain c ensures total >= 0 ensures c in ('x', 'y') as select c, sum(amount) as total from m group by c;"
+    ))
+    .unwrap();
+    assert!(prove(&p).outcomes.last().unwrap().iter().all(|o| matches!(o, Outcome::Proven(_))));
+    // grain を書き忘れたときの候補
+    let p = resolve(&format!(
+        "{SHOPS} model m as select 'x' as c, id from s union all select 'y' as c, id from o;"
+    ))
+    .unwrap();
+    assert_eq!(prove(&p).missing_grain, [(4, vec![vec![0, 1]])]);
+    // case の漏れは、SELECT ごとに調べる
+    let p = resolve(&format!(
+        "{SHOPS} model m grain id as select id, case when amount > 9 then 1 end as x from s union select id, 1 as x from o;"
+    ))
+    .unwrap();
+    assert_eq!(prove(&p).gaps.len(), 1);
+}
+
+#[test]
+fn union_errors() {
+    for (model, want) in [
+        ("select id, amount from s union all select id from o", "列の数が違います"),
+        (
+            "select id, amount from s union all select amount, id from o",
+            "`id` の位置に、2つ目では `amount`",
+        ),
+        (
+            "select id, amount as x from s union all select id, coupon as x from o",
+            "int と text",
+        ),
+        ("select id, null as x from s union all select id, null as x from o", "NULL だけ"),
+        ("select id, null as x from s", "NULL だけ"),
+        (
+            "select id from s union select id from o union all select id from o",
+            "混ぜられません",
+        ),
+        ("select id from s intersect select id from o", "INTERSECT"),
+        ("select id from s union all", "select"),
+    ] {
+        let e = resolve(&format!("{SHOPS} model m grain id as {model};")).expect_err(model);
+        assert!(e.contains(want), "{model}: {e}");
     }
 }

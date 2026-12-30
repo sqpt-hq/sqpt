@@ -2,10 +2,10 @@ mod lsp;
 mod render;
 mod report;
 
-use ensuresql_core::dialect::{self, Dialect};
-use ensuresql_core::emit::{self, Emitter};
-use ensuresql_core::{EXTENSION, NAME, ir::*, prove, resolve};
-use ensuresql_syntax::{Diagnostic, SourceFile, parse};
+use sqpt_core::dialect::{self, Dialect};
+use sqpt_core::emit::{self, Emitter};
+use sqpt_core::{EXTENSION, NAME, ir::*, prove, resolve};
+use sqpt_syntax::{Diagnostic, SourceFile, parse};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -363,7 +363,7 @@ fn write_sql(sql: &Emitter, out: &Path) -> std::io::Result<(usize, usize)> {
                     )?;
                 }
             }
-            RelKind::Cte { .. } => {}
+            RelKind::Cte { .. } | RelKind::Part { .. } => {}
             RelKind::Model { ctes, .. } => {
                 models += 1;
                 // 番号順に実行すれば、参照先が先に作られる

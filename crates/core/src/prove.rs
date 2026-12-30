@@ -5,18 +5,21 @@
 
 mod explain;
 mod rows;
+mod union;
 mod values;
+mod window;
 
 use crate::eval::compare_constants;
 use crate::ir::*;
-use ensuresql_syntax::ast::{AggFunc, BinOp, JoinKind, Type};
-use ensuresql_syntax::{Dec, Round};
+use sqpt_syntax::ast::{AggFunc, BinOp, JoinKind, Type};
+use sqpt_syntax::{Dec, Round};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 pub use explain::{Explanation, Fanout, Fix, Unit, explain};
 use values::Domain;
 pub use values::Gap;
+pub use window::Tie;
 
 /// 証明が頼っている `tested` の契約（表, 契約の番号）。空なら無条件の証明。
 pub type Deps = BTreeSet<(RelId, usize)>;
@@ -83,8 +86,25 @@ pub enum Fault {
     ComparisonIgnoresNull,
     /// `case` の条件が候補をすべて含んでいれば、NULL の行も含めて漏れがないとみなす
     CoverageIgnoresNull,
+    /// PARTITION BY のキーを見ずに、番号だけで行が決まるとする
+    RowNumberIgnoresPartition,
+    /// 番号を、参照する列だけから決まる値とみなす（同点の行を忘れる）
+    RowNumberIgnoresTies,
+    /// union でつなぐ SELECT どうしに、同じキーの行がないとみなす
+    UnionIgnoresOverlap,
+    /// union でつなぐ SELECT どうしのキーを比べるとき、両方が NULL になることを忘れる
+    UnionOverlapIgnoresNull,
+    /// union でつなぐ SELECT のうち、1つ目だけを確かめる
+    UnionFirstOnly,
     /// 未証明の契約を後続の前提に使う
     UsesUnproven,
+}
+
+impl Proof {
+    /// 同じデータなら、何度実行しても同じ結果になると、無条件に言えるか
+    pub fn stable(&self, r: RelId) -> bool {
+        self.facts[r].stable.as_ref().is_some_and(Deps::is_empty)
+    }
 }
 
 impl Fault {
@@ -113,6 +133,11 @@ impl Fault {
         Fault::SplitsGroupKeys,
         Fault::ComparisonIgnoresNull,
         Fault::CoverageIgnoresNull,
+        Fault::RowNumberIgnoresPartition,
+        Fault::RowNumberIgnoresTies,
+        Fault::UnionIgnoresOverlap,
+        Fault::UnionOverlapIgnoresNull,
+        Fault::UnionFirstOnly,
         Fault::UsesUnproven,
     ];
 }
@@ -346,6 +371,8 @@ struct Facts {
     rows: Vec<(Option<Expr>, Expr, Deps)>,
     grains: Vec<(Vec<usize>, Deps)>,
     cols: Vec<ColFacts>,
+    /// 同じデータなら、何度実行しても同じ結果になるか（浮動小数の丸め誤差は除く）
+    stable: Option<Deps>,
 }
 
 #[derive(Debug, Clone)]
@@ -376,6 +403,8 @@ enum Attr {
     Row(usize),
     /// GROUP BY のキー
     Key(usize),
+    /// 出力の列の `row_number()` の、PARTITION BY のキー
+    Part(usize, usize),
     /// 出力の列
     Out(usize),
 }
@@ -621,7 +650,8 @@ impl<'a> Prover<'a> {
             let cols = e.columns();
             let float = |(t, c): &(usize, usize)| self.p.rels[self.q.tables[*t].rel].cols[*c].ty == Type::Float;
             // 浮動小数は「等しい」とみなされる値が同じ計算結果になるとは限らない（0 と -0）
-            if !e.has_agg() && (matches!(e, Expr::Col(..)) || !cols.iter().any(float)) {
+            let counted = matches!(e, Expr::RowNumber { .. }) && self.fault != Fault::RowNumberIgnoresTies;
+            if !e.has_agg() && !counted && (matches!(e, Expr::Col(..)) || !cols.iter().any(float)) {
                 fd(cols.into_iter().map(|(t, c)| Attr::Col(t, c)).collect(), to, Deps::new());
             }
         };
@@ -630,7 +660,11 @@ impl<'a> Prover<'a> {
         }
         for (i, e) in self.q.items.iter().enumerate() {
             computed(e, Attr::Out(i));
+            if let Expr::RowNumber { partition, .. } = e {
+                partition.iter().enumerate().for_each(|(k, x)| computed(x, Attr::Part(i, k)));
+            }
         }
+        self.window_fds(&mut fds);
         for (i, e) in self.q.items.iter().enumerate() {
             if let Expr::Col(t, c) = e {
                 fds.push(Fd {
@@ -683,6 +717,12 @@ impl<'a> Prover<'a> {
             None
         };
         better(rows, distinct)
+    }
+
+    /// 出力の列の組が、ほかの出力の列をすべて決めるか
+    fn decides_outputs(&self, cols: &[usize]) -> Option<Deps> {
+        let c = closure(cols.iter().map(|i| Attr::Out(*i)), &self.fds);
+        Prover::all(&c, (0..self.q.items.len()).map(Attr::Out))
     }
 
     fn grain_reasons(&self, cols: &[usize]) -> Vec<String> {
@@ -758,7 +798,7 @@ impl<'a> Prover<'a> {
                     None => None,
                 })
             }
-            Expr::Agg(AggFunc::Count, ..) => Some(Deps::new()),
+            Expr::Agg(AggFunc::Count, ..) | Expr::RowNumber { .. } => Some(Deps::new()),
             // GROUP BY がなければ、0行のとき NULL になる
             Expr::Agg(..) if self.q.group_by.is_empty() && self.fault != Fault::GlobalAggregateNotNull => None,
             Expr::Agg(_, _, a) => self.non_null(a.as_ref()?),
@@ -820,6 +860,10 @@ impl<'a> Prover<'a> {
                     ..Range::any()
                 }
             }
+            Expr::RowNumber { .. } => Range {
+                lo: Some((Dec::ONE, false)),
+                ..Range::any()
+            },
             Expr::Agg(AggFunc::Min | AggFunc::Max, _, Some(a)) => self.range(a),
             Expr::Agg(AggFunc::Sum, _, Some(a)) => {
                 let mut r = self.range(a);
@@ -908,6 +952,7 @@ impl<'a> Prover<'a> {
             rows: vec![],
             grains: vec![],
             cols,
+            stable: self.stable(),
         }
     }
 
@@ -973,6 +1018,8 @@ pub struct Proof {
     pub missing_grain: Vec<(RelId, Vec<Vec<usize>>)>,
     /// `case` の漏れ（警告）
     pub gaps: Vec<Gap>,
+    /// 並び順が同点になりうる `row_number()`（警告）
+    pub ties: Vec<Tie>,
     facts: Vec<Facts>,
 }
 
@@ -991,30 +1038,39 @@ pub fn prove_with(p: &Program, product_scale: Option<u32>, fault: Fault) -> Proo
         outcomes: vec![],
         missing_grain: vec![],
         gaps: vec![],
+        ties: vec![],
         facts: vec![],
     };
     for (id, rel) in p.rels.iter().enumerate() {
+        let mut numbered = vec![];
+        let mut ties = vec![];
         let (mut facts, outcomes) = match &rel.kind {
             RelKind::Source {
                 grain, not_null, checks, ..
             } => (source_facts(rel, grain, not_null, checks), vec![]),
-            RelKind::Model { query, .. } | RelKind::Cte { query } => {
-                let prover = Prover::new(p, query, &proof.facts, product_scale, fault);
-                let derived = prover.derived();
-                let outcomes: Vec<Outcome> = rel
-                    .claims
-                    .iter()
-                    .map(|c| {
+            _ => {
+                let claims = |claim: &dyn Fn(&ClaimKind) -> Outcome| {
+                    let one = |c: &Claim| {
                         if c.tested.is_some() {
                             Outcome::Tested
                         } else {
-                            prover.claim(&c.kind)
+                            repeatable(p, &proof.facts, &c.kind, claim(&c.kind))
                         }
-                    })
-                    .collect();
-                (derived, outcomes)
+                    };
+                    rel.claims.iter().map(one).collect::<Vec<_>>()
+                };
+                if let Some(union) = union::Union::new(p, id, &proof.facts, product_scale, fault) {
+                    (union.derived(), claims(&|k| union.claim(k)))
+                } else {
+                    let query = rel.query().expect("source でも union でもない");
+                    let prover = Prover::new(p, query, &proof.facts, product_scale, fault);
+                    numbered = prover.window_grains();
+                    ties = prover.ties(id);
+                    (prover.derived(), claims(&|k| prover.claim(k)))
+                }
             }
         };
+        proof.ties.extend(ties);
         for (n, (c, o)) in rel.claims.iter().zip(&outcomes).enumerate() {
             // 未証明の契約は、後続の前提にしない
             let deps = match o {
@@ -1025,17 +1081,33 @@ pub fn prove_with(p: &Program, product_scale: Option<u32>, fault: Fault) -> Proo
             };
             assume(rel, &mut facts, &c.kind, deps);
         }
+        // 宣言した grain を先頭にして、番号からわかる grain も使えるようにする
+        facts.grains.extend(numbered);
         if let Some(q) = rel.query() {
             proof.gaps.extend(values::find_gaps(p, id, q, &proof.facts));
         }
         proof.outcomes.push(outcomes);
         proof.facts.push(facts);
-        if rel.query().is_some() && rel.grain_claim().is_none() {
+        if !rel.is_source() && !rel.is_part() && rel.grain_claim().is_none() {
             let c = grain_candidates(p, &proof, id);
             proof.missing_grain.push((id, c));
         }
     }
     proof
+}
+
+/// 合計の契約は、参照元の表を別に計算し直して比べる。計算のたびに結果が変わる表とは比べられない
+fn repeatable(p: &Program, facts: &[Facts], kind: &ClaimKind, o: Outcome) -> Outcome {
+    match (kind, o) {
+        (ClaimKind::SumEq(_, t, _), Outcome::Proven(d)) => match &facts[*t].stable {
+            Some(s) => Outcome::Proven(&d | s),
+            None => Outcome::Unproven(vec![format!(
+                "`{}` は、`row_number()` の並び順が同点だと実行のたびに結果が変わりうるので、合計を比べられません",
+                p.rels[*t].name
+            )]),
+        },
+        (_, o) => o,
+    }
 }
 
 /// 証明済みか `tested` の契約を、後続の証明の前提に加える
@@ -1067,6 +1139,7 @@ fn assume(rel: &Rel, f: &mut Facts, kind: &ClaimKind, deps: Deps) {
 
 fn source_facts(rel: &Rel, grain: &Option<Vec<usize>>, not_null: &[bool], checks: &[Expr]) -> Facts {
     let mut f = Facts {
+        stable: Some(Deps::new()),
         rows: vec![],
         grains: grain.iter().map(|g| (g.clone(), Deps::new())).collect(),
         cols: not_null
@@ -1110,8 +1183,13 @@ fn source_facts(rel: &Rel, grain: &Option<Vec<usize>>, not_null: &[bool], checks
 
 /// 証明できる grain のうち、余分な列を含まないもの（3列まで）
 pub fn grain_candidates(p: &Program, proof: &Proof, r: RelId) -> Vec<Vec<usize>> {
-    let Some(q) = p.rels[r].query() else { return vec![] };
-    let prover = Prover::new(p, q, &proof.facts, None, Fault::None);
+    let union = union::Union::new(p, r, &proof.facts, None, Fault::None);
+    let prover = p.rels[r].query().map(|q| Prover::new(p, q, &proof.facts, None, Fault::None));
+    let proven = |cols: &[usize]| match (&union, &prover) {
+        (Some(u), _) => u.grain(cols).is_ok(),
+        (_, Some(p)) => p.grain(cols).is_some(),
+        _ => false,
+    };
     let n = p.rels[r].cols.len();
     let mut found: Vec<Vec<usize>> = vec![];
     let mut level: Vec<Vec<usize>> = (0..n).map(|i| vec![i]).collect();
@@ -1121,7 +1199,7 @@ pub fn grain_candidates(p: &Program, proof: &Proof, r: RelId) -> Vec<Vec<usize>>
             if found.iter().any(|f| f.iter().all(|i| s.contains(i))) {
                 continue;
             }
-            if prover.grain(&s).is_some() {
+            if proven(&s) {
                 found.push(s);
             } else {
                 next.extend((s.last().unwrap() + 1..n).map(|i| [s.clone(), vec![i]].concat()));

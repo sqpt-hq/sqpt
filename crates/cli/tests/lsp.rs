@@ -33,7 +33,7 @@ fn dir(name: &str) -> PathBuf {
 
 impl Client {
     fn start(root: &Path, options: Value) -> Client {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_ensuresql"))
+        let mut child = Command::new(env!("CARGO_BIN_EXE_sqpt"))
             .arg("lsp")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -102,7 +102,7 @@ impl Client {
         }
     }
     fn open(&mut self, path: &Path, text: &str) {
-        let doc = json!({ "uri": uri(path), "languageId": "ensuresql", "version": 1, "text": text });
+        let doc = json!({ "uri": uri(path), "languageId": "sqpt", "version": 1, "text": text });
         self.notify("textDocument/didOpen", json!({ "textDocument": doc }));
     }
     fn change(&mut self, path: &Path, version: u64, text: &str) {
@@ -146,7 +146,7 @@ fn same_findings_as_check() {
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples").canonicalize().unwrap();
     let mut c = Client::start(examples.parent().unwrap(), json!({ "projects": ["./examples/*"] }));
     // 問題のないファイルも、開けば空の一覧が届く。全プロジェクトの結果はまとめて届く
-    let ok = examples.join("ok/sales.esql");
+    let ok = examples.join("ok/sales.sqpt");
     c.open(&ok, &fs::read_to_string(&ok).unwrap());
     assert!(c.wait(&ok, 1).is_empty());
     // 診断をすべて送り終えるまで、この返事は来ない
@@ -154,11 +154,7 @@ fn same_findings_as_check() {
     let mut total = 0;
     for entry in fs::read_dir(&examples).unwrap() {
         let path = entry.unwrap().path();
-        let o = Command::new(env!("CARGO_BIN_EXE_ensuresql"))
-            .arg("check")
-            .arg(&path)
-            .output()
-            .unwrap();
+        let o = Command::new(env!("CARGO_BIN_EXE_sqpt")).arg("check").arg(&path).output().unwrap();
         let mut want: Vec<String> = String::from_utf8(o.stderr)
             .unwrap()
             .lines()
@@ -189,7 +185,7 @@ fn same_findings_as_check() {
 #[test]
 fn diagnostics_follow_edits() {
     let d = dir("edits");
-    let path = d.join("a.esql");
+    let path = d.join("a.sqpt");
     let good = format!("{SOURCE}model m grain id as select id, amount from orders;");
     let bad = good.replace("model m grain id", "model m grain amount");
     fs::write(&path, &good).unwrap();
@@ -220,7 +216,7 @@ fn diagnostics_follow_edits() {
 #[test]
 fn hover_and_definition_across_files() {
     let d = dir("hover");
-    let (a, b) = (d.join("a.esql"), d.join("b.esql"));
+    let (a, b) = (d.join("a.sqpt"), d.join("b.sqpt"));
     let model =
         "/* あ𠮷 */ model m grain id ensures id is not null\nensures sum(amount) = sum(orders.amount) as\nselect id, amount from orders o;"
             .replace("/* あ𠮷 */ ", "-- あ𠮷\n");
@@ -255,8 +251,8 @@ fn hover_and_definition_across_files() {
 #[test]
 fn places_and_unknown_methods() {
     let d = dir("places");
-    let path = d.join("a.esql");
-    let text = include_str!("../../../examples/grain/grain.esql");
+    let path = d.join("a.sqpt");
+    let text = include_str!("../../../examples/grain/grain.sqpt");
     let mut c = Client::start(&d, Value::Null);
     // まだ保存していないファイル
     c.open(&path, text);
@@ -273,7 +269,7 @@ fn places_and_unknown_methods() {
 #[test]
 fn functions_in_the_editor() {
     let d = dir("functions");
-    let path = d.join("a.esql");
+    let path = d.join("a.sqpt");
     let text = "source o from raw.o (id int not null) grain id;
 function plus(a int) returns int
 ensures a >= 0 implies result >= 1

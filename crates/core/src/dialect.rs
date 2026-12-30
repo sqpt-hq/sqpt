@@ -12,8 +12,8 @@
 //! 新しい方言は `Dialect` を実装し、`ALL` に加える。
 
 use crate::ir::*;
-use ensuresql_syntax::ast::{BinOp, Type};
-use ensuresql_syntax::{Dec, Diagnostic};
+use sqpt_syntax::ast::{BinOp, Type};
+use sqpt_syntax::{Dec, Diagnostic};
 
 pub trait Dialect: Sync {
     fn name(&self) -> &'static str;
@@ -47,6 +47,16 @@ pub trait Dialect: Sync {
     /// 誤差のない小数の定数
     fn decimal(&self, v: Dec) -> String {
         if v.is_int() { format!("{v}.0") } else { v.to_string() }
+    }
+
+    /// 重複を除く `union` の書き方
+    fn union_distinct(&self) -> &'static str {
+        "union"
+    }
+
+    /// `union` でつなぐ、NULL だけの列
+    fn null(&self, _: Type) -> String {
+        "null".into()
     }
 
     /// 割り算と avg を浮動小数にするために変換する型。None なら変換しなくても浮動小数になる
@@ -166,6 +176,18 @@ impl Dialect for Postgres {
     fn bool_min_max(&self) -> Option<(&'static str, &'static str)> {
         Some(("bool_and", "bool_or"))
     }
+    /// 型のない NULL を2つつなぐと text になり、3つ目の数値とつなげない
+    fn null(&self, ty: Type) -> String {
+        let name = match ty {
+            Type::Int => "integer",
+            Type::Decimal => "numeric",
+            Type::Text => "text",
+            Type::Date => "date",
+            Type::Bool => "boolean",
+            Type::Float => "double precision",
+        };
+        format!("cast(null as {name})")
+    }
     fn type_test(&self, _: &[String], from: &str, c: &str, ty: Type) -> String {
         let names: &[&str] = match ty {
             Type::Int => &["smallint", "integer", "bigint"],
@@ -187,6 +209,9 @@ impl Dialect for Postgres {
 pub struct BigQuery;
 
 impl Dialect for BigQuery {
+    fn union_distinct(&self) -> &'static str {
+        "union distinct"
+    }
     fn name(&self) -> &'static str {
         "bigquery"
     }
@@ -333,7 +358,9 @@ pub fn check(p: &Program, d: &dyn Dialect, schema: Option<&str>) -> Vec<Diagnost
                     ));
                 }
             }
-            RelKind::Model { query, .. } | RelKind::Cte { query } => {
+            _ => {
+                // union なら、つなぐ SELECT のほうで調べる
+                let Some(query) = rel.query() else { continue };
                 exprs.extend(query.tables.iter().filter_map(|t| t.on.as_ref()));
                 exprs.extend(query.items.iter().chain(&query.where_).chain(&query.group_by).chain(&query.having));
                 for e in exprs {

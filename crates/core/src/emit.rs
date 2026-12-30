@@ -3,8 +3,8 @@
 use crate::NAME;
 use crate::dialect::{Dialect, DuckDb};
 use crate::ir::*;
-use ensuresql_syntax::Dec;
-use ensuresql_syntax::ast::{AggFunc, BinOp, JoinKind, Type};
+use sqpt_syntax::Dec;
+use sqpt_syntax::ast::{AggFunc, BinOp, JoinKind, Type};
 
 /// 式を SQL にする
 struct Printer<'a> {
@@ -79,6 +79,18 @@ impl Printer<'_> {
                     s += &format!(" else {}", self.expr(x));
                 }
                 s + " end"
+            }
+            Expr::RowNumber { partition, order } => {
+                let mut s = "row_number() over (".to_string();
+                if !partition.is_empty() {
+                    s += &format!("partition by {} ", self.list(partition));
+                }
+                // NULL の並ぶ位置は方言によって違うので、いつも書く
+                let key = |o: &Order| {
+                    let (desc, nulls) = (if o.desc { " desc" } else { "" }, if o.nulls_first { "first" } else { "last" });
+                    format!("{}{desc} nulls {nulls}", self.expr(&o.expr))
+                };
+                s + &format!("order by {})", order.iter().map(key).collect::<Vec<_>>().join(", "))
             }
             Expr::Agg(_, _, None) => "count(*)".into(),
             Expr::Agg(f, distinct, Some(a)) => {
@@ -199,6 +211,7 @@ impl Emitter<'_> {
     pub fn physical(&self, r: RelId) -> String {
         match &self.p.rels[r].kind {
             RelKind::Source { table, .. } => table.iter().map(|p| self.ident(p)).collect::<Vec<_>>().join("."),
+            RelKind::Part { .. } => unreachable!("union でつなぐ SELECT は参照されない"),
             RelKind::Cte { .. } => self.ident(&self.p.rels[r].name),
             RelKind::Model { .. } => {
                 let schema: String = self.schema.iter().flat_map(|s| s.split('.')).map(|s| self.ident(s) + ".").collect();
@@ -209,12 +222,24 @@ impl Emitter<'_> {
 
     pub fn select_sql(&self, r: RelId) -> String {
         let rel = &self.p.rels[r];
+        if let Some((parts, all)) = rel.union() {
+            let word = if all { "union all" } else { self.d.union_distinct() };
+            let parts: Vec<_> = parts.iter().map(|x| self.select_sql(*x)).collect();
+            return parts.join(&format!("\n{word}\n"));
+        }
         let q = rel.query().expect("source には SELECT がない");
         let items: Vec<_> = q
             .items
             .iter()
             .zip(&rel.cols)
-            .map(|(e, c)| format!("  {} as {}", self.query_expr(q, e), self.ident(&c.name)))
+            .map(|(e, c)| {
+                let value = if *e == Expr::Null {
+                    self.d.null(c.ty)
+                } else {
+                    self.query_expr(q, e)
+                };
+                format!("  {value} as {}", self.ident(&c.name))
+            })
             .collect();
         let mut s = format!("select{}\n{}", if q.distinct { " distinct" } else { "" }, items.join(",\n"));
         for t in &q.tables {

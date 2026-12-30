@@ -1,8 +1,8 @@
 //! 名前解決と型検査。
 
 use crate::ir::*;
-use ensuresql_syntax::ast::{self, BinOp, ExprKind, Item, Type};
-use ensuresql_syntax::{Diagnostic, Result, Span};
+use sqpt_syntax::ast::{self, BinOp, ExprKind, Item, Type};
+use sqpt_syntax::{Diagnostic, Result, Span};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
@@ -95,6 +95,25 @@ struct Def {
 struct Fns {
     defs: HashMap<String, Def>,
     calls: RefCell<Vec<(Span, usize)>>,
+}
+
+/// SELECT の出力の列。型が None なら `null` だけの列
+struct Output {
+    name: String,
+    ty: Option<Type>,
+    span: Span,
+}
+
+fn null_only(span: Span) -> Diagnostic {
+    Diagnostic::new(span, "NULL だけの式は使えません。型が決まりません").note("NULL かどうかの判定は `is null` と書きます")
+}
+
+/// SELECT 全体のうち、先頭の `select` だけの位置
+fn keyword(select: Span) -> Span {
+    Span {
+        end: select.start + "select".len(),
+        ..select
+    }
 }
 
 /// 展開した計算式の大きさの上限。何重にも呼び出すと、急に大きくなる
@@ -223,7 +242,7 @@ impl Builder<'_> {
                 ty: *ty,
             });
         }
-        if ["sum", "count", "min", "max", "avg", "coalesce"].contains(&f.name.name.as_str()) {
+        if ["sum", "count", "min", "max", "avg", "coalesce", "row_number"].contains(&f.name.name.as_str()) {
             return Err(Some(Diagnostic::new(
                 f.name.span,
                 format!("`{}` は、もとからある関数の名前です", f.name.name),
@@ -294,7 +313,10 @@ impl Builder<'_> {
             name: f.name.name.clone(),
             span,
             cols,
-            kind: RelKind::Model { ctes: vec![], query },
+            kind: RelKind::Model {
+                ctes: vec![],
+                body: Body::Select(query),
+            },
             claims,
         };
         self.fns.defs.insert(
@@ -436,29 +458,105 @@ impl Builder<'_> {
                     format!("CTE `{}` は2回宣言されています", c.name.name),
                 )));
             }
-            let (query, cols) = self.select(&c.select, &ctes)?;
+            let (body, cols) = self.body(&c.name.name, &c.body, &ctes)?;
             let claims = self.contract(&c.contract, &cols, &ctes)?;
             let id = self.push(Rel {
                 name: c.name.name.clone(),
                 span: c.name.span,
                 cols,
-                kind: RelKind::Cte { query },
+                kind: RelKind::Cte { body },
                 claims,
             });
             ctes.push(id);
         }
-        let (query, cols) = self.select(&m.query.select, &ctes)?;
+        let (body, cols) = self.body(&m.name.name, &m.query.body, &ctes)?;
         let claims = self.contract(&m.contract, &cols, &ctes)?;
         Ok(self.push(Rel {
             name: m.name.name.clone(),
             span: m.name.span,
             cols,
-            kind: RelKind::Model { ctes, query },
+            kind: RelKind::Model { ctes, body },
             claims,
         }))
     }
 
-    fn select(&mut self, s: &ast::Select, ctes: &[RelId]) -> std::result::Result<(Query, Vec<Col>), Option<Diagnostic>> {
+    fn body(&mut self, owner: &str, b: &ast::Body, ctes: &[RelId]) -> std::result::Result<(Body, Vec<Col>), Option<Diagnostic>> {
+        let mut selects = vec![];
+        for s in &b.selects {
+            selects.push(self.select(s, ctes)?);
+        }
+        // 列は順番で対応する。名前の違いは、順番の間違いであることが多い
+        let first = &selects[0].1;
+        for (k, (_, cols)) in selects.iter().enumerate().skip(1) {
+            if cols.len() != first.len() {
+                return Err(Some(Diagnostic::new(
+                    keyword(b.selects[k].span),
+                    format!(
+                        "union でつなぐ SELECT の列の数が違います。1つ目は {} 個、{}つ目は {} 個です",
+                        first.len(),
+                        k + 1,
+                        cols.len()
+                    ),
+                )));
+            }
+            if let Some((c, want)) = cols.iter().zip(first).find(|(c, want)| c.name != want.name) {
+                return Err(Some(
+                    Diagnostic::new(
+                        c.span,
+                        format!(
+                            "union でつなぐ列の名前が違います。1つ目の SELECT では `{}` の位置に、{}つ目では `{}` があります",
+                            want.name,
+                            k + 1,
+                            c.name
+                        ),
+                    )
+                    .note("union は、列を名前ではなく順番で対応させます。順番を揃えるか、`as` で同じ名前にしてください"),
+                ));
+            }
+        }
+        let mut out = vec![];
+        for i in 0..first.len() {
+            let mut ty = None;
+            for (_, cols) in &selects {
+                ty = unify(ty, cols[i].ty).map_err(|()| {
+                    Diagnostic::new(
+                        cols[i].span,
+                        format!(
+                            "union でつなぐ列 `{}` の型が違います。{} と {} は1つの列にできません",
+                            cols[i].name,
+                            ty.map_or("", Type::name),
+                            cols[i].ty.map_or("", Type::name)
+                        ),
+                    )
+                })?;
+            }
+            out.push(Col {
+                name: first[i].name.clone(),
+                ty: ty.ok_or_else(|| null_only(first[i].span))?,
+            });
+        }
+        if selects.len() == 1 {
+            return Ok((Body::Select(selects.remove(0).0), out));
+        }
+        let mut parts = vec![];
+        for (k, ((query, cols), s)) in selects.into_iter().zip(&b.selects).enumerate() {
+            let cols = cols.into_iter().zip(&out).map(|(c, o)| Col {
+                name: c.name,
+                // `null` だけの列は、つないだ列の型にする
+                ty: c.ty.unwrap_or(o.ty),
+            });
+            parts.push(self.push(Rel {
+                name: format!("{owner} の{}つ目の SELECT", k + 1),
+                span: keyword(s.span),
+                cols: cols.collect(),
+                kind: RelKind::Part { query },
+                claims: vec![],
+            }));
+        }
+        Ok((Body::Union { parts, all: b.all }, out))
+    }
+
+    fn select(&mut self, s: &ast::Select, ctes: &[RelId]) -> std::result::Result<(Query, Vec<Output>), Option<Diagnostic>> {
         let mut refs = vec![(&s.from, None, None)];
         refs.extend(s.joins.iter().map(|j| (&j.table, Some(j.kind), j.on.as_ref())));
         let mut ids = vec![];
@@ -509,9 +607,14 @@ impl Builder<'_> {
             group_by.push(k);
         }
         let mut items = vec![];
-        let mut cols: Vec<Col> = vec![];
+        let mut cols: Vec<Output> = vec![];
         for it in &s.items {
-            let (e, ty) = scope.typed(&it.expr)?;
+            let (e, ty) = match &it.expr.kind {
+                ExprKind::RowNumber { partition, order } => (scope.row_number(partition, order)?, Some(Type::Int)),
+                // 型は、union でつなぐ相手から決まることがある
+                ExprKind::Null => (Expr::Null, None),
+                _ => scope.typed(&it.expr).map(|(e, t)| (e, Some(t)))?,
+            };
             let name = match (&it.alias, &it.expr.kind) {
                 (Some(a), _) => a,
                 (None, ExprKind::Column { name, .. }) => name,
@@ -528,9 +631,10 @@ impl Builder<'_> {
                     format!("出力の列 `{}` が重複しています", name.name),
                 )));
             }
-            cols.push(Col {
+            cols.push(Output {
                 name: name.name.clone(),
                 ty,
+                span: it.expr.span,
             });
             items.push(e);
         }
@@ -544,6 +648,12 @@ impl Builder<'_> {
             having,
         };
         if q.is_aggregate() {
+            if let Some(it) = s.items.iter().find(|i| matches!(i.expr.kind, ExprKind::RowNumber { .. })) {
+                return Err(Some(
+                    Diagnostic::new(it.expr.span, "`row_number()` は、集計や GROUP BY と同じ SELECT には書けません")
+                        .note("先に WITH で集計し、その結果に番号を付けてください"),
+                ));
+            }
             for (e, a) in q
                 .items
                 .iter()
@@ -769,6 +879,7 @@ fn ast_children(e: &ast::Expr) -> Vec<&ast::Expr> {
         ExprKind::Coalesce(l) | ExprKind::Call { args: l, .. } => l.iter().collect(),
         ExprKind::Case { whens, else_ } => whens.iter().flat_map(|(a, b)| [a, b]).chain(else_.as_deref()).collect(),
         ExprKind::Agg { arg, .. } => arg.as_deref().into_iter().collect(),
+        ExprKind::RowNumber { partition, order } => partition.iter().chain(order.iter().map(|o| &o.expr)).collect(),
     }
 }
 
@@ -822,11 +933,40 @@ impl<'a> Scope<'a> {
     fn typed(&self, e: &ast::Expr) -> Result<(Expr, Type)> {
         match self.expr(e)? {
             (x, Some(t)) => Ok((x, t)),
-            _ => {
-                Err(Diagnostic::new(e.span, "NULL だけの式は使えません。型が決まりません")
-                    .note("NULL かどうかの判定は `is null` と書きます"))
-            }
+            _ => Err(null_only(e.span)),
         }
+    }
+
+    fn row_number(&self, partition: &[ast::Expr], order: &[ast::OrderKey]) -> Result<Expr> {
+        let key = |e: &ast::Expr, place: &str| {
+            no_agg(e, place)?;
+            let (x, t) = self.typed(e)?;
+            if x.columns().is_empty() {
+                return Err(Diagnostic::new(e.span, format!("{place} に定数は書けません")));
+            }
+            Ok((x, t))
+        };
+        let mut parts = vec![];
+        for e in partition {
+            let (x, t) = key(e, "PARTITION BY")?;
+            if t == Type::Float {
+                return Err(Diagnostic::new(e.span, "PARTITION BY に浮動小数は書けません")
+                    .note("割り算と avg の結果は、丸め誤差のために、同じはずの値が別の値になることがあります"));
+            }
+            parts.push(x);
+        }
+        let mut keys = vec![];
+        for o in order {
+            keys.push(Order {
+                expr: key(&o.expr, "ORDER BY")?.0,
+                desc: o.desc,
+                nulls_first: o.nulls_first,
+            });
+        }
+        Ok(Expr::RowNumber {
+            partition: parts,
+            order: keys,
+        })
     }
 
     fn numeric(&self, e: &ast::Expr) -> Result<(Expr, Type)> {
@@ -1015,6 +1155,13 @@ impl<'a> Scope<'a> {
                     None
                 };
                 (Expr::Case(conds.into_iter().zip(v).collect(), last), t)
+            }
+            ExprKind::RowNumber { .. } => {
+                return Err(Diagnostic::new(
+                    e.span,
+                    "`row_number()` は、SELECT の列として `row_number() over (...) as 名前` の形だけで書けます",
+                )
+                .note("番号で絞り込むには、WITH で番号を付けてから、次の SELECT の `where 名前 = 1` で絞ってください"));
             }
             ExprKind::Agg { func, distinct, arg } => {
                 let Some(a) = arg else {

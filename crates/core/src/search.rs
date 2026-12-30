@@ -2,8 +2,8 @@
 
 use crate::eval::{Db, GiveUp, Row, Value, check_holds, compute, holds, total};
 use crate::ir::*;
-use ensuresql_syntax::Dec;
-use ensuresql_syntax::ast::Type;
+use sqpt_syntax::Dec;
+use sqpt_syntax::ast::Type;
 
 /// 再現できる乱数（splitmix64）
 #[derive(Debug, Clone)]
@@ -204,7 +204,7 @@ pub fn counterexample(p: &Program, r: RelId, kind: &ClaimKind) -> Option<Counter
         }
         let src = shrink(src, &pool, p, &breaks);
         let db = breaks(&src).expect("縮めた後も破れている");
-        let is_source = |r: &&RelId| p.rels[**r].query().is_none();
+        let is_source = |r: &&RelId| p.rels[**r].is_source();
         return Some(Counterexample {
             sources: rels.iter().filter(is_source).map(|r| (*r, src[*r].clone().unwrap())).collect(),
             output: db[r].clone().unwrap(),

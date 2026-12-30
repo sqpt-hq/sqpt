@@ -61,6 +61,17 @@ pub(super) fn same(a: &Expr, b: &Expr) -> bool {
 /// NULL でない値の候補と、その前提
 pub(super) type Domain = (Vec<Expr>, Deps);
 
+/// どちらかの候補に入る値。片方でもわからなければ None
+pub(super) fn join(a: Option<Domain>, b: Option<Domain>) -> Option<Domain> {
+    let ((mut v, d), (w, e)) = (a?, b?);
+    for x in w {
+        if !v.iter().any(|y| same(&x, y)) {
+            v.push(x);
+        }
+    }
+    Some((v, &d | &e))
+}
+
 /// 両方の候補に入る値だけにする。狭くなったときだけ相手の前提に頼る
 pub(super) fn narrow(d: &mut Option<Domain>, values: &[Expr], deps: &Deps) {
     match d {
@@ -86,17 +97,7 @@ impl<'a> Prover<'a> {
         if ty == Some(Type::Float) {
             return None;
         }
-        let union = |parts: Vec<Option<Domain>>| {
-            parts.into_iter().try_fold((vec![], Deps::new()), |(mut v, d), part| {
-                let (w, e) = part?;
-                for x in w {
-                    if !v.iter().any(|y| same(&x, y)) {
-                        v.push(x);
-                    }
-                }
-                Some((v, &d | &e))
-            })
-        };
+        let union = |parts: Vec<Option<Domain>>| parts.into_iter().fold(Some((vec![], Deps::new())), join);
         let mut out: Option<Domain> = match e {
             e if e.is_const() => return Some((vec![e.clone()], Deps::new())),
             Expr::Null => return Some((vec![], Deps::new())),

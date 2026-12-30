@@ -1,6 +1,6 @@
 //! 行と列を指してエラーを表示する。
 
-use ensuresql_syntax::{Diagnostic, SourceFile, Span};
+use sqpt_syntax::{Diagnostic, SourceFile, Span};
 
 /// 端末での表示幅。全角文字は2
 pub fn width(s: &str) -> usize {

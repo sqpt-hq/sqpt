@@ -9,11 +9,11 @@ mod export;
 mod generate;
 mod sql;
 
-use ensuresql_core::eval::{Db, Rounding, Value, compute, holds};
-use ensuresql_core::ir::*;
-use ensuresql_core::prove::{Explanation, Fault, Fix, Outcome, Proof, explain, prove, prove_for, prove_with};
-use ensuresql_core::search::{Pool, Rng, random_sources};
-use ensuresql_syntax::Round;
+use sqpt_core::eval::{Db, Rounding, Value, compute, holds};
+use sqpt_core::ir::*;
+use sqpt_core::prove::{Explanation, Fault, Fix, Outcome, Proof, explain, prove, prove_for, prove_with};
+use sqpt_core::search::{Pool, Rng, random_sources};
+use sqpt_syntax::Round;
 use std::process::ExitCode;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
@@ -86,7 +86,7 @@ fn marked(p: &Program, proof: &Proof) -> Vec<(RelId, usize, bool, Program)> {
         for (c, case) in q.items.iter().enumerate() {
             let Expr::Case(whens, None) = case else { continue };
             // 同じ `case` は1回しか警告しない
-            let same = |g: &ensuresql_core::prove::Gap| g.rel == r && g.column.is_some_and(|i| q.items[i] == *case);
+            let same = |g: &sqpt_core::prove::Gap| g.rel == r && g.column.is_some_and(|i| q.items[i] == *case);
             let warned = proof.gaps.iter().any(same);
             let mark = Expr::Case(whens.clone(), Some(Box::new(Expr::Str(MARK.into()))));
             let put = |e: &Expr| e.replace(&|x| (x == case).then(|| mark.clone()));
@@ -95,10 +95,7 @@ fn marked(p: &Program, proof: &Proof) -> Vec<(RelId, usize, bool, Program)> {
             q.group_by = q.group_by.iter().map(put).collect();
             q.items = q.items.iter().map(put).collect();
             let mut p = p.clone();
-            match &mut p.rels[r].kind {
-                RelKind::Model { query, .. } | RelKind::Cte { query } => *query = q,
-                RelKind::Source { .. } => unreachable!(),
-            }
+            *p.rels[r].query_mut().expect("SELECT") = q;
             out.push((r, c, warned, p));
         }
     }
@@ -110,9 +107,7 @@ fn apply_fixes(p: &Program, r: RelId, e: &Explanation) -> Option<Program> {
     let mut p2 = p.clone();
     p2.rels.truncate(r);
     let mut fixed = p.rels[r].clone();
-    let (RelKind::Model { query, .. } | RelKind::Cte { query }) = &mut fixed.kind else {
-        return None;
-    };
+    let query = fixed.query_mut()?;
     let mut dropped = vec![];
     for f in &e.fanouts {
         let t = f.table;
@@ -122,8 +117,8 @@ fn apply_fixes(p: &Program, r: RelId, e: &Explanation) -> Option<Program> {
                 let old = query.tables[t].rel;
                 let here = |e: &Expr| e.replace(&|x| if let Expr::Col(_, c) = x { Some(Expr::Col(0, *c)) } else { None });
                 let col = |c: &usize| Expr::Col(0, *c);
-                let max = |c: &usize| Expr::Agg(ensuresql_syntax::ast::AggFunc::Max, false, Some(Box::new(col(c))));
-                let and = |a: Expr, b: Expr| Expr::Bin(ensuresql_syntax::ast::BinOp::And, Box::new(a), Box::new(b));
+                let max = |c: &usize| Expr::Agg(sqpt_syntax::ast::AggFunc::Max, false, Some(Box::new(col(c))));
+                let and = |a: Expr, b: Expr| Expr::Bin(sqpt_syntax::ast::BinOp::And, Box::new(a), Box::new(b));
                 let mut rel = p.rels[old].clone();
                 rel.name = format!("fix{t}");
                 let all: Vec<usize> = keys.iter().chain(others).copied().collect();
@@ -136,14 +131,14 @@ fn apply_fixes(p: &Program, r: RelId, e: &Explanation) -> Option<Program> {
                 let mut from = query.tables[t].clone();
                 (from.join, from.on) = (None, None);
                 rel.kind = RelKind::Cte {
-                    query: Query {
+                    body: Body::Select(Query {
                         distinct: false,
                         items: keys.iter().map(col).chain(others.iter().map(max)).collect(),
                         tables: vec![from],
                         where_: filters.iter().map(here).reduce(and),
                         group_by: keys.iter().map(col).collect(),
                         having: None,
-                    },
+                    }),
                 };
                 let table = &mut query.tables[t];
                 table.rel = p2.rels.len();
@@ -236,6 +231,48 @@ fn check_functions(p: &Program, rng: &mut Rng) -> Result<u64, String> {
     Ok(n)
 }
 
+/// 浮動小数は、足す順序が違うと丸め誤差の分だけ変わる
+fn close(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Float(x), Value::Float(y)) => (x.0 - y.0).abs() <= 1e-9 * x.0.abs().max(1.0),
+        _ => a == b,
+    }
+}
+
+/// 同点がないと判定した表が、元の表の行を逆順にしても同じ結果になるか。確かめた数か、違った表を返す
+fn check_stable(p: &Program, db: &Db, proof: &Proof) -> Result<u64, RelId> {
+    if !p
+        .rels
+        .iter()
+        .filter_map(Rel::query)
+        .any(|q| q.items.iter().any(|e| matches!(e, Expr::RowNumber { .. })))
+    {
+        return Ok(0);
+    }
+    let mut other: Db = vec![None; db.len()];
+    for r in (0..p.rels.len()).filter(|r| p.rels[*r].is_source()) {
+        other[r] = db[r].clone().map(|v| v.into_iter().rev().collect());
+    }
+    if compute(p, &mut other, &(0..p.rels.len()).collect::<Vec<_>>(), None).is_err() {
+        return Ok(0);
+    }
+    let mut n = 0;
+    for r in (0..p.rels.len()).filter(|r| !p.rels[*r].is_source() && proof.stable(*r)) {
+        let mut rest = other[r].clone().unwrap();
+        for row in db[r].iter().flatten() {
+            let Some(i) = rest.iter().position(|x| x.iter().zip(row).all(|(a, b)| close(a, b))) else {
+                return Err(r);
+            };
+            rest.swap_remove(i);
+        }
+        if !rest.is_empty() {
+            return Err(r);
+        }
+        n += 1;
+    }
+    Ok(n)
+}
+
 /// `tested` の契約がすべて成り立っているか
 fn tested_hold(p: &Program, db: &Db) -> bool {
     p.rels.iter().enumerate().all(|(r, rel)| {
@@ -281,6 +318,8 @@ fn random(count: u64, seed: u64) -> bool {
     // 漏れなしと判定した case、警告した case、そのうち実際に漏れたもの
     let (complete, warned, leaked) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
     let (fixes, functions) = (AtomicU64::new(0), AtomicU64::new(0));
+    // 並び順に同点がないと判定した番号、同点がありうると警告した番号、行の順序を変えて計算し直した表
+    let (unique, tied, repeated) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
     let failures = Mutex::new(vec![]);
     parallel(|| {
         let mut duck = duck::Duck::new(true);
@@ -296,8 +335,9 @@ fn random(count: u64, seed: u64) -> bool {
                 }
                 Err(e) => failures.lock().unwrap().push(format!("【関数の契約の反例】\n{e}\n{text}")),
             }
-            let proof = prove(&p);
-            match check_fixes(&p, &proof) {
+            let exact = prove(&p);
+            let proof = &exact;
+            match check_fixes(&p, proof) {
                 Ok(n) => {
                     fixes.fetch_add(n, Relaxed);
                 }
@@ -317,10 +357,14 @@ fn random(count: u64, seed: u64) -> bool {
                 conditional.fetch_add(matches!(o, Outcome::Proven(d) if !d.is_empty()) as u64, Relaxed);
             }
             let pool = Pool::new(&p, &(0..p.rels.len()).collect::<Vec<_>>());
-            let mut marked = marked(&p, &proof);
+            let mut marked = marked(&p, proof);
             for (_, _, w, _) in &marked {
                 if *w { &warned } else { &complete }.fetch_add(1, Relaxed);
             }
+            let numbers = p.rels.iter().filter_map(Rel::query).flat_map(|q| &q.items);
+            let numbers = numbers.filter(|e| matches!(e, Expr::RowNumber { .. })).count();
+            tied.fetch_add(proof.ties.len() as u64, Relaxed);
+            unique.fetch_add((numbers - proof.ties.len()) as u64, Relaxed);
             let mut in_duck = 0;
             for _ in 0..DATASETS {
                 let Some(db) = dataset(&p, &pool, &mut rng, None) else {
@@ -334,6 +378,16 @@ fn random(count: u64, seed: u64) -> bool {
                         .unwrap()
                         .push(format!("【反例】\n{}", describe(&text, &p, &db, *r, *n)));
                     break;
+                }
+                match check_stable(&p, &db, &exact) {
+                    Ok(n) => {
+                        repeated.fetch_add(n, Relaxed);
+                    }
+                    Err(r) => {
+                        let what = format!("【同点がないと判定したのに、行の順序で結果が変わる】 {}", p.rels[r].name);
+                        failures.lock().unwrap().push(format!("{what}\n{}", describe(&text, &p, &db, r, 0)));
+                        break;
+                    }
                 }
                 if !marked.is_empty() && tested_hold(&p, &db) {
                     marked.retain(|(r, c, w, m)| {
@@ -359,13 +413,13 @@ fn random(count: u64, seed: u64) -> bool {
                         duck.setup(&p);
                     }
                     in_duck += 1;
-                    let mut result = duck.compare(&p, &db, 5, &mut rng);
+                    let mut result = duck.compare(&p, &db, &exact, 5, &mut rng);
                     if result.as_ref().is_err_and(|e| duck::is_internal_error(e)) {
                         // 最適化を切って全件を照合し直す。それでも失敗すれば問題として扱う
                         crashed.fetch_add(1, Relaxed);
                         let mut plain = duck::Duck::new(false);
                         plain.setup(&p);
-                        result = plain.compare(&p, &db, 100, &mut rng);
+                        result = plain.compare(&p, &db, &exact, 100, &mut rng);
                         // 内部エラーの後の接続は使えない
                         duck = duck::Duck::new(true);
                         duck.setup(&p);
@@ -423,6 +477,12 @@ fn random(count: u64, seed: u64) -> bool {
         warned.into_inner(),
         leaked.into_inner()
     );
+    println!(
+        "row_number(): 同点なしと判定 {} 個、同点を警告 {} 個、行の順序を変えて計算し直した表 {} 件",
+        unique.into_inner(),
+        tied.into_inner(),
+        repeated.into_inner()
+    );
     println!("証明された関数の契約 {} 件", functions.into_inner());
     println!("適用して確かめた直し方 {} 件", fixes.into_inner());
     println!("積を丸めて実行したデータ {} 組", rounded.into_inner());
@@ -473,7 +533,8 @@ fn faults() -> bool {
                         if rounding.is_none() {
                             let mut duck = duck::Duck::new(true);
                             duck.setup(&p);
-                            duck.compare(&p, &db, 100, &mut rng).unwrap_or_else(|e| panic!("{e}\n{text}"));
+                            duck.compare(&p, &db, &good, 100, &mut rng)
+                                .unwrap_or_else(|e| panic!("{e}\n{text}"));
                         }
                         done.store(true, Relaxed);
                         found

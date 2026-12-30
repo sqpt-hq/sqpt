@@ -1,4 +1,4 @@
-# ensuresql（仮の名前）
+# sqpt（SQL Proof Tool）
 
 契約を証明できたときだけ SQL を出力するコンパイラ。
 SQL の前に「何が必ず成り立つか」を書くと、データベースに接続せず、データも見ずに確かめる。
@@ -8,7 +8,7 @@ SQL の前に「何が必ず成り立つか」を書くと、データベース�
 
 ```sh
 cargo run -- check examples/ok       # 契約を証明する
-cargo run -- build examples/ok       # 証明できたら ensuresql-out に SQL を出力する
+cargo run -- build examples/ok       # 証明できたら sqpt-out に SQL を出力する
 cargo run -- check examples/fanout   # 失敗する例。原因と、契約が破れるデータを表示する
 ```
 
@@ -59,6 +59,50 @@ case when cancelled_at is not null then 0 else amount end;
 
 例: `cargo run -- check examples/function`
 
+### 最新の1行だけを残す
+
+`row_number()` で番号を付け、1番だけを残すと、「顧客ごとに1行」のような grain を証明できる。
+
+```
+with numbered
+grain change_id
+as (
+  select change_id, customer_id, plan,
+    row_number() over (partition by customer_id order by changed_at desc, change_id desc) as n
+  from plan_changes
+)
+select customer_id, plan
+from numbered
+where n = 1
+```
+
+- 並び順が同点になりうるときは警告する（終了コードは変わらない）。どの行が残るか決まらず、実行のたびに結果が変わることがあるため
+- NULL は、`desc` でも最後に並べる。最初にするときは `nulls first` と書く。方言による違いが出ないように、出力する SQL には必ず位置を書く
+- 書けるのは SELECT の列だけ。`rank()` や `sum(...) over (...)` など、ほかのウィンドウ関数と `qualify` には対応していない
+
+例: `cargo run -- check examples/latest`
+
+### 表を縦につなぐ（`union all`）
+
+店舗とオンラインの注文のように、複数の表の行を1つにつなげる。
+
+```
+model all_orders
+grain channel, order_id
+as
+select 'store' as channel, order_id, amount from store_orders
+union all
+select 'online' as channel, order_id, amount from online_orders;
+```
+
+- grain は、別々の SELECT の行が重ならないとわかるときだけ証明する。SELECT ごとに違う定数の列を加えるか、`where` の条件で値が重ならないように分ける
+- 1行ごとの契約は、つなぐ SELECT のすべてで成り立つことを証明する
+- 列は順番で対応するので、名前が違えばエラーにする。順番の間違いに気付けるようにするため
+- 片方にしかない列は、もう片方で `null as 列名` と書ける
+- 重複を除く `union` も使える。`intersect` と `except`、つないだ結果の合計の契約には対応していない
+
+例: `cargo run -- check examples/union`
+
 ### grain が宣言と違うとき
 
 grain を証明できないときは、出力の1行が実際には何を表すか、どの `JOIN` で行が増えたか、どう直せるかを示す。合計の契約でも、行を増やす `JOIN` を示す。
@@ -93,7 +137,7 @@ cargo run -- check --dialect all examples/tax   # 方言を変えると何が変
 
 ## エディタ
 
-`ensuresql lsp` は、エディタ用のサーバー（Language Server Protocol）として動く。書いている最中に `check` と同じ内容を表示する。
+`sqpt lsp` は、エディタ用のサーバー（Language Server Protocol）として動く。書いている最中に `check` と同じ内容を表示する。
 
 - 構文エラー、証明できない契約、`case` の漏れの表示。理由、契約が破れるデータ、直し方の案も読める
 - 契約にカーソルを合わせると証明の状態、表の名前なら列と grain を表示
@@ -108,33 +152,33 @@ cargo install --path crates/cli
 cd editors/vscode
 npm install
 npm run package
-code --install-extension ensuresql.vsix
+code --install-extension sqpt.vsix
 ```
 
-`ensuresql` に PATH が通っていないときは、設定の `ensuresql.path` に場所を書く。
+`sqpt` に PATH が通っていないときは、設定の `sqpt.path` に場所を書く。
 
-開いたフォルダ全体を1つのプロジェクトとして調べる。同じ名前の表が別々のディレクトリにあるときは、`ensuresql.projects` で分ける（このリポジトリでは `examples/*` を指定している）。
+開いたフォルダ全体を1つのプロジェクトとして調べる。同じ名前の表が別々のディレクトリにあるときは、`sqpt.projects` で分ける（このリポジトリでは `examples/*` を指定している）。
 
 ### ほかのエディタ
 
-`ensuresql lsp` を標準入出力で起動するように設定する。`initializationOptions` に `{"projects": [...], "dialect": "duckdb"}` を渡せる。
+`sqpt lsp` を標準入出力で起動するように設定する。`initializationOptions` に `{"projects": [...], "dialect": "duckdb"}` を渡せる。
 
 ## テスト
 
 ```sh
 cargo test                                                      # 規則と CLI のテスト
-cargo run --release -p ensuresql-testing -- random 10000        # ランダム試験
-cargo run --release -p ensuresql-testing -- faults              # 壊す試験
+cargo run --release -p sqpt-testing -- random 10000        # ランダム試験
+cargo run --release -p sqpt-testing -- faults              # 壊す試験
 
 # VS Code の拡張機能。普段の設定とは分けて、VS Code の画面を一時的に開く
 cargo build && npm --prefix editors/vscode test
 
 # PostgreSQL との照合（Node.js が必要）
 npm install --ignore-scripts --prefix crates/testing/postgres
-cargo run --release -p ensuresql-testing -- export 1000 | node crates/testing/postgres/check.mjs
+cargo run --release -p sqpt-testing -- export 1000 | node crates/testing/postgres/check.mjs
 ```
 
-`ensuresql-testing` は DuckDB をソースからビルドするので、初回は5分ほどかかる。
+`sqpt-testing` は DuckDB をソースからビルドするので、初回は5分ほどかかる。
 証明器の規則を変えたら、ランダム試験と壊す試験を両方実行する。
 
 ### DuckDB の不具合

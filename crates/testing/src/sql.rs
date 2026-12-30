@@ -1,9 +1,9 @@
 //! どのデータベースでも使う、表の作成とデータの投入。
 
-use ensuresql_core::emit::Emitter;
-use ensuresql_core::eval::{Db, Value};
-use ensuresql_core::ir::*;
-use ensuresql_syntax::ast::Type;
+use sqpt_core::emit::Emitter;
+use sqpt_core::eval::{Db, Value};
+use sqpt_core::ir::*;
+use sqpt_syntax::ast::Type;
 
 fn is_source(rel: &Rel) -> bool {
     matches!(rel.kind, RelKind::Source { .. })

@@ -1,7 +1,7 @@
 //! 名前と型を解決した後の表現。位置情報は契約だけが持つ。
 
-use ensuresql_syntax::ast::{AggFunc, BinOp, JoinKind, Type};
-use ensuresql_syntax::{Dec, Span};
+use sqpt_syntax::ast::{AggFunc, BinOp, JoinKind, Type};
+use sqpt_syntax::{Dec, Span};
 
 /// `Program::rels` の番号。名前ではなく番号で区別するので、別モデルの同名 CTE と混ざらない。
 pub type RelId = usize;
@@ -55,19 +55,67 @@ pub enum RelKind {
     },
     Model {
         ctes: Vec<RelId>,
-        query: Query,
+        body: Body,
     },
     Cte {
+        body: Body,
+    },
+    /// `union` でつなぐ SELECT の1つ。契約も、利用者が付けた名前もない
+    Part {
         query: Query,
     },
 }
 
+#[derive(Debug, Clone)]
+pub enum Body {
+    Select(Query),
+    /// `parts` は `RelKind::Part`。`all` なら重複を除かない
+    Union {
+        parts: Vec<RelId>,
+        all: bool,
+    },
+}
+
 impl Rel {
+    /// source と `union` なら None
     pub fn query(&self) -> Option<&Query> {
         match &self.kind {
-            RelKind::Source { .. } => None,
-            RelKind::Model { query, .. } | RelKind::Cte { query } => Some(query),
+            RelKind::Model {
+                body: Body::Select(query), ..
+            }
+            | RelKind::Cte { body: Body::Select(query) }
+            | RelKind::Part { query } => Some(query),
+            _ => None,
         }
+    }
+    pub fn query_mut(&mut self) -> Option<&mut Query> {
+        match &mut self.kind {
+            RelKind::Model {
+                body: Body::Select(query), ..
+            }
+            | RelKind::Cte { body: Body::Select(query) }
+            | RelKind::Part { query } => Some(query),
+            _ => None,
+        }
+    }
+    /// `union` でつなぐ SELECT と、重複を除かない（`union all`）か
+    pub fn union(&self) -> Option<(&[RelId], bool)> {
+        match &self.kind {
+            RelKind::Model {
+                body: Body::Union { parts, all },
+                ..
+            }
+            | RelKind::Cte {
+                body: Body::Union { parts, all },
+            } => Some((parts, *all)),
+            _ => None,
+        }
+    }
+    pub fn is_source(&self) -> bool {
+        matches!(self.kind, RelKind::Source { .. })
+    }
+    pub fn is_part(&self) -> bool {
+        matches!(self.kind, RelKind::Part { .. })
     }
     /// grain の契約。書き忘れなら None
     pub fn grain_claim(&self) -> Option<&Claim> {
@@ -152,6 +200,18 @@ pub enum Expr {
     Coalesce(Vec<Expr>),
     Case(Vec<(Expr, Expr)>, Option<Box<Expr>>),
     Agg(AggFunc, bool, Option<Box<Expr>>),
+    /// 出力の列の一番外側にだけ現れる
+    RowNumber {
+        partition: Vec<Expr>,
+        order: Vec<Order>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Order {
+    pub expr: Expr,
+    pub desc: bool,
+    pub nulls_first: bool,
 }
 
 impl ClaimKind {
@@ -209,6 +269,16 @@ impl Expr {
             Expr::Coalesce(l) => Expr::Coalesce(list(l)),
             Expr::Case(w, e) => Expr::Case(w.iter().map(|(a, b)| (a.replace(f), b.replace(f))).collect(), e.as_deref().map(go)),
             Expr::Agg(g, d, a) => Expr::Agg(*g, *d, a.as_deref().map(go)),
+            Expr::RowNumber { partition, order } => Expr::RowNumber {
+                partition: list(partition),
+                order: order
+                    .iter()
+                    .map(|o| Order {
+                        expr: o.expr.replace(f),
+                        ..o.clone()
+                    })
+                    .collect(),
+            },
         }
     }
     pub fn children(&self) -> Vec<&Expr> {
@@ -221,6 +291,7 @@ impl Expr {
             Expr::Coalesce(l) => l.iter().collect(),
             Expr::Case(w, e) => w.iter().flat_map(|(a, b)| [a, b]).chain(e.as_deref()).collect(),
             Expr::Agg(_, _, a) => a.as_deref().into_iter().collect(),
+            Expr::RowNumber { partition, order } => partition.iter().chain(order.iter().map(|o| &o.expr)).collect(),
         }
     }
     pub fn has_agg(&self) -> bool {
@@ -260,7 +331,7 @@ impl Expr {
                 .map(|(_, e)| e)
                 .chain(e.as_deref())
                 .fold(None, |t, e| unify(t, e.ty(col)).ok().flatten()),
-            Expr::Agg(AggFunc::Count, ..) => Some(Type::Int),
+            Expr::Agg(AggFunc::Count, ..) | Expr::RowNumber { .. } => Some(Type::Int),
             Expr::Agg(_, _, a) => a.as_ref().and_then(|a| a.ty(col)),
         }
     }
@@ -288,6 +359,7 @@ impl Program {
     /// 契約の検査に必要な、直接の参照先
     pub fn deps(&self, r: RelId) -> Vec<RelId> {
         let mut v: Vec<RelId> = self.rels[r].query().iter().flat_map(|q| q.tables.iter().map(|t| t.rel)).collect();
+        v.extend(self.rels[r].union().iter().flat_map(|(parts, _)| parts.iter()));
         v.extend(self.rels[r].claims.iter().filter_map(|c| match c.kind {
             ClaimKind::SumEq(_, t, _) => Some(t),
             _ => None,

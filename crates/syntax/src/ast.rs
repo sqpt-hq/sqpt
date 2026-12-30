@@ -110,14 +110,22 @@ pub struct Claim {
 #[derive(Debug, Clone)]
 pub struct Query {
     pub ctes: Vec<Cte>,
-    pub select: Select,
+    pub body: Body,
+}
+
+/// 1つの SELECT か、`union` でつないだ2つ以上の SELECT
+#[derive(Debug, Clone)]
+pub struct Body {
+    pub selects: Vec<Select>,
+    /// `union all` なら真、重複を除く `union` なら偽
+    pub all: bool,
 }
 
 #[derive(Debug, Clone)]
 pub struct Cte {
     pub name: Ident,
     pub contract: Contract,
-    pub select: Select,
+    pub body: Body,
 }
 
 #[derive(Debug, Clone)]
@@ -156,6 +164,14 @@ pub struct Join {
     pub kind: JoinKind,
     pub table: TableRef,
     pub on: Option<Expr>,
+}
+
+/// ウィンドウの並び順の1つ。NULL は、向きによらず最後に並べる。`nulls first` なら最初
+#[derive(Debug, Clone)]
+pub struct OrderKey {
+    pub expr: Expr,
+    pub desc: bool,
+    pub nulls_first: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -255,6 +271,11 @@ pub enum ExprKind {
     Date(String),
     Bool(bool),
     Null,
+    /// `row_number() over (partition by ... order by ...)`
+    RowNumber {
+        partition: Vec<Expr>,
+        order: Vec<OrderKey>,
+    },
     /// 利用者が定義した関数の呼び出し
     Call {
         name: Ident,

@@ -10,7 +10,7 @@ pub mod search;
 
 pub use resolve::resolve;
 
-/// 仮の名前。変えるときは、ここと Cargo.toml のクレート名を変える。
-pub const NAME: &str = "ensuresql";
-/// 仮の拡張子。
-pub const EXTENSION: &str = "esql";
+/// SQL Proof Tool の略
+pub const NAME: &str = "sqpt";
+/// ソースファイルの拡張子
+pub const EXTENSION: &str = "sqpt";

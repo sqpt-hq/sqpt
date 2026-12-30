@@ -1,11 +1,11 @@
 //! 証明の結果を表示する。
 
 use crate::render;
-use ensuresql_core::dialect::{self, Dialect};
-use ensuresql_core::ir::*;
-use ensuresql_core::prove::{Explanation, Fix, Outcome, Proof, Unit as RowUnit, explain, grain_candidates, prove_for};
-use ensuresql_core::search::{Counterexample, counterexample};
-use ensuresql_syntax::{Diagnostic, SourceFile, Span};
+use sqpt_core::dialect::{self, Dialect};
+use sqpt_core::ir::*;
+use sqpt_core::prove::{Explanation, Fix, Outcome, Proof, Unit as RowUnit, explain, grain_candidates, prove_for};
+use sqpt_core::search::{Counterexample, counterexample};
+use sqpt_syntax::{Diagnostic, SourceFile, Span};
 
 #[derive(Default)]
 pub struct Summary {
@@ -178,6 +178,7 @@ fn aggregate(p: &Program, q: &Query, t: usize, keys: &[usize], filters: &[Expr],
 
 pub fn kind_name(p: &Program, r: RelId) -> &'static str {
     match p.rels[r].kind {
+        RelKind::Part { .. } => "SELECT",
         RelKind::Cte { .. } => "CTE",
         RelKind::Model { .. } if p.is_function => "関数",
         RelKind::Model { .. } => "model",
@@ -200,6 +201,11 @@ pub fn missing_grain(p: &Program, r: RelId, candidates: &[Vec<usize>]) -> Diagno
 
 /// CTE は `モデル.CTE` の形で表示する
 pub fn full_name(p: &Program, r: RelId) -> String {
+    for (owner, rel) in p.rels.iter().enumerate() {
+        if let Some(k) = rel.union().and_then(|(parts, _)| parts.iter().position(|x| *x == r)) {
+            return format!("{} の{}つ目の SELECT", full_name(p, owner), k + 1);
+        }
+    }
     let owner = p
         .rels
         .iter()
@@ -314,7 +320,7 @@ pub fn print(units: &[Unit], d: &dyn Dialect, files: &[SourceFile]) -> Summary {
 fn print_claims(p: &Program, proof: &Proof, s: &mut Summary) {
     let name = |r: RelId| full_name(p, r);
     for (r, rel) in p.rels.iter().enumerate() {
-        if rel.query().is_none() {
+        if rel.is_source() || rel.is_part() {
             continue;
         }
         println!("{} {}", kind_name(p, r), name(r));
@@ -349,7 +355,7 @@ fn print_claims(p: &Program, proof: &Proof, s: &mut Summary) {
     }
 }
 
-/// 証明できなかった契約と、`case` の漏れ
+/// 証明できなかった契約と、`case` の漏れ、並び順の同点
 pub fn findings(p: &Program, proof: &Proof, exact: &Proof, d: &dyn Dialect) -> Vec<Finding> {
     let mut out = vec![];
     for (r, rel) in p.rels.iter().enumerate() {
@@ -378,6 +384,30 @@ pub fn findings(p: &Program, proof: &Proof, exact: &Proof, d: &dyn Dialect) -> V
         d.notes.push("意図したものなら、`else null` と書けばこの警告は出ません".into());
         out.push(Finding::new("警告", d));
     }
+    for tie in &proof.ties {
+        let q = p.rels[tie.rel].query().expect("row_number() は SELECT だけ");
+        let mut d = Diagnostic::new(
+            p.rels[tie.rel].span,
+            format!(
+                "`{}` の列 `{}` の並び順には、同点の行がありえます。どの行が先になるか決まりません",
+                full_name(p, tie.rel),
+                p.rels[tie.rel].cols[tie.column].name
+            ),
+        );
+        d.notes
+            .push("同点の行があると、同じデータでも、実行のたびに結果が変わることがあります".into());
+        d.notes.push(if tie.add.is_empty() {
+            "行を1つに決める列を `order by` の最後に加えてください".into()
+        } else {
+            let cols: Vec<_> = tie
+                .add
+                .iter()
+                .map(|(t, c)| format!("`{}`", p.show(q, &Expr::Col(*t, *c))))
+                .collect();
+            format!("`order by` の最後に {} を加えると、順序が1つに決まります", cols.join(", "))
+        });
+        out.push(Finding::new("警告", d));
+    }
     out
 }
 
@@ -389,6 +419,8 @@ fn failure(p: &Program, proof: &Proof, r: RelId, c: &Claim, mut notes: Vec<Strin
         let candidates = grain_candidates(p, proof, r);
         notes.extend(grain_notes(p, r, g, e, found.is_some(), !candidates.is_empty()));
         notes.extend(candidates_note(p, r, &candidates));
+    } else if matches!(c.kind, ClaimKind::Grain(_)) {
+        notes.extend(candidates_note(p, r, &grain_candidates(p, proof, r)));
     }
     let message = if found.is_some() {
         format!("契約 `{text}` は誤りです（反例あり）")
@@ -420,7 +452,7 @@ fn failure(p: &Program, proof: &Proof, r: RelId, c: &Claim, mut notes: Vec<Strin
 }
 
 fn example(p: &Program, r: RelId, c: &Claim, ce: &Counterexample) -> String {
-    let show = |r: RelId, rows: &[Vec<ensuresql_core::eval::Value>]| {
+    let show = |r: RelId, rows: &[Vec<sqpt_core::eval::Value>]| {
         let h: Vec<&str> = p.rels[r].cols.iter().map(|c| c.name.as_str()).collect();
         let rows: Vec<Vec<String>> = rows.iter().map(|r| r.iter().map(|v| v.to_string()).collect()).collect();
         render::table(&h, &rows)

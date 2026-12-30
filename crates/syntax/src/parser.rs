@@ -86,12 +86,12 @@ struct Parser<'a> {
 
 fn unsupported(word: &str) -> Option<&'static str> {
     Some(match word {
-        "union" | "intersect" | "except" => "集合演算（UNION / INTERSECT / EXCEPT）には対応していません",
+        "intersect" | "except" => "集合演算の INTERSECT / EXCEPT には対応していません",
         "order" => "ORDER BY には対応していません。モデルの行に順序はありません",
         "limit" | "offset" => "LIMIT / OFFSET には対応していません",
         "right" | "full" => "RIGHT / FULL JOIN には対応していません",
         "natural" | "using" => "NATURAL JOIN / USING には対応していません。ON に条件を書いてください",
-        "over" | "window" | "qualify" => "ウィンドウ関数には対応していません",
+        "over" | "window" | "qualify" => "ウィンドウ関数は `row_number() over (...)` だけに対応しています",
         "filter" => "集計の FILTER には対応していません",
         "exists" | "any" | "some" => "サブクエリには対応していません。WITH で名前を付けてください",
         "like" | "ilike" => "LIKE には対応していません",
@@ -437,17 +437,38 @@ impl Parser<'_> {
                 let contract = self.contract()?;
                 self.expect("as")?;
                 self.expect_sym("(")?;
-                let select = self.select()?;
+                let body = self.body()?;
                 self.expect_sym(")")?;
-                ctes.push(Cte { name, contract, select });
+                ctes.push(Cte { name, contract, body });
                 if !self.eat_sym(",") {
                     break;
                 }
             }
         }
-        Ok(Query {
-            ctes,
-            select: self.select()?,
+        Ok(Query { ctes, body: self.body()? })
+    }
+
+    fn body(&mut self) -> Result<Body> {
+        let mut selects = vec![self.select()?];
+        let mut kind = None;
+        while self.at("union") {
+            let span = self.next().span;
+            let all = self.eat("all");
+            if !all {
+                self.eat("distinct");
+            }
+            if kind.is_some_and(|k| k != all) {
+                return Err(
+                    Diagnostic::new(span, "`union` と `union all` は、同じ SELECT の並びに混ぜられません")
+                        .note("先につなぐ方を WITH に分けてください"),
+                );
+            }
+            kind = Some(all);
+            selects.push(self.select()?);
+        }
+        Ok(Body {
+            selects,
+            all: kind.unwrap_or(true),
         })
     }
 
@@ -516,7 +537,7 @@ impl Parser<'_> {
         }
         let having = if self.eat("having") { Some(self.expr()?) } else { None };
         let span = start.to(self.prev_span());
-        if !self.at_sym(")") && !self.at_sym(";") {
+        if !self.at_sym(")") && !self.at_sym(";") && !self.at("union") {
             return self.unexpected("SELECT の続きか、終わり（`;` または `)`）");
         }
         Ok(Select {
@@ -859,7 +880,54 @@ impl Parser<'_> {
         Ok(ExprKind::Case { whens, else_ })
     }
 
+    /// `row_number(` の続き
+    fn row_number(&mut self) -> Result<ExprKind> {
+        self.expect_sym(")")?;
+        self.expect("over")?;
+        let open = self.expect_sym("(")?;
+        let mut partition = vec![];
+        if self.eat("partition") {
+            self.expect("by")?;
+            partition.push(self.expr()?);
+            while self.eat_sym(",") {
+                partition.push(self.expr()?);
+            }
+        }
+        if self.at_sym(")") {
+            return Err(
+                Diagnostic::new(open.to(self.peek().span), "`row_number()` には `order by` が必要です")
+                    .note("並び順がないと、どの行が1番になるか決まりません"),
+            );
+        }
+        self.expect("order")?;
+        self.expect("by")?;
+        let mut order = vec![];
+        loop {
+            let expr = self.expr()?;
+            let desc = self.eat("desc");
+            if !desc {
+                self.eat("asc");
+            }
+            let nulls_first = self.eat("nulls") && {
+                let first = self.eat("first");
+                if !first {
+                    self.expect("last")?;
+                }
+                first
+            };
+            order.push(OrderKey { expr, desc, nulls_first });
+            if !self.eat_sym(",") {
+                break;
+            }
+        }
+        self.expect_sym(")")?;
+        Ok(ExprKind::RowNumber { partition, order })
+    }
+
     fn call(&mut self, name: &str, start: Span) -> Result<ExprKind> {
+        if name == "row_number" {
+            return self.row_number();
+        }
         let func = match name {
             "sum" => AggFunc::Sum,
             "count" => AggFunc::Count,
@@ -942,7 +1010,11 @@ mod tests {
     #[test]
     fn rejects_unsupported_syntax() {
         for (q, want) in [
-            ("select id from a union select id from b", "集合演算"),
+            ("select id from a intersect select id from b", "集合演算"),
+            (
+                "select id from a union select id from b union all select id from c",
+                "混ぜられません",
+            ),
             ("select id from a order by id", "ORDER BY"),
             ("select id from a limit 1", "LIMIT"),
             ("select id from a right join b on a.id = b.id", "RIGHT"),
@@ -997,7 +1069,7 @@ mod tests {
     fn precedence_and_spans() {
         let src = "model m grain id as select id from a where not x = 1 or y - 1 - 2 < 3 and z is null;";
         let Item::Model(m) = &parse(0, src).unwrap()[0] else { panic!() };
-        let w = m.query.select.where_.as_ref().unwrap();
+        let w = m.query.body.selects[0].where_.as_ref().unwrap();
         assert_eq!(&src[w.span.start..w.span.end], "not x = 1 or y - 1 - 2 < 3 and z is null");
         let ExprKind::Binary(BinOp::Or, l, r) = &w.kind else { panic!() };
         assert!(matches!(l.kind, ExprKind::Not(_)));

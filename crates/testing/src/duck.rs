@@ -2,11 +2,12 @@
 
 use crate::sql::{create_tables, insert_rows, owners};
 use duckdb::Connection;
-use ensuresql_core::dialect::DuckDb;
-use ensuresql_core::emit::Emitter;
-use ensuresql_core::eval::{Db, Row, Value, holds};
-use ensuresql_core::ir::*;
-use ensuresql_core::search::Rng;
+use sqpt_core::dialect::DuckDb;
+use sqpt_core::emit::Emitter;
+use sqpt_core::eval::{Db, Row, Value, holds};
+use sqpt_core::ir::*;
+use sqpt_core::prove::Proof;
+use sqpt_core::search::Rng;
 
 pub struct Duck {
     c: Connection,
@@ -85,8 +86,9 @@ impl Duck {
     }
 
     /// 全モデルの結果、全契約のテスト SQL、source の前提のテスト SQL を照合する
+    /// 並び順が同点になりうる表は、どちらの結果も正しいので照合しない
     /// `percent` は、契約のテスト SQL を照合する割合（判定そのものは評価器が全件を確かめる）
-    pub fn compare(&self, p: &Program, db: &Db, percent: usize, rng: &mut Rng) -> Result<u64, String> {
+    pub fn compare(&self, p: &Program, db: &Db, proof: &Proof, percent: usize, rng: &mut Rng) -> Result<u64, String> {
         let mut n = 0;
         let e = emitter(p);
         let sql = insert_rows(&e, db);
@@ -102,6 +104,9 @@ impl Duck {
                 } else {
                     return Err(format!("前提のテストが失敗: {what}\n{sql}"));
                 }
+            }
+            if !proof.stable(r) {
+                continue;
             }
             if matches!(rel.kind, RelKind::Model { .. }) {
                 let cols: Vec<_> = rel.cols.iter().map(|c| format!("{}::varchar", e.d.ident(&c.name))).collect();
@@ -120,7 +125,13 @@ impl Duck {
                 n += 1;
             }
             for c in &rel.claims {
-                if !rng.chance(percent) {
+                // 参照元との合計の比較は、参照元も同点がないときだけ
+                let other = if let ClaimKind::SumEq(_, t, _) = c.kind {
+                    proof.stable(t)
+                } else {
+                    true
+                };
+                if !other || !rng.chance(percent) {
                     continue;
                 }
                 let Ok(want) = holds(db, r, &c.kind) else { continue };

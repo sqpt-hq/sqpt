@@ -1,9 +1,9 @@
 //! ランダムな source / CTE / モデルと契約を、この言語の文章として作る。
 //! 構文解析から証明まで、利用者と同じ経路を通すため。
 
-use ensuresql_core::ir::*;
-use ensuresql_core::search::Rng;
-use ensuresql_syntax::ast::Type;
+use sqpt_core::ir::*;
+use sqpt_core::search::Rng;
+use sqpt_syntax::ast::Type;
 
 #[derive(Clone)]
 struct Table {
@@ -11,6 +11,8 @@ struct Table {
     cols: Vec<(String, Type)>,
     /// 合計の契約の相手にできる、上流の表
     bases: Vec<(String, String)>,
+    /// `row_number()` の列
+    ranks: Vec<String>,
 }
 
 type Column = (String, Type);
@@ -55,7 +57,7 @@ fn shape(p: &Program) -> String {
     for r in &mut p.rels {
         r.span = Default::default();
         r.claims.iter_mut().for_each(|c| c.span = Default::default());
-        if let RelKind::Model { query, .. } | RelKind::Cte { query } = &mut r.kind {
+        if let Some(query) = r.query_mut() {
             query.tables.iter_mut().for_each(|t| t.span = Default::default());
         }
     }
@@ -81,8 +83,8 @@ pub fn program(rng: &mut Rng) -> (String, Program) {
         text += &s;
     }
     let resolve = |text: &str| {
-        let items = ensuresql_syntax::parse(0, text).unwrap_or_else(|e| panic!("{text}\n{e:?}"));
-        ensuresql_core::resolve(items).unwrap_or_else(|e| panic!("{text}\n{e:?}"))
+        let items = sqpt_syntax::parse(0, text).unwrap_or_else(|e| panic!("{text}\n{e:?}"));
+        sqpt_core::resolve(items).unwrap_or_else(|e| panic!("{text}\n{e:?}"))
     };
     let expanded = choose(&text, true);
     let text = choose(&text, false);
@@ -92,7 +94,7 @@ pub fn program(rng: &mut Rng) -> (String, Program) {
         assert_eq!(shape(&p), shape(&resolve(&expanded)), "{text}\n{expanded}");
     }
     // grain は1つしか書けないので、1〜2列の組をすべて追加して一度に確かめる
-    for rel in p.rels.iter_mut().filter(|r| r.query().is_some()) {
+    for rel in p.rels.iter_mut().filter(|r| !r.is_source() && !r.is_part()) {
         let n = rel.cols.len();
         for i in 0..n {
             for j in i..n {
@@ -182,7 +184,15 @@ impl Gen<'_> {
         };
         let name = format!("s{i}");
         let text = format!("source {name} from raw.t{i} ({}) grain {grain};\n", defs.join(", "));
-        (Table { name, cols, bases: vec![] }, text)
+        (
+            Table {
+                name,
+                cols,
+                bases: vec![],
+                ranks: vec![],
+            },
+            text,
+        )
     }
 
     fn function(&mut self, i: usize) -> String {
@@ -267,11 +277,11 @@ impl Gen<'_> {
         let mut ctes = vec![];
         for c in 0..self.rng.below(3) {
             // 名前は、どのモデルでも同じにする（取り違えを見つけるため）
-            let (t, contract, sql) = self.select(format!("x{c}"), &scope);
+            let (t, contract, sql) = self.relation(format!("x{c}"), &scope);
             ctes.push(format!("{} {contract} as ({sql})", t.name));
             scope.insert(0, t);
         }
-        let (mut t, contract, sql) = self.select(format!("m{i}"), &scope);
+        let (mut t, contract, sql) = self.relation(format!("m{i}"), &scope);
         t.bases.retain(|(b, _)| !b.starts_with('x'));
         let with = if ctes.is_empty() {
             String::new()
@@ -367,18 +377,123 @@ impl Gen<'_> {
         }
     }
 
+    fn row_number(&mut self, cols: &[Column], tables: usize) -> String {
+        let keys: Vec<Column> = cols.iter().filter(|c| c.1 != Type::Float).cloned().collect();
+        let mut partition = vec![];
+        for _ in 0..*self.rng.pick(&[0, 1, 1, 1, 2]) {
+            if let Some((c, t)) = self.column(&keys, None) {
+                partition.push(if t == Type::Int && self.rng.chance(15) {
+                    format!("{c} * {c}")
+                } else {
+                    c
+                });
+            }
+        }
+        let mut order = vec![];
+        for _ in 0..1 + self.rng.below(2) {
+            let (c, t) = self.column(cols, None).unwrap();
+            order.push(if t == Type::Int && self.rng.chance(15) {
+                format!("{c} * {c}")
+            } else {
+                c
+            });
+        }
+        // すべての表の先頭の列（grain であることが多い）を加えると、順序が決まりやすい
+        if self.rng.chance(60) {
+            order.extend((0..tables).map(|t| format!("t{t}.c0")));
+        }
+        let order: Vec<String> = order
+            .into_iter()
+            .map(|c| c + self.rng.pick(&["", "", " asc", " desc", " desc"]) + self.rng.pick(&["", "", " nulls first", " nulls last"]))
+            .collect();
+        let part = if partition.is_empty() {
+            String::new()
+        } else {
+            format!("partition by {} ", partition.join(", "))
+        };
+        format!("row_number() over ({part}order by {})", order.join(", "))
+    }
+
+    /// `union` でつなぐ SELECT。列の型は `types` に合わせる
+    fn branch(&mut self, types: &[Type], nulls: bool, scope: &[Table]) -> String {
+        // 集計や結合のある SELECT も、列の型が合えば使う
+        for _ in 0..3 {
+            let (t, _, sql) = self.select("x".into(), scope);
+            if t.cols.iter().map(|c| c.1).eq(types.iter().copied()) {
+                return sql;
+            }
+        }
+        let t = scope[self.rng.below(scope.len())].clone();
+        let cols: Vec<Column> = t.cols.iter().map(|(c, t)| (format!("t0.{c}"), *t)).collect();
+        let mut items = vec![];
+        for (i, ty) in types.iter().enumerate() {
+            let mut e = None;
+            for _ in 0..4 {
+                let (x, t) = self.value(&cols);
+                // int は decimal の列につなげる
+                if t == *ty || (*ty == Type::Decimal && t == Type::Int) {
+                    e = Some(x);
+                    break;
+                }
+            }
+            let column = self.column(&cols, Some(*ty)).map(|c| c.0).filter(|_| self.rng.chance(60));
+            let e = match (column, e) {
+                _ if nulls && self.rng.chance(10) => "null".into(),
+                (Some(c), _) => c,
+                (_, Some(x)) if self.rng.chance(70) => x,
+                _ => self.constant(*ty),
+            };
+            items.push(format!("{e} as c{i}"));
+        }
+        let mut sql = format!("select {} from {} t0", items.join(", "), t.name);
+        if self.rng.chance(50) {
+            sql += &format!(" where {}", self.condition(&cols));
+        }
+        sql
+    }
+
+    fn union(&mut self, name: String, scope: &[Table]) -> (Table, String, String) {
+        let types: Vec<Type> = (0..1 + self.rng.below(3))
+            .map(|i| if i == 1 && self.rng.chance(40) { Type::Text } else { self.ty() })
+            .collect();
+        let word = self.rng.pick(&[" union all ", " union all ", " union all ", " union "]).to_string();
+        let n = *self.rng.pick(&[2, 2, 2, 3]);
+        let first = self.rng.below(n);
+        let parts: Vec<String> = (0..n).map(|k| self.branch(&types, k != first, scope)).collect();
+        let cols: Vec<Column> = types.iter().enumerate().map(|(i, t)| (format!("c{i}"), *t)).collect();
+        let contract = self.contract(&cols, &[]);
+        let table = Table {
+            name,
+            cols,
+            bases: vec![],
+            ranks: vec![],
+        };
+        (table, contract, parts.join(&word))
+    }
+
+    fn relation(&mut self, name: String, scope: &[Table]) -> (Table, String, String) {
+        if self.rng.chance(25) {
+            self.union(name, scope)
+        } else {
+            self.select(name, scope)
+        }
+    }
+
     fn select(&mut self, name: String, scope: &[Table]) -> (Table, String, String) {
         let n = *self.rng.pick(&[1, 1, 2, 2, 2, 3]);
         let mut from = String::new();
         let mut cols: Vec<Column> = vec![];
         let mut head = None;
         let mut last: Vec<Column> = vec![];
+        // 番号が1の行だけを残す条件
+        let mut first = vec![];
         for i in 0..n {
             // 先頭（いちばん新しい表）を多めに使う
             let k = if self.rng.chance(40) { 0 } else { self.rng.below(scope.len()) };
             let t = scope[k].clone();
             let alias = format!("t{i}");
             let mine: Vec<Column> = t.cols.iter().map(|(c, ty)| (format!("{alias}.{c}"), *ty)).collect();
+            let rank = t.ranks.first().filter(|_| self.rng.chance(60)).map(|c| format!("{alias}.{c} = 1"));
             if i == 0 {
                 from = format!("from {} {alias}", t.name);
                 head = Some(t);
@@ -406,15 +521,26 @@ impl Gen<'_> {
                             },
                         });
                     }
+                    if let Some(r) = &rank
+                        && self.rng.chance(60)
+                    {
+                        on.push(r.clone());
+                    }
                     from += &format!(" on {}", on.join(" and "));
                 }
             }
+            first.extend(rank);
             last = mine.clone();
             cols.extend(mine);
         }
         let head = head.unwrap();
+        let mut filter = " where";
+        if !first.is_empty() && self.rng.chance(70) {
+            from += &format!(" where {}", first.join(" and "));
+            filter = " and";
+        }
         if self.rng.chance(35) {
-            from += &format!(" where {}", self.condition(&cols));
+            from += &format!("{filter} {}", self.condition(&cols));
             if self.rng.chance(40) {
                 from += &format!(" and {}", self.condition(&cols));
             }
@@ -432,6 +558,7 @@ impl Gen<'_> {
                     name,
                     cols: out,
                     bases: vec![],
+                    ranks: vec![],
                 },
                 contract,
                 sql,
@@ -511,6 +638,10 @@ impl Gen<'_> {
                 }
             }
         }
+        if shape < 6 && self.rng.chance(25) {
+            let rank = self.row_number(&usable, n);
+            items.push((rank, Type::Int));
+        }
         let out: Vec<Column> = items.iter().enumerate().map(|(i, (_, t))| (format!("c{i}"), *t)).collect();
         let sql = format!(
             "select {distinct}{} {from}{tail}",
@@ -529,7 +660,22 @@ impl Gen<'_> {
                 .map(|c| (head.name.clone(), c.0.clone())),
         );
         let contract = self.contract(&out, &bases);
-        (Table { name, cols: out, bases }, contract, sql)
+        let ranks = items
+            .iter()
+            .zip(&out)
+            .filter(|(i, _)| i.0.starts_with("row_number"))
+            .map(|(_, o)| o.0.clone())
+            .collect();
+        (
+            Table {
+                name,
+                cols: out,
+                bases,
+                ranks,
+            },
+            contract,
+            sql,
+        )
     }
 
     /// `条件 implies 契約`
