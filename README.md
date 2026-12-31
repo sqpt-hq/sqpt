@@ -1,8 +1,10 @@
 # sqpt (SQL Proof Tool)
 
-**SQL with contracts that are proven, not just tested.**
+**Your SQL runs. But does it mean what you think?**
 
-The person who writes a query knows what its result means: what one row stands for, whether "no sales" is 0 or NULL, and which totals must match. sqpt lets them write this down next to the SQL, and uses it everywhere:
+One wrong join, and sales are counted twice. No error, just a wrong number on a dashboard.
+
+Write down what must be true, and sqpt proves it before the query touches your data. If it can't, you get the reason, and no SQL.
 
 - **Prove**: sqpt checks the contracts without reading any data. If one cannot be proven, you get an error with the reason, and no SQL
 - **Run**: it checks that the real data matches your assumptions, and then creates the views and tables on DuckDB or PostgreSQL
