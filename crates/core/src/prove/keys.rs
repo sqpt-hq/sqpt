@@ -22,6 +22,11 @@ pub(super) struct Fd {
     pub(super) deps: Deps,
 }
 
+/// Whether it has the same value in every row
+fn is_fixed(e: &Expr) -> bool {
+    e.is_const() || e.has_today() && e.columns().is_empty() && !e.has_agg()
+}
+
 pub(super) type Closure = HashMap<Attr, Deps>;
 
 pub(super) fn closure(start: impl IntoIterator<Item = Attr>, fds: &[Fd]) -> Closure {
@@ -72,8 +77,8 @@ impl Prover<'_> {
                     fd(vec![x.clone()], y.clone(), Deps::new());
                     fd(vec![y], x, Deps::new());
                 }
-                (Some(x), None) if b.is_const() => fd(vec![], x, Deps::new()),
-                (None, Some(y)) if a.is_const() => fd(vec![], y, Deps::new()),
+                (Some(x), None) if is_fixed(b) => fd(vec![], x, Deps::new()),
+                (None, Some(y)) if is_fixed(a) => fd(vec![], y, Deps::new()),
                 _ => {}
             }
         }

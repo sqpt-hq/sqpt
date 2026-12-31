@@ -11,12 +11,13 @@ A `.sqpt` file is SQL with a few additions. This page describes the additions. T
 | [`ensures`](#ensures) | A contract that must be proven |
 | [`implies`](#implies) | A contract for some of the rows |
 | [`references`](#references) | Every value of a column is also in another table |
+| [`ensures all`](#ensures-all) | The query uses exactly the rows that it should, such as all orders of yesterday |
 | [`tested ... because`](#tested) | A contract that is checked on the real data instead of proven |
 | [Contracts in `with`](#contracts-in-with) | Contracts on intermediate results |
 | [`function`](#function) | Name a calculation, with its own contracts |
 | [`description`](#description) | Explain a table or column to people. Shown by [`sqpt docs`](documentation.md) |
 | [`cast`, `try_cast`](#converting-types-cast) | Convert a type, with proof that no value is lost |
-| [`at time zone`, `date_trunc`](#dates-and-times) | Say which time zone decides the date, and group by month or week |
+| [`at time zone`, `today`, `start_of_day`, `date_trunc`](#dates-and-times) | Say which time zone decides the date, select days, and group by month or week |
 
 In the patterns below, `[ ]` marks an optional part and `...` marks a part that can be repeated.
 
@@ -147,6 +148,8 @@ A contract that sqpt must prove. These forms can be proven:
 | Equal to a text, date or bool value | `label = 'active'` |
 | Any of the three forms above, or NULL | `total is null or total >= 0` |
 | The total is the same as in another table | `sum(total) = sum(orders.amount)` |
+| Compare a date or time with a fixed one | `day = today('Asia/Tokyo') - 1` |
+| All rows of a table that match a condition are used | `all orders where status = 'active'`. See [`ensures all`](#ensures-all) |
 | Every value is also in another table | `customer_id references dim_customers`. See [`references`](#references) |
 
 ```sql
@@ -290,6 +293,50 @@ It is used in proofs when the `on` of a join only compares the two columns with 
 | `left join` | Every row has a match, so columns that are `not null` in the other table are not NULL in the result |
 
 Example: `sqpt check examples/star`
+
+## `ensures all`
+
+```text
+ensures all table
+ensures all table where condition
+```
+
+The query uses every row of `table` where the condition is true, each exactly once, and no other rows. This finds a period that is off by one day, and a condition or join that removes rows by accident.
+
+```sql
+function order_date(t timestamptz) returns date
+as cast(t at time zone 'Asia/Tokyo' as date);
+
+source shop_orders from raw.shop_orders (
+  order_id   int not null,
+  ordered_at timestamptz not null,
+  amount     decimal not null
+)
+grain order_id;
+
+model yesterday_orders
+grain order_id
+ensures all shop_orders where order_date(ordered_at) = today('Asia/Tokyo') - 1
+as
+select order_id, ordered_at, amount
+from shop_orders
+where ordered_at >= start_of_day(today('Asia/Tokyo') - 1, 'Asia/Tokyo')
+  and ordered_at <  start_of_day(today('Asia/Tokyo'), 'Asia/Tokyo');
+```
+
+The contract says what is wanted, and the query says how to get it. The two can be written differently, as above. These mistakes are reported:
+
+- `<=` instead of `<`, which also uses an order at exactly 0:00 today
+- `between` with `23:59:59` as the end, which misses an order at 23:59:59.5
+- `'UTC'` instead of `'Asia/Tokyo'` in one of the places
+- One more condition such as `amount > 0`, or an inner join that can remove orders
+
+Some limits:
+
+- `table` must be the first table in `from`. The condition uses only its columns
+- With `group by` or `distinct`, the contract is about the rows before grouping
+- It cannot be used with `having` or a `union`. Write it on a query in `with` instead
+- It says nothing about whether the data has arrived. If some orders of yesterday are not in the table yet, the contract still holds
 
 ## `tested`
 
@@ -508,7 +555,21 @@ group by business_date(visited_at);
 - A `timestamptz` cannot be compared with a `timestamp` or a `date`. Convert it first
 - Constants have up to 6 decimal places in the seconds. The offset, such as `+09:00`, is required for `timestamptz`
 - sqpt shows example data that breaks a contract only for `UTC` and a few zones in Asia that have no daylight saving time. The proofs work for all zones
-- Not supported: converting to or from text, adding or subtracting time, and the current time
+- Not supported: converting to or from text, adding or subtracting hours, and the current time
+
+These functions select days:
+
+| | Result |
+|---|---|
+| `today('Asia/Tokyo')` | The date today in the time zone |
+| `today('Asia/Tokyo') - 1` | A number of days before or after a date. The number must be written as a constant |
+| `start_of_day(date, 'Asia/Tokyo')` | The point in time at which the date starts there, as a `timestamptz` |
+
+- `current_date` is an error, because it depends on the time zone of the connection
+- In a view, `today` is the day on which the view is read. A table keeps the day on which it was created, so contracts with `today` on a table are not used to prove contracts of the models that read it
+- `start_of_day` also gives the right time on days when clocks change. In `'America/Havana'` and `'Atlantic/Azores'`, midnight happens twice on some days, so it is an error there
+
+To prove that a query uses exactly the rows of a day, see [`ensures all`](#ensures-all).
 
 Tables often store times in UTC in a `timestamp` column. Say so once with `at time zone 'UTC'`, which turns the `timestamp` into a `timestamptz`. For example, `created_at at time zone 'UTC' at time zone 'Asia/Tokyo'` is the time in Tokyo.
 
@@ -601,4 +662,4 @@ Example: `sqpt check examples/union`
 | `distinct on` | [`row_number()`](#keeping-only-the-latest-row) |
 | `intersect`, `except`, `like`, `filter`, `with recursive`, `\|\|`, `%` | No direct replacement |
 
-The available functions are `sum`, `count`, `min`, `max`, `avg`, `coalesce`, `cast`, `try_cast`, `date_trunc`, `row_number`, and your own.
+The available functions are `sum`, `count`, `min`, `max`, `avg`, `coalesce`, `cast`, `try_cast`, `date_trunc`, `today`, `start_of_day`, `row_number`, and your own.

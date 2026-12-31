@@ -28,6 +28,8 @@ impl Emitter<'_> {
     /// SQL that returns the rows that violate a contract (0 rows means it passes). `owner` is the model that has the CTEs
     pub fn claim_test_sql(&self, owner: RelId, r: RelId, kind: &ClaimKind) -> String {
         let with = match &self.p.rels[owner].kind {
+            // The query is written again, with all tables that it reads
+            RelKind::Model { ctes, .. } if matches!(kind, ClaimKind::All(..)) => self.with_sql(ctes),
             RelKind::Model { ctes, .. } if owner != r || kind.other().is_some_and(|t| ctes.contains(&t)) => self.with_sql(ctes),
             _ => String::new(),
         };
@@ -46,6 +48,17 @@ impl Emitter<'_> {
                 self.ident(&self.p.rels[*t].cols[*j].name),
                 self.physical(*t)
             ),
+            ClaimKind::All(t, cond) => {
+                let other = &self.p.rels[*t].cols;
+                let q = self.p.rels[r].query().expect("not a union").used_rows(other.len());
+                let names = other.iter().map(|c| self.ident(&c.name)).collect::<Vec<_>>().join(", ");
+                let filter = cond.as_ref().map_or(String::new(), |c| format!(" where {}", self.row_expr(*t, c)));
+                format!(
+                    "select {names}, case when sum(sqpt_count) < 0 then 'missing' else 'extra' end as row_problem from (\n  select {names}, 1 as sqpt_count from (\n    {}\n  ) as used_rows\n  union all\n  select {names}, -1 as sqpt_count from {}{filter}\n) as compared\ngroup by {names}\nhaving sum(sqpt_count) <> 0",
+                    self.query_sql(&q, other).replace('\n', "\n    "),
+                    self.physical(*t)
+                )
+            }
             ClaimKind::References(i, t, j) => {
                 let c = self.ident(&cols[*i].name);
                 format!(

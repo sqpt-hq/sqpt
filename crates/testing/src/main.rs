@@ -58,7 +58,7 @@ fn dataset(p: &Program, pool: &Pool, rng: &mut Rng, rounding: Rounding) -> Optio
 
 /// The proven contracts that this data violates, except those that rely on a violated `tested` contract
 fn violations(p: &Program, db: &Db, proven: &[(RelId, usize, &Outcome)]) -> Vec<(RelId, usize)> {
-    let ok = |r: RelId, n: usize| holds(db, r, &p.rels[r].claims[n].kind).unwrap_or(true);
+    let ok = |r: RelId, n: usize| holds(p, db, r, &p.rels[r].claims[n].kind).unwrap_or(true);
     proven
         .iter()
         .filter(|(r, n, o)| {
@@ -343,7 +343,7 @@ fn check_stable(p: &Program, db: &Db, proof: &Proof) -> Result<u64, RelId> {
 fn tested_hold(p: &Program, db: &Db) -> bool {
     p.rels.iter().enumerate().all(|(r, rel)| {
         let mut tested = rel.claims.iter().filter(|c| c.tested.is_some());
-        tested.all(|c| holds(db, r, &c.kind).unwrap_or(false))
+        tested.all(|c| holds(p, db, r, &c.kind).unwrap_or(false))
     })
 }
 
@@ -377,7 +377,7 @@ fn parallel(f: impl Fn() + Sync) {
 
 fn random(count: u64, seed: u64) -> bool {
     let next = AtomicU64::new(0);
-    let kinds: [AtomicU64; 8] = Default::default();
+    let kinds: [AtomicU64; 10] = Default::default();
     let conditional = AtomicU64::new(0);
     let (executed, skipped, compared) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
     let (rounded, overflowed, crashed) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
@@ -423,6 +423,8 @@ fn random(count: u64, seed: u64) -> bool {
                     ClaimKind::OneOf { .. } => 5,
                     ClaimKind::IsNull(_) => 6,
                     ClaimKind::References(..) => 7,
+                    ClaimKind::All(..) => 8,
+                    ClaimKind::Row(_) => 9,
                     _ => 3,
                 };
                 kinds[k].fetch_add(1, Relaxed);
@@ -542,11 +544,11 @@ fn random(count: u64, seed: u64) -> bool {
     });
     let failures = failures.into_inner().unwrap();
     failures.iter().for_each(|f| println!("{f}\n"));
-    let [g, nn, c, s, i, v, null, refs] = kinds.map(|k| k.into_inner());
+    let [g, nn, c, s, i, v, null, refs, all, time] = kinds.map(|k| k.into_inner());
     println!("generated programs: {count} (seed {seed})");
     println!(
-        "proven contracts: {} (grain {g} / NOT NULL {nn} / NULL {null} / range {c} / total {s} / implies {i} / values {v} / references {refs}; conditional: {})",
-        g + nn + c + s + i + v + null + refs,
+        "proven contracts: {} (grain {g} / NOT NULL {nn} / NULL {null} / range {c} / total {s} / implies {i} / values {v} / references {refs} / all rows {all} / dates and times {time}; conditional: {})",
+        g + nn + c + s + i + v + null + refs + all + time,
         conditional.into_inner()
     );
     println!("data sets run: {}, given up: {}", executed.into_inner(), skipped.into_inner());

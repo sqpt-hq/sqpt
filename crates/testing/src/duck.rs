@@ -1,6 +1,6 @@
 //! Runs the generated SQL on DuckDB and compares it with the evaluator.
 
-use crate::sql::{create_tables, insert_rows, owners, shown};
+use crate::sql::{at_fixed_time, create_tables, insert_rows, owners, shown};
 use duckdb::Connection;
 use sqpt_core::dialect::DuckDb;
 use sqpt_core::emit::Emitter;
@@ -78,13 +78,13 @@ impl Duck {
             .collect();
         sql += &create_tables(&emitter(p));
         self.c
-            .execute_batch(&sql)
+            .execute_batch(&at_fixed_time(&sql))
             .unwrap_or_else(|e| panic!("DuckDB cannot run this SQL: {e}\n{sql}"));
     }
 
     fn rows(&self, sql: &str) -> Result<Vec<Vec<Option<String>>>, String> {
         let run = || -> duckdb::Result<_> {
-            let mut st = self.c.prepare(sql)?;
+            let mut st = self.c.prepare(&at_fixed_time(sql))?;
             let mut rows = st.query([])?;
             let mut out = vec![];
             while let Some(r) = rows.next()? {
@@ -103,7 +103,7 @@ impl Duck {
         let mut n = 0;
         let e = emitter(p);
         let sql = insert_rows(&e, db);
-        self.c.execute_batch(&sql).map_err(|e| format!("{e}\n{sql}"))?;
+        self.c.execute_batch(&at_fixed_time(&sql)).map_err(|e| format!("{e}\n{sql}"))?;
         let owner = owners(p);
         for (r, rel) in p.rels.iter().enumerate() {
             let tests = e.source_tests(r);
@@ -150,7 +150,7 @@ impl Duck {
                 if !other || !rng.chance(percent) {
                     continue;
                 }
-                let Ok(want) = holds(db, r, &c.kind) else { continue };
+                let Ok(want) = holds(p, db, r, &c.kind) else { continue };
                 let sql = e.claim_test_sql(owner[r], r, &c.kind);
                 if self.empty(&sql)? != want {
                     return Err(format!(

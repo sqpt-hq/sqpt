@@ -175,6 +175,25 @@ pub struct Query {
 }
 
 impl Query {
+    pub fn exprs(&self) -> impl Iterator<Item = &Expr> {
+        let on = self.tables.iter().filter_map(|t| t.on.as_ref());
+        self.items
+            .iter()
+            .chain(on)
+            .chain(&self.where_)
+            .chain(&self.group_by)
+            .chain(&self.having)
+    }
+    /// The rows of the first table in FROM that this query is calculated from, before grouping. `cols` is its number of columns
+    pub fn used_rows(&self, cols: usize) -> Query {
+        Query {
+            distinct: false,
+            items: (0..cols).map(|c| Expr::Col(0, c)).collect(),
+            group_by: vec![],
+            having: None,
+            ..self.clone()
+        }
+    }
     pub fn is_aggregate(&self) -> bool {
         !self.group_by.is_empty() || self.having.is_some() || self.items.iter().any(Expr::has_agg)
     }
@@ -219,7 +238,10 @@ pub enum ClaimKind {
     SumEq(usize, RelId, usize),
     /// Every value of the column except NULL is in the column of the other table
     References(usize, RelId, usize),
-    /// Any condition on single rows (`tested` only). A column is `Col(0, column index)`
+    /// The rows of the first table in FROM that the result is calculated from are all its rows where the condition is true, each once, and no
+    /// others. In the condition, a column is `Col(0, column index)` of that table
+    All(RelId, Option<Expr>),
+    /// Any condition on single rows (`tested`, or about dates and times). A column is `Col(0, column index)`
     Row(Expr),
 }
 
@@ -257,6 +279,12 @@ pub enum Expr {
     AtZone(Box<Expr>, String),
     /// The point in time at which a clock in UTC shows this time
     FromUtc(Box<Expr>),
+    /// The date today in the time zone. The same in the whole statement
+    Today(String),
+    /// A date, plus or minus a number of days
+    AddDays(Box<Expr>, i64),
+    /// The point in time at which a date starts in the time zone
+    StartOfDay(Box<Expr>, String),
     /// The start of the month and so on. Has the type of its operand
     Trunc(Unit, Box<Expr>),
     Case(Vec<(Expr, Expr)>, Option<Box<Expr>>),
@@ -309,7 +337,7 @@ impl ClaimKind {
             Expr::Bin(*op, col(c), Box::new(v))
         };
         Some(match self {
-            ClaimKind::Grain(_) | ClaimKind::SumEq(..) | ClaimKind::References(..) => return None,
+            ClaimKind::Grain(_) | ClaimKind::SumEq(..) | ClaimKind::References(..) | ClaimKind::All(..) => return None,
             ClaimKind::NotNull(c) => Expr::IsNull(col(c), true),
             ClaimKind::IsNull(c) => Expr::IsNull(col(c), false),
             ClaimKind::Cmp(c, op, v) => cmp(c, op, v),
@@ -331,9 +359,16 @@ impl ClaimKind {
     /// The other table that the contract compares with
     pub fn other(&self) -> Option<RelId> {
         match self {
-            ClaimKind::SumEq(_, t, _) | ClaimKind::References(_, t, _) => Some(*t),
+            ClaimKind::SumEq(_, t, _) | ClaimKind::References(_, t, _) | ClaimKind::All(t, _) => Some(*t),
             _ => None,
         }
+    }
+    /// All conditions in the contract. The columns belong to the table with the contract, or for `All` to the other table
+    pub fn conditions(&self) -> Vec<Expr> {
+        if let ClaimKind::All(_, c) = self {
+            return c.iter().cloned().collect();
+        }
+        self.row_condition().into_iter().chain(self.when().cloned()).collect()
     }
     /// The left side of `implies`
     pub fn when(&self) -> Option<&Expr> {
@@ -350,11 +385,13 @@ impl Expr {
         let go = |e: &Expr| Box::new(e.replace(f));
         let list = |l: &[Expr]| l.iter().map(|e| e.replace(f)).collect();
         match self {
-            Expr::Col(..) | Expr::Null => self.clone(),
+            Expr::Col(..) | Expr::Null | Expr::Today(_) => self.clone(),
             Expr::Num { .. } | Expr::Str(_) | Expr::Date(_) | Expr::Timestamp(_) | Expr::TimestampTz(_) | Expr::Bool(_) => self.clone(),
             Expr::Neg(e) => Expr::Neg(go(e)),
             Expr::AtZone(e, zone) => Expr::AtZone(go(e), zone.clone()),
             Expr::FromUtc(e) => Expr::FromUtc(go(e)),
+            Expr::AddDays(e, n) => Expr::AddDays(go(e), *n),
+            Expr::StartOfDay(e, zone) => Expr::StartOfDay(go(e), zone.clone()),
             Expr::Trunc(unit, e) => Expr::Trunc(*unit, go(e)),
             Expr::Not(e) => Expr::Not(go(e)),
             Expr::Bin(op, a, b) => Expr::Bin(*op, go(a), go(b)),
@@ -384,10 +421,10 @@ impl Expr {
     }
     pub fn children(&self) -> Vec<&Expr> {
         match self {
-            Expr::Col(..) | Expr::Null => vec![],
+            Expr::Col(..) | Expr::Null | Expr::Today(_) => vec![],
             Expr::Num { .. } | Expr::Str(_) | Expr::Date(_) | Expr::Timestamp(_) | Expr::TimestampTz(_) | Expr::Bool(_) => vec![],
             Expr::Neg(e) | Expr::Not(e) | Expr::IsNull(e, _) | Expr::Cast { x: e, .. } => vec![e],
-            Expr::AtZone(e, _) | Expr::FromUtc(e) | Expr::Trunc(_, e) => vec![e],
+            Expr::AtZone(e, _) | Expr::FromUtc(e) | Expr::Trunc(_, e) | Expr::AddDays(e, _) | Expr::StartOfDay(e, _) => vec![e],
             Expr::Bin(_, a, b) => vec![a, b],
             Expr::In(e, l, _) => std::iter::once(&**e).chain(l).collect(),
             Expr::Between(a, b, c, _) => vec![a, b, c],
@@ -396,6 +433,9 @@ impl Expr {
             Expr::Agg(_, _, a) => a.as_deref().into_iter().collect(),
             Expr::RowNumber { partition, order } => partition.iter().chain(order.iter().map(|o| &o.expr)).collect(),
         }
+    }
+    pub fn has_today(&self) -> bool {
+        matches!(self, Expr::Today(_)) || self.children().into_iter().any(Expr::has_today)
     }
     pub fn has_agg(&self) -> bool {
         matches!(self, Expr::Agg(..)) || self.children().into_iter().any(Expr::has_agg)
@@ -434,9 +474,9 @@ impl Expr {
             Expr::Col(t, c) => Some(col(*t, *c)),
             Expr::Num { decimal, .. } => Some(if *decimal { Type::Decimal } else { Type::Int }),
             Expr::Str(_) => Some(Type::Text),
-            Expr::Date(_) => Some(Type::Date),
+            Expr::Date(_) | Expr::Today(_) | Expr::AddDays(..) => Some(Type::Date),
             Expr::Timestamp(_) | Expr::AtZone(..) => Some(Type::Timestamp),
-            Expr::TimestampTz(_) | Expr::FromUtc(_) => Some(Type::TimestampTz),
+            Expr::TimestampTz(_) | Expr::FromUtc(_) | Expr::StartOfDay(..) => Some(Type::TimestampTz),
             Expr::Null => None,
             Expr::Cast { to, .. } => Some(*to),
             Expr::Neg(e) | Expr::Trunc(_, e) => e.ty(col),

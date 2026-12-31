@@ -4,7 +4,7 @@ use crate::valid_date;
 
 const SECOND: i64 = 1_000_000;
 pub const HOUR: i64 = 3600 * SECOND;
-const DAY: i64 = 24 * HOUR;
+pub const DAY: i64 = 24 * HOUR;
 
 /// The days since 1970-01-01. The calculation treats March as the first month, so that a leap day is the last day of a year
 fn days(y: i64, m: i64, d: i64) -> i64 {
@@ -34,7 +34,7 @@ pub fn start_of_date(s: &str) -> Option<i64> {
     Some(days(part(0..4)?, part(5..7)?, part(8..10)?) * DAY)
 }
 
-fn in_range(t: i64) -> bool {
+pub fn in_range(t: i64) -> bool {
     (days(1, 1, 1) * DAY..days(10_000, 1, 1) * DAY).contains(&t)
 }
 
@@ -137,18 +137,29 @@ pub fn format_timestamp(t: i64) -> String {
 }
 
 /// The names of time zones that DuckDB and PostgreSQL both have.
-/// Abbreviations and offsets are left out, because databases read some of them in different ways
-fn zones() -> impl Iterator<Item = &'static str> {
-    include_str!("zones.txt").lines()
+/// Abbreviations and offsets are left out, because databases read some of them in different ways.
+///
+/// Next to each name is the first year from which every day starts at one clear point in time, in the past and by the current rules:
+/// clocks are never set back over midnight, midnight never happens twice, and no day is skipped. `-` means that this still happens
+fn zones() -> impl Iterator<Item = (&'static str, &'static str)> {
+    include_str!("zones.txt")
+        .lines()
+        .map(|l| l.split_once('\t').expect("a name and a year"))
+}
+
+/// The first time (as a local time) from which every day in this zone starts at one clear point in time. None if there is none
+pub fn clear_days_since(zone: &str) -> Option<i64> {
+    let (_, year) = zones().find(|(z, _)| *z == zone)?;
+    Some(days(year.parse().ok()?, 1, 1) * DAY)
 }
 
 /// Checks the name of a time zone. DuckDB creates a view with a wrong name and fails only when the view is read.
 /// The error is the most similar name, if there is one
 pub fn check_zone(name: &str) -> Result<(), Option<&'static str>> {
-    if zones().any(|z| z == name) {
+    if zones().any(|(z, _)| z == name) {
         return Ok(());
     }
-    let near = zones().map(|z| (edits(z, name), z)).min();
+    let near = zones().map(|(z, _)| (edits(z, name), z)).min();
     Err(near.filter(|(n, _)| n * 4 <= name.len()).map(|(_, z)| z))
 }
 
@@ -179,6 +190,27 @@ pub fn local_time(t: i64, zone: &str) -> Option<i64> {
         _ => return None,
     };
     Some(t + minutes * 60 * SECOND).filter(|l| t >= days(since, 1, 1) * DAY && in_range(*l))
+}
+
+/// The point in time at which a clock in this zone shows this time. None if this module does not know the rules
+pub fn from_local_time(local: i64, zone: &str) -> Option<i64> {
+    let offset = local_time(local, zone)? - local;
+    Some(local - offset).filter(|t| local_time(*t, zone) == Some(local))
+}
+
+/// The start of the first period that does not start before this time
+pub fn round_up(t: i64, unit: Unit) -> i64 {
+    let start = truncate(t, unit);
+    let longest = match unit {
+        Unit::Year => 366 * DAY,
+        Unit::Quarter => 92 * DAY,
+        Unit::Month => 31 * DAY,
+        Unit::Week => 7 * DAY,
+        Unit::Day => DAY,
+        Unit::Hour => HOUR,
+        Unit::Minute => 60 * SECOND,
+    };
+    if start == t { t } else { truncate(start + longest, unit) }
 }
 
 #[cfg(test)]
@@ -263,6 +295,23 @@ mod tests {
         for (unit, want) in Unit::ALL.into_iter().zip(want) {
             assert_eq!(format_timestamp(truncate(t, unit)), want);
         }
+        for (unit, want) in [
+            (Unit::Year, "2027-01-01"),
+            (Unit::Quarter, "2026-07-01"),
+            (Unit::Month, "2026-06-01"),
+            (Unit::Week, "2026-05-18"),
+            (Unit::Day, "2026-05-18"),
+        ] {
+            assert_eq!(date_of(round_up(t, unit)), want);
+            assert_eq!(date_of(round_up(start_of_date(want).unwrap(), unit)), want);
+        }
+        for d in 0..1500 {
+            let t = start_of_date("2023-01-01").unwrap() + d * DAY;
+            for unit in Unit::ALL {
+                let up = round_up(t + 1, unit);
+                assert!(up > t && truncate(up, unit) == up && truncate(up - 1, unit) <= t, "{}", date_of(t));
+            }
+        }
         for (date, monday) in [
             ("2026-01-04", "2025-12-29"),
             ("2026-01-05", "2026-01-05"),
@@ -285,6 +334,9 @@ mod tests {
         assert_eq!(check_zone("Asia/Yokohama"), Err(None));
         let t = parse_timestamp("2026-01-01 15:00:00").unwrap();
         assert_eq!(date_of(local_time(t, "Asia/Tokyo").unwrap()), "2026-01-02");
+        assert_eq!(from_local_time(local_time(t, "Asia/Tokyo").unwrap(), "Asia/Tokyo"), Some(t));
+        assert_eq!(clear_days_since("Asia/Tokyo"), start_of_date("1952-01-01"));
+        assert_eq!(clear_days_since("America/Havana"), None);
         assert_eq!(local_time(t, "America/New_York"), None);
         assert_eq!(local_time(parse_timestamp("1950-06-01 00:00:00").unwrap(), "Asia/Tokyo"), None);
     }

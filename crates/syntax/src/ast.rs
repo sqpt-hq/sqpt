@@ -133,6 +133,8 @@ pub struct Claim {
     pub expr: Expr,
     /// The right side of `column references table`
     pub references: Option<Reference>,
+    /// The table in `all table where condition`. The condition is `expr`, or `true` if there is none
+    pub all: Option<Ident>,
     /// The reason in `tested ... because 'reason'`. None for `ensures`
     pub tested: Option<String>,
     pub span: Span,
@@ -345,6 +347,13 @@ pub enum ExprKind {
         unit: Unit,
         expr: Box<Expr>,
     },
+    /// `today('zone')`
+    Today(String),
+    /// `start_of_day(expr, 'zone')`
+    StartOfDay {
+        expr: Box<Expr>,
+        zone: String,
+    },
     /// `expr at time zone 'zone'`
     AtZone {
         expr: Box<Expr>,
@@ -370,6 +379,7 @@ impl Expr {
             | ExprKind::Number { .. }
             | ExprKind::Str(_)
             | ExprKind::Date(_)
+            | ExprKind::Today(_)
             | ExprKind::Timestamp(_)
             | ExprKind::TimestampTz(_)
             | ExprKind::Bool(_)
@@ -381,6 +391,7 @@ impl Expr {
             | ExprKind::IsNull { expr: a, .. }
             | ExprKind::Cast { expr: a, .. }
             | ExprKind::Trunc { expr: a, .. }
+            | ExprKind::StartOfDay { expr: a, .. }
             | ExprKind::AtZone { expr: a, .. } => vec![a],
             ExprKind::Binary(_, a, b) => vec![a, b],
             ExprKind::In { expr, list, .. } => std::iter::once(&**expr).chain(list).collect(),

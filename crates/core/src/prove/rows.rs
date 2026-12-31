@@ -322,6 +322,15 @@ impl<'a> Prover<'a> {
                 out.deps.extend(r.deps.iter().copied());
             }
         }
+        let (always, never) = self.compare_times(op, a, b);
+        if let Some(d) = always {
+            out.f = false;
+            out.deps.extend(d);
+        }
+        if let Some(d) = never {
+            out.t = false;
+            out.deps.extend(d);
+        }
         out
     }
 

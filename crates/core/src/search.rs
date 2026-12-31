@@ -4,7 +4,7 @@ use crate::eval::{Db, GiveUp, Row, Value, check_holds, compute, holds, total};
 use crate::ir::*;
 use sqpt_syntax::Dec;
 use sqpt_syntax::ast::Type;
-use sqpt_syntax::time::{HOUR, format_timestamp, parse_timestamp, start_of_date};
+use sqpt_syntax::time::{DAY, HOUR, date_of, format_timestamp, parse_timestamp, start_of_date};
 
 /// Reproducible random numbers (splitmix64)
 #[derive(Debug, Clone)]
@@ -66,15 +66,25 @@ impl Pool {
             Expr::Str(s) => texts.push(s.clone()),
             Expr::Date(s) => {
                 dates.push(s.clone());
-                times.extend(start_of_date(s).iter().flat_map(|t| [*t, t - 9 * HOUR, t + 24 * HOUR]));
+                times.extend(
+                    start_of_date(s)
+                        .iter()
+                        .flat_map(|t| [*t, t - 9 * HOUR, t + DAY, t + DAY - 9 * HOUR]),
+                );
+            }
+            // Days around today, and the moments around the start of each. The last one is a common mistake: after 23:59:59
+            Expr::Today(_) => {
+                let today = start_of_date("2024-01-01").expect("a date");
+                dates.extend((-1..3).map(|n| date_of(today + n * DAY)));
+                times.extend((0..3).flat_map(|n| [0, 1, -1, -500_000].map(|m| today + n * DAY - 9 * HOUR + m)));
             }
             // In the same year, but in another month
             Expr::Trunc(..) => {
                 dates.push("2024-02-01".into());
                 times.extend(start_of_date("2024-02-01"));
             }
-            Expr::Timestamp(t) => times.extend([*t, t - 9 * HOUR, t + 1]),
-            Expr::TimestampTz(t) => times.extend([*t, t + 1]),
+            Expr::Timestamp(t) => times.extend([*t, t - 9 * HOUR, t + 1, t - 9 * HOUR + 500_000]),
+            Expr::TimestampTz(t) => times.extend([*t, t + 1, t - 1, t + 500_000]),
             Expr::Cast { from: Type::Text, to, .. } => {
                 numeric |= *to != Type::Date;
                 converted.extend(match to {
@@ -101,7 +111,7 @@ impl Pool {
                     .for_each(|e| walk(e, &mut add));
             }
             for c in &rel.claims {
-                c.kind.row_condition().iter().chain(c.kind.when()).for_each(|e| walk(e, &mut add));
+                c.kind.conditions().iter().for_each(|e| walk(e, &mut add));
             }
         }
         fn uniq<T: PartialEq>(v: Vec<T>) -> Vec<T> {
@@ -163,7 +173,7 @@ fn valid_source(db: &Db, p: &Program, r: RelId) -> Result<bool, GiveUp> {
         return Ok(true);
     };
     for (c, n) in not_null.iter().enumerate() {
-        if *n && !holds(db, r, &ClaimKind::NotNull(c))? {
+        if *n && !holds(p, db, r, &ClaimKind::NotNull(c))? {
             return Ok(false);
         }
     }
@@ -176,12 +186,12 @@ fn valid_source(db: &Db, p: &Program, r: RelId) -> Result<bool, GiveUp> {
         // While the data is being created, the other table may not exist yet
         if let Some((t, j)) = x
             && db[*t].is_some()
-            && !holds(db, r, &ClaimKind::References(c, *t, *j))?
+            && !holds(p, db, r, &ClaimKind::References(c, *t, *j))?
         {
             return Ok(false);
         }
     }
-    grain.as_ref().map_or(Ok(true), |g| holds(db, r, &ClaimKind::Grain(g.clone())))
+    grain.as_ref().map_or(Ok(true), |g| holds(p, db, r, &ClaimKind::Grain(g.clone())))
 }
 
 /// Creates random source data that satisfies the declarations
@@ -243,7 +253,7 @@ pub fn random_sources(p: &Program, rels: &[RelId], pool: &Pool, max_rows: usize,
 pub fn assumptions_hold(p: &Program, db: &Db, rels: &[RelId], target: RelId) -> Result<bool, GiveUp> {
     for &r in rels.iter().filter(|r| **r != target) {
         for c in p.rels[r].claims.iter().filter(|c| c.tested.is_some()) {
-            if !holds(db, r, &c.kind)? {
+            if !holds(p, db, r, &c.kind)? {
                 return Ok(false);
             }
         }
@@ -277,7 +287,7 @@ pub fn counterexample(p: &Program, r: RelId, kind: &ClaimKind) -> Option<Counter
             }
         }
         compute(p, &mut db, &rels, None).ok()?;
-        (assumptions_hold(p, &db, &rels, r) == Ok(true) && holds(&db, r, kind) == Ok(false)).then_some(db)
+        (assumptions_hold(p, &db, &rels, r) == Ok(true) && holds(p, &db, r, kind) == Ok(false)).then_some(db)
     };
     for i in 0..4000 {
         let src = random_sources(p, &rels, &pool, 1 + i / 500, &mut rng);

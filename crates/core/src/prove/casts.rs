@@ -88,7 +88,7 @@ impl<'a> Prover<'a> {
                     _ => Some((column, deps)),
                 }
             }
-            Expr::FromUtc(x) => self.original(x),
+            Expr::FromUtc(x) | Expr::AddDays(x, _) => self.original(x),
             Expr::AtZone(x, zone) if zone == "UTC" => self.original(x),
             // All dates of a month start on the same day
             Expr::Trunc(_, x) if self.fault == Fault::TruncKeepsDates => self.original(x),

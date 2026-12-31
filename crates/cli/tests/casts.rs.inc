@@ -99,6 +99,30 @@ fn time_model(raw: &str) -> String {
     )
 }
 
+/// Visits around the start of yesterday and of today in Tokyo
+fn day_table(raw: &str) -> String {
+    let today = "cast(cast(now() at time zone 'Asia/Tokyo' as date) as timestamp) at time zone 'Asia/Tokyo'";
+    let rows: Vec<_> = ["- interval '86400.000001 seconds'", "- interval '86400 seconds'", "- interval '0.5 seconds'", "+ interval '0 seconds'"]
+        .iter()
+        .enumerate()
+        .map(|(i, x)| format!("select {} as id, {today} {x} as \"at\"", i + 1))
+        .collect();
+    format!("create table {raw}.visits as {}", rows.join(" union all "))
+}
+
+/// `extra` is one more condition of the query
+fn day_model(raw: &str, extra: &str, contract: &str) -> String {
+    format!(
+        "source visits from {raw}.visits (id int not null, at timestamptz not null) grain id;
+         model yesterday grain id
+         {contract}
+         as select id, at from visits
+         where at >= start_of_day(today('Asia/Tokyo') - 1, 'Asia/Tokyo') and at < start_of_day(today('Asia/Tokyo'), 'Asia/Tokyo') {extra};"
+    )
+}
+
+const YESTERDAY: &str = "all visits where cast(at at time zone 'Asia/Tokyo' as date) = today('Asia/Tokyo') - 1";
+
 /// The rows with a wrong result
 const TIME_DIFFERENCES: &str = "select id from local where not (
     (id = 1 and day = date '2026-01-01' and clock = timestamp '2026-01-01 09:59:59.999999')

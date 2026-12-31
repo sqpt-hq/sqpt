@@ -490,14 +490,35 @@ impl Parser<'_> {
         Ok(s)
     }
 
-    /// `B`, `A implies B` or `column references table`
-    fn claim(&mut self) -> Result<(Option<Expr>, Expr, Option<Reference>)> {
+    /// `B`, `A implies B`, `column references table` or `all table where condition`, without `tested` and the final position
+    fn claim(&mut self) -> Result<Claim> {
+        let claim = |when, expr: Expr, references, all| Claim {
+            when,
+            span: expr.span,
+            expr,
+            references,
+            all,
+            tested: None,
+        };
+        if self.eat("all") {
+            let table = self.path("the name of a table in FROM")?;
+            let span = table.span;
+            let cond = if self.eat("where") {
+                self.expr()?
+            } else {
+                Expr {
+                    kind: ExprKind::Bool(true),
+                    span,
+                }
+            };
+            return Ok(claim(None, cond, None, Some(table)));
+        }
         let e = self.expr()?;
         if let Some(r) = self.reference()? {
-            return Ok((None, e, Some(r)));
+            return Ok(claim(None, e, Some(r), None));
         }
         if !self.eat("implies") {
-            return Ok((None, e, None));
+            return Ok(claim(None, e, None, None));
         }
         let then = self.expr()?;
         if self.at("implies") {
@@ -512,7 +533,7 @@ impl Parser<'_> {
                 "`references` cannot be used with `implies`. Rows where the column is NULL are not checked",
             ));
         }
-        Ok((Some(e), then, None))
+        Ok(claim(Some(e), then, None, None))
     }
 
     fn description_text(&mut self) -> Result<String> {
@@ -568,23 +589,18 @@ impl Parser<'_> {
                     span: start.to(self.prev_span()),
                 });
             } else if self.eat("ensures") {
-                let (when, expr, references) = self.claim()?;
+                let claim = self.claim()?;
                 claims.push(Claim {
-                    when,
-                    expr,
-                    references,
-                    tested: None,
                     span: start.to(self.prev_span()),
+                    ..claim
                 });
             } else if self.eat("tested") {
-                let (when, expr, references) = self.claim()?;
+                let claim = self.claim()?;
                 let reason = self.because()?;
                 claims.push(Claim {
-                    when,
-                    expr,
-                    references,
                     tested: Some(reason),
                     span: start.to(self.prev_span()),
+                    ..claim
                 });
             } else {
                 return Ok(Contract {

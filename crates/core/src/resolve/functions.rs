@@ -141,6 +141,9 @@ impl Builder<'_> {
                     "if it cannot be proven, write it with `tested` in the contracts of the model that uses the function",
                 )));
             }
+            if let Some(t) = &c.all {
+                return Err(Some(Diagnostic::new(t.span, "a function contract cannot use `all`")));
+            }
             no_agg(&c.expr, "a function contract")?;
         }
         no_agg(&f.body, "a function")?;

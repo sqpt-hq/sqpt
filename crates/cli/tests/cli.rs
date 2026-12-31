@@ -282,6 +282,117 @@ fn time_zones_are_required() {
     );
 }
 
+/// A query for one day has exactly the rows of that day
+#[test]
+fn rows_of_a_day() {
+    let d = Dir::new("days");
+    let check = |from: &str, contract: &str| {
+        d.write(
+            "a.sqpt",
+            &format!(
+                "source c from raw.c (id int not null) grain id;
+                 source o from raw.o (id int not null, t timestamptz not null, l timestamp not null, d date, n int) grain id;
+                 model m grain id ensures {contract} as select o.id, o.t, o.d from o {from};"
+            ),
+        );
+        d.run(&["check"])
+    };
+    let tokyo = "all o where cast(t at time zone 'Asia/Tokyo' as date) = today('Asia/Tokyo') - 1";
+    let new_york = "all o where cast(t at time zone 'America/New_York' as date) = date '2026-03-08'";
+    let range = "where t >= start_of_day(today('Asia/Tokyo') - 1, 'Asia/Tokyo') and t < start_of_day(today('Asia/Tokyo'), 'Asia/Tokyo')";
+    for (from, contract) in [
+        (range, tokyo),
+        (&format!("left join c on c.id = o.id {range}"), tokyo),
+        ("where cast(t at time zone 'Asia/Tokyo' as date) = today('Asia/Tokyo') - 1", tokyo),
+        // A day with 23 hours
+        (
+            "where t >= start_of_day(date '2026-03-08', 'America/New_York') and t < start_of_day(date '2026-03-09', 'America/New_York')",
+            new_york,
+        ),
+        // The same moments, written as constants
+        (
+            "where t >= timestamptz '2026-01-05 00:00:00+09:00' and t < timestamptz '2026-01-05 15:00:00+00:00'",
+            "all o where cast(t at time zone 'Asia/Tokyo' as date) = date '2026-01-05'",
+        ),
+        (
+            "where d >= date '2026-01-01' and d < date '2026-02-01'",
+            "all o where date_trunc('month', d) = date '2026-01-01'",
+        ),
+        ("where d = date '2026-01-01' - 1", "d = date '2025-12-31'"),
+        (
+            "where cast(l as date) = date '2026-01-05'",
+            "all o where l >= timestamp '2026-01-05 00:00:00' and l < timestamp '2026-01-06 00:00:00'",
+        ),
+        (range, "t < start_of_day(today('Asia/Tokyo'), 'Asia/Tokyo')"),
+        ("", "all o"),
+    ] {
+        let (code, out) = check(from, contract);
+        assert_eq!(code, 0, "{from}: {out}");
+    }
+    for (from, contract, reason) in [
+        // One day too early, the days of another time zone, the first moment of the next day, and half of the last second
+        (
+            "where cast(t at time zone 'Asia/Tokyo' as date) = today('Asia/Tokyo') - 2",
+            tokyo,
+            "can remove rows of `o`",
+        ),
+        (
+            "where cast(t at time zone 'UTC' as date) = today('UTC') - 1",
+            tokyo,
+            "can remove rows of `o`",
+        ),
+        (&range.replace("<", "<="), tokyo, "is not true can be used"),
+        (
+            "where t at time zone 'Asia/Tokyo' between timestamp '2026-01-05 00:00:00' and timestamp '2026-01-05 23:59:59'",
+            "all o where cast(t at time zone 'Asia/Tokyo' as date) = date '2026-01-05'",
+            "14:59:59.5+00:00",
+        ),
+        // Other conditions and joins
+        (&format!("{range} and n > 0"), tokyo, "`o.n > 0` can remove rows of `o`"),
+        (&format!("join c on c.id = o.id {range}"), tokyo, "can remove or repeat rows of `o`"),
+        (&format!("left join c on c.id > o.id {range}"), tokyo, "used more than once"),
+        ("where n > 0", "all o", "can remove rows of `o`"),
+        ("", "d > date '2026-01-01'", "do not limit it to"),
+    ] {
+        let (code, out) = check(from, contract);
+        assert_eq!(code, 1, "{from}: {out}");
+        assert!(out.contains(reason) && out.contains("counterexample found"), "{from}: {out}");
+    }
+    for (from, contract, message) in [
+        ("where d = today()", tokyo, "a time zone, such as 'Asia/Tokyo'"),
+        ("where d = current_date", tokyo, "write `today('Asia/Tokyo')`"),
+        ("where d = today('Asia/Tokio')", tokyo, "did you mean 'Asia/Tokyo'?"),
+        ("where t < start_of_day(d, 'America/Havana')", tokyo, "midnight happens twice"),
+        ("where t < start_of_day(t, 'UTC')", tokyo, "needs a date, but this is timestamptz"),
+        ("where d < d + n", tokyo, "only a whole number of days"),
+        ("where d < d + 40000", tokyo, "at most 36500"),
+        ("where d < d * 2", tokyo, "can only be used with `+` and `-`"),
+        ("", "all c", "needs `c` to be the first table in FROM"),
+    ] {
+        let (code, out) = check(from, contract);
+        assert_eq!(code, 2, "{from}: {out}");
+        assert!(out.contains(message), "{from}: {out}");
+    }
+}
+
+/// A table keeps the day on which it was created, but a view does not
+#[test]
+fn today_in_a_table() {
+    let d = Dir::new("today_table");
+    for (kind, code) in [("view", 0), ("table", 1)] {
+        d.write(
+            "a.sqpt",
+            &format!(
+                "source o from raw.o (id int not null, d date not null) grain id;
+                 model a materialization {kind} grain id ensures d = today('UTC') as select id, d from o where d = today('UTC');
+                 model b grain id ensures d = today('UTC') as select id, d from a;"
+            ),
+        );
+        let (got, out) = d.run(&["check"]);
+        assert_eq!(got, code, "{kind}: {out}");
+    }
+}
+
 #[test]
 fn warn_about_case_gaps() {
     let d = Dir::new("gaps");
@@ -479,7 +590,7 @@ fn syntax_reference_examples_pass() {
         .step_by(2)
         .filter_map(|b| b.strip_prefix("sql\n"))
         .collect();
-    assert_eq!(blocks.len(), 16);
+    assert_eq!(blocks.len(), 17);
     let d = Dir::new("syntax_reference");
     d.write("a.sqpt", &blocks.concat());
     let (code, out) = d.run(&["check"]);
