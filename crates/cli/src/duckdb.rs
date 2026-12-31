@@ -1,15 +1,12 @@
-//! `duckdb` コマンドとの対話。1つの接続に SQL を順に送り、結果を受け取る。
-//!
-//! エラーになると `duckdb` は終了する（`-bail`）。確定していない変更は、そのとき取り消される。
+//! `duckdb` コマンドで DuckDB のファイルを開く
 
-use serde_json::{Map, Value};
-use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
+use crate::session::{Database, Existing, Row, Session, text};
+use sqpt_core::emit::Emitter;
+use sqpt_core::ir::RelId;
+use std::ffi::OsStr;
+use std::io::ErrorKind;
 use std::path::Path;
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::thread::JoinHandle;
-
-/// 結果の終わりの目印。JSON の文字列は改行を含まないので、データとは混ざらない
-const END: &str = "@@sqpt-end";
+use std::process::Command;
 
 /// 結果を変える不具合のある最適化（README の「DuckDB bugs」）
 const FAULTY_OPTIMIZERS: [&str; 3] = ["statistics_propagation", "common_subplan", "outer_join_simplification"];
@@ -24,21 +21,18 @@ pub fn optimizer_note() -> String {
     )
 }
 
-pub type Row = Map<String, Value>;
-
-pub struct Session {
-    child: Child,
-    input: Option<ChildStdin>,
-    output: BufReader<ChildStdout>,
-    errors: Option<JoinHandle<String>>,
+pub struct DuckDb {
+    session: Session,
+    place: String,
 }
 
-impl Session {
-    pub fn open(database: &Path, readonly: bool) -> Result<Session, String> {
+impl DuckDb {
+    pub fn open(database: &OsStr, readonly: bool) -> Result<DuckDb, String> {
+        let place = Path::new(database).display().to_string();
         // `duckdb` は、ないファイルを黙って作る。書き間違いに気付けるようにする
-        let database = std::fs::canonicalize(database).map_err(|e| match e.kind() {
-            ErrorKind::NotFound => format!("database {} does not exist", database.display()),
-            _ => format!("database {}: {e}", database.display()),
+        let path = std::fs::canonicalize(database).map_err(|e| match e.kind() {
+            ErrorKind::NotFound => format!("database {place} does not exist"),
+            _ => format!("database {place}: {e}"),
         })?;
         let mut command = Command::new("duckdb");
         // 利用者の設定ファイルや、AI 向けの表示の設定に左右されないようにする
@@ -46,78 +40,75 @@ impl Session {
         if readonly {
             command.arg("-readonly");
         }
-        let mut child = command
-            .arg(database)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| match e.kind() {
-                ErrorKind::NotFound => "cannot find the `duckdb` command. Install it from https://duckdb.org/install/".into(),
-                _ => format!("cannot start the `duckdb` command: {e}"),
-            })?;
-        let mut stderr = child.stderr.take().expect("stderr");
-        let errors = std::thread::spawn(move || {
-            let mut b = vec![];
-            let _ = stderr.read_to_end(&mut b);
-            String::from_utf8_lossy(&b).trim().to_string()
-        });
-        let mut s = Session {
-            input: child.stdin.take(),
-            output: BufReader::new(child.stdout.take().expect("stdout")),
-            errors: Some(errors),
-            child,
-        };
+        let session = Session::start("duckdb", ".print", "https://duckdb.org/install/", command.arg(path))?;
+        let mut db = DuckDb { session, place };
         // 古い版にない名前を渡すとエラーになるので、あるものだけを切る
-        let names = FAULTY_OPTIMIZERS.map(|n| format!("'{n}'")).join(", ");
-        let found = s.query(&format!("select name from duckdb_optimizers() where name in ({names})"))?;
+        let names = FAULTY_OPTIMIZERS.map(text).join(", ");
+        let found = db.rows(&format!("select name from duckdb_optimizers() where name in ({names})"))?;
         let found: Vec<_> = found.iter().filter_map(|r| r["name"].as_str()).collect();
-        s.query(&format!("set disabled_optimizers = '{}'", found.join(",")))?;
-        Ok(s)
+        db.execute(&format!("set disabled_optimizers = '{}'", found.join(",")))?;
+        Ok(db)
     }
 
-    /// 1つの文を実行し、結果の行を返す。エラーの後は使えない
-    pub fn query(&mut self, sql: &str) -> Result<Vec<Row>, String> {
-        let sql = sql.trim_end().trim_end_matches(';');
-        if let Some(input) = &mut self.input {
-            // `duckdb` が先に終了していれば書き込めない。理由は下で読む
-            let _ = write!(input, "{sql}\n;\n.print {END}\n").and_then(|_| input.flush());
-        }
-        let mut text = vec![];
-        loop {
-            let start = text.len();
-            match self.output.read_until(b'\n', &mut text) {
-                Ok(0) => return Err(self.failure()),
-                Err(e) => return Err(format!("cannot read the output of `duckdb`: {e}")),
-                Ok(_) if text[start..].trim_ascii_end() == END.as_bytes() => {
-                    text.truncate(start);
-                    break;
-                }
-                Ok(_) => {}
-            }
-        }
+    fn rows(&mut self, sql: &str) -> Result<Vec<Row>, String> {
+        let text = self.session.query(sql)?;
         if text.trim_ascii().is_empty() {
             return Ok(vec![]);
         }
-        serde_json::from_slice(&text).map_err(|e| format!("cannot read the output of `duckdb`: {e}"))
-    }
-
-    fn failure(&mut self) -> String {
-        self.input = None;
-        let status = self.child.wait();
-        let text = self.errors.take().and_then(|t| t.join().ok()).unwrap_or_default();
-        match (text.is_empty(), status) {
-            (false, _) => text,
-            (true, Ok(s)) => format!("`duckdb` stopped unexpectedly ({s})"),
-            (true, Err(e)) => format!("`duckdb` stopped unexpectedly: {e}"),
-        }
+        serde_json::from_slice(&text).map_err(|e| self.session.unreadable(e))
     }
 }
 
-impl Drop for Session {
-    /// 入力を閉じて終わるのを待つ。確定していない変更は取り消され、ファイルのロックも外れる
-    fn drop(&mut self) {
-        self.input = None;
-        let _ = self.child.wait();
+impl Database for DuckDb {
+    fn begin(&mut self) -> Result<(), String> {
+        self.execute("begin")
+    }
+    fn execute(&mut self, sql: &str) -> Result<(), String> {
+        self.session.query(sql).map(|_| ())
+    }
+    fn select(&mut self, sql: &str, limit: usize) -> Result<Vec<Row>, String> {
+        self.rows(&format!("select columns(*)::varchar from (\n{sql}\n) limit {limit}"))
+    }
+    fn default_schema(&mut self) -> Result<String, String> {
+        Ok("main".into())
+    }
+    fn existing(&mut self, sql: &Emitter, model: RelId) -> Result<Vec<Existing>, String> {
+        let (catalog, schema) = match sql.schema.map(|s| s.split_once('.').unwrap_or(("", s))) {
+            None => ("current_database()".into(), "current_schema()".into()),
+            Some(("", s)) => ("current_database()".into(), text(s)),
+            Some((c, s)) => (text(c), text(s)),
+        };
+        let name = text(&sql.p.rels[model].name);
+        let find = |kind: &str| {
+            format!(
+                "select '{kind}' as kind, comment from duckdb_{kind}s() where lower(database_name) = lower({catalog}) \
+                 and lower(schema_name) = lower({schema}) and lower({kind}_name) = lower({name})"
+            )
+        };
+        let found = self.rows(&format!("{} union all {}", find("view"), find("table")))?;
+        Ok(found
+            .iter()
+            .map(|row| Existing {
+                model,
+                id: String::new(),
+                kind: row["kind"].as_str().unwrap_or_default().into(),
+                comment: row["comment"].as_str().map(Into::into),
+            })
+            .collect())
+    }
+    /// ビューとテーブルの間は、置き換えでは変えられない
+    fn drop_outdated(&mut self, sql: &Emitter, old: &[Existing]) -> Result<(), String> {
+        for e in old {
+            if (e.kind == "table") != sql.p.rels[e.model].is_materialized() {
+                self.execute(&format!("drop {} {}", e.kind, sql.physical(e.model)))?;
+            }
+        }
+        Ok(())
+    }
+    fn place(&mut self) -> Result<String, String> {
+        Ok(self.place.clone())
+    }
+    fn note(&self) -> Option<String> {
+        Some(optimizer_note())
     }
 }

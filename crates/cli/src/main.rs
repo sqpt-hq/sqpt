@@ -1,13 +1,16 @@
 mod duckdb;
 mod exec;
 mod lsp;
+mod postgres;
 mod render;
 mod report;
+mod session;
 
 use sqpt_core::dialect::{self, Dialect};
 use sqpt_core::emit::{self, Emitter};
 use sqpt_core::{EXTENSION, NAME, ir::*, prove, resolve};
 use sqpt_syntax::{Diagnostic, SourceFile, parse};
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -35,8 +38,8 @@ struct Args {
     dialects: Vec<&'static dyn Dialect>,
     schema: Option<String>,
     out: PathBuf,
-    /// `run` と `show` で使うデータベースのファイル
-    database: PathBuf,
+    /// `run` と `show` で使うデータベース。DuckDB ならファイル、PostgreSQL なら `psql -d` に渡す接続先
+    database: OsString,
     paths: Vec<PathBuf>,
 }
 
@@ -45,23 +48,24 @@ fn usage() -> String {
         "Usage:
   {NAME} check [options] [path...]  prove the contracts
   {NAME} build [options] [path...]  write SQL if every contract is proven
-  {NAME} run --database FILE [options] [path...]
+  {NAME} run --database DB [options] [path...]
                                     if every contract is proven, check that the data matches
                                     the source declarations, and create the views and tables
-  {NAME} show --database FILE [options] MODEL [path...]
+  {NAME} show --database DB [options] MODEL [path...]
                                     do the same checks and show the result of a model
                                     (does not change the database)
   {NAME} lsp                          run the editor server on standard input and output
 
 Each path is a .{EXTENSION} file or a directory (default: the current directory)
-  --database FILE the DuckDB file (run and show only, required)
+  --database DB   database to use (run and show only, required)
+                  duckdb: a file. postgres: a database name or a connection, as in `psql -d`
   --strict        fail if there is any `tested` contract
   --dialect NAME  SQL dialect: {} (default: {})
                   check also accepts `all`, which compares the dialects
   --schema NAME   schema for the views and tables (a dataset on BigQuery, where build requires it)
   --out DIR       output directory (build only, default: {NAME}-out)
 
-`run` and `show` need the `duckdb` command, and currently support only DuckDB
+`run` and `show` support duckdb and postgres, and need the `duckdb` or `psql` command
 
 Exit codes: 0 success / 1 a contract is unproven, or the data does not match a declaration or contract /
             2 an error in syntax, types, the database and so on",
@@ -98,7 +102,7 @@ fn parse_args() -> Result<Args, String> {
         dialects: vec![dialect::ALL[0]],
         schema: None,
         out: format!("{NAME}-out").into(),
-        database: PathBuf::new(),
+        database: OsString::new(),
         paths: vec![],
     };
     while let Some(s) = it.next() {
@@ -107,7 +111,9 @@ fn parse_args() -> Result<Args, String> {
             Some("--dialect") => {
                 let name = it.next().and_then(|s| s.into_string().ok()).unwrap_or_default();
                 a.dialects = match dialect::find(&name) {
-                    Some(d) if executes && d.name() != "duckdb" => return Err(format!("`{command}` currently supports only duckdb")),
+                    Some(d) if executes && !exec::supports(d) => {
+                        return Err(format!("`{command}` currently supports only duckdb and postgres"));
+                    }
                     Some(d) => vec![d],
                     None if name == "all" && command == "check" => dialect::ALL.to_vec(),
                     None if name == "all" => return Err("`--dialect all` works only with check".into()),
@@ -122,13 +128,17 @@ fn parse_args() -> Result<Args, String> {
                 a.schema = Some(name);
             }
             Some("--out") if build => a.out = it.next().ok_or("--out needs a directory")?.into(),
-            Some("--database") if executes => database = Some(it.next().ok_or("--database needs a file")?.into()),
+            Some("--database") if executes => database = Some(it.next().ok_or("--database needs a file or a connection")?),
             Some(o) if o.starts_with('-') => return Err(format!("there is no option `{o}`\n\n{}", usage())),
             _ => a.paths.push(s.into()),
         }
     }
     if executes {
-        a.database = database.ok_or(format!("{command} needs a DuckDB file. Give it with --database"))?;
+        a.database = database.ok_or(format!("{command} needs a database. Give it with --database"))?;
+        // 接続先にはパスワードが含まれることがあるので、表示しない
+        if a.dialects[0].name() == "duckdb" && a.database.to_str().is_some_and(|s| s.starts_with("postgres") && s.contains("://")) {
+            return Err("--database is a PostgreSQL connection, so add `--dialect postgres`".into());
+        }
     }
     a.mode = match command.as_str() {
         "build" => Mode::Build,

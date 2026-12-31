@@ -119,19 +119,26 @@ impl Duck {
             }
             if matches!(rel.kind, RelKind::Model { .. }) {
                 let cols: Vec<_> = rel.cols.iter().map(|c| format!("{}::varchar", e.d.ident(&c.name))).collect();
-                let mut got = self.rows(&format!("select {} from {}", cols.join(", "), e.physical(r)))?;
-                let want: &Vec<Row> = db[r].as_ref().unwrap();
-                let total = got.len();
-                for w in want {
-                    match got.iter().position(|g| w.iter().zip(g).all(|(a, b)| same(a, b))) {
-                        Some(i) => drop(got.swap_remove(i)),
-                        None => return Err(format!("{}: row missing in DuckDB: {w:?} (DuckDB has {total} rows)", rel.name)),
+                let mut from = vec![e.physical(r)];
+                // `sqpt show` が使う、ビューを使わない計算
+                if rng.chance(percent) {
+                    from.push(format!("(\n{}\n) as t", e.calculation_sql(r)));
+                }
+                for from in from {
+                    let mut got = self.rows(&format!("select {} from {from}", cols.join(", ")))?;
+                    let want: &Vec<Row> = db[r].as_ref().unwrap();
+                    let total = got.len();
+                    for w in want {
+                        match got.iter().position(|g| w.iter().zip(g).all(|(a, b)| same(a, b))) {
+                            Some(i) => drop(got.swap_remove(i)),
+                            None => return Err(format!("{}: row missing in DuckDB: {w:?} (DuckDB has {total} rows)", rel.name)),
+                        }
                     }
+                    if !got.is_empty() {
+                        return Err(format!("{}: extra rows in DuckDB: {got:?}", rel.name));
+                    }
+                    n += 1;
                 }
-                if !got.is_empty() {
-                    return Err(format!("{}: extra rows in DuckDB: {got:?}", rel.name));
-                }
-                n += 1;
             }
             for c in &rel.claims {
                 // 参照元との合計の比較は、参照元も同点がないときだけ
