@@ -1,4 +1,4 @@
--- 顧客ごとに最新の1行だけを残す: 契約プランの変更履歴から、今のプランを求める
+-- Keep only the latest row per customer: find the current plan from the history of plan changes
 source plan_changes from raw.plan_changes (
   change_id   int not null,
   customer_id int not null,
@@ -18,7 +18,7 @@ as (
     change_id,
     customer_id,
     plan,
-    -- 同じ日に2回変更した顧客もいるので、change_id まで並べて順序を1つに決める
+    -- A customer can change plans twice on the same day, so also sort by change_id to make the order unique
     row_number() over (partition by customer_id order by changed_at desc, change_id desc) as n
   from plan_changes
 )

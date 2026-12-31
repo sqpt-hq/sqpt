@@ -1,4 +1,4 @@
-//! 4章の規則ごとの単体テスト。
+//! Unit tests for each of the rules in chapter 4.
 
 use sqpt_core::ir::Program;
 use sqpt_core::prove::{Outcome, prove};
@@ -12,13 +12,13 @@ source u (x int not null, d decimal check (d > 0)) grain unknown;
 ";
 
 fn compile(models: &str) -> Program {
-    // source に実テーブルを補う
+    // Add the tables in the database to the sources
     let src = SOURCES.replace(" (", " from raw.t (").replace("check from raw.t (", "check (");
     let items = sqpt_syntax::parse(0, &format!("{src}{models}")).unwrap_or_else(|e| panic!("{models}: {e:?}"));
     sqpt_core::resolve(items).unwrap_or_else(|e| panic!("{models}: {e:?}"))
 }
 
-/// 最後のモデルの、最後の契約の結果
+/// The result of the last contract of the last model
 fn last(models: &str) -> (Program, Outcome) {
     let p = compile(models);
     let o = prove(&p).outcomes.last().unwrap().last().unwrap().clone();
@@ -26,7 +26,7 @@ fn last(models: &str) -> (Program, Outcome) {
 }
 
 fn check(query: &str, contract: &str, proven: bool) {
-    // grain が主題でないときは tested で埋める
+    // If the grain is not the subject, fill it in with tested
     let grain = if contract.starts_with("grain") {
         String::new()
     } else {
@@ -48,7 +48,7 @@ fn check(query: &str, contract: &str, proven: bool) {
     };
     let (p, o) = last(&format!("model m {grain}{contract} as {query};"));
     assert_eq!(matches!(o, Outcome::Proven(_)), proven, "{query} / {contract}: {o:?}");
-    // 未証明の例はどれも本当に誤りなので、反例が見つかるはず
+    // The unproven examples are all really wrong, so a counterexample must be found
     if !proven {
         let r = p.rels.len() - 1;
         assert!(
@@ -69,7 +69,7 @@ fn handoff_table() {
         ("select b.id from a left join b on a.k = b.id", "grain id", false),
         ("select distinct k from a", "grain k", true),
         ("select distinct b.id, b.w from a left join b on a.k = b.k", "grain id", false),
-        // NULL は「未設定」なので、比較の契約では違反（2026-12-31 に決定）
+        // NULL means "not set", so it violates a comparison contract (decided on 2026-12-31)
         ("select k, sum(v) as s from a group by k", "ensures s >= 0", false),
         ("select k, sum(v) as s from a group by k", "ensures s is null or s >= 0", true),
         ("select k, sum(v) as s from a group by k", "ensures s is not null", false),
@@ -88,9 +88,9 @@ fn handoff_table() {
 #[test]
 fn grain_rules() {
     for (q, c, want) in [
-        // 右側同士の等式は、左側から相手の行を決めない
+        // An equation between right columns does not determine the matching row from the left side
         ("select a.id from a left join b on b.id = b.k", "grain id", false),
-        // ON の左側の列は、等式以外の条件も相手の有無を左右する
+        // Left columns in ON also affect whether there is a match through conditions other than equations
         ("select a.id from a left join b on a.k = b.id and a.v > 0", "grain id", true),
         (
             "select distinct a.k, b.w from a left join b on a.k = b.id and a.v > 0",
@@ -274,7 +274,7 @@ fn name_errors() {
 
 #[test]
 fn evaluator_treats_equal_numbers_of_different_kinds_as_equal() {
-    // 浮動小数の列に小数の 1.0 が混ざる。別の値とみなすと、この反例を見逃す
+    // The decimal 1.0 gets into a floating-point column. Treating it as a different value would miss this counterexample
     let p = compile(
         "model m1 grain id as select id, w / 1 as f from b;
          model m grain f as select coalesce(m1.f, 1.0) as f from a left join m1 on a.k = m1.id where a.id <= 2 and coalesce(m1.f, 1.0) = 1;",
@@ -302,15 +302,15 @@ fn implications() {
             "ensures k = 2 implies n = 0",
             false,
         ),
-        // ラベルから、元の条件をたどる
+        // Follow a label back to the original condition
         (labeled, "ensures l = 'x' implies n = 0", true),
         (labeled, "ensures l = 'y' implies n is not null", false),
         (labeled, "ensures l = 'z' implies (n is null or n >= 0)", true),
         (labeled, "ensures l = 'w' implies n = 100", true),
-        // 左が NULL の行は対象外
+        // Rows where the left side is NULL are not checked
         ("select id, k, v from a", "ensures k is null implies v is not null", false),
         ("select id, k from a", "ensures k = 1 implies k is not null and k >= 1", true),
-        // 右が NULL なら違反
+        // A NULL on the right side is a violation
         (
             "select id, case when k = 1 then v else 0 end as n, k from a",
             "ensures k = 1 implies n >= 0",
@@ -318,7 +318,7 @@ fn implications() {
         ),
         ("select id, coalesce(v, 0) as n, k from a", "ensures k = 1 implies n >= 0", true),
         ("select id, v as n, v from a", "ensures v is not null implies n >= 0", true),
-        // 前の条件は「偽」ではなく「真でない」。k が NULL でも else に来る
+        // The earlier condition is "not true", not "false". A NULL k also reaches else
         (
             "select id, case when k > 0 then 1 else 0 end as f, k from a",
             "ensures f = 0 implies k <= 0",
@@ -329,14 +329,14 @@ fn implications() {
             "ensures f = 0 implies w <= 0",
             true,
         ),
-        // 集計: キーについての条件はグループ全体で共通
+        // Aggregates: a condition on the keys is the same for the whole group
         (
             "select k, sum(case when k = 1 then 0 else 1 end) as s from a group by k",
             "ensures k = 1 implies s = 0",
             true,
         ),
         ("select k, count(*) as n from a group by k", "ensures n = 0 implies k = 5", true),
-        // キーの式の中の分岐は、グループの中でも行ごとに違う
+        // A branch inside a key can differ between the rows of a group
         (
             "select max(w) - min(w) as d, case when w > 5 then 1 when w < 0 then 1 else 0 end as f from b where w between -3 and 8 group by case when w > 5 then 1 when w < 0 then 1 else 0 end",
             "ensures f = 1 implies d <= 2",
@@ -348,7 +348,7 @@ fn implications() {
             false,
         ),
     ] {
-        // 最後の例は正しい（相手がある行では w は NULL でない）が、まだ証明できない
+        // The last example is correct (w is not NULL in rows with a match), but cannot be proven yet
         if q.contains("b_id") {
             let (_, o) = last(&format!("model m grain id {c} as {q};"));
             assert!(matches!(o, Outcome::Unproven(_)));
@@ -373,7 +373,7 @@ fn implications_pass_through_models() {
     assert!(!proven(
         "model m2 grain id ensures s = 'o' implies n = 0 as select id, s, n from m1;"
     ));
-    // LEFT JOIN で相手がない行には当てはめない
+    // Not applied to rows without a match in a LEFT JOIN
     assert!(!proven(
         "model m2 grain id ensures s = 'c' implies n = 0 as select a.id, coalesce(x.s, 'c') as s, x.n from a left join m1 x on a.k = x.id;"
     ));
@@ -384,7 +384,7 @@ const STATUS: &str = "source o from raw.o (id int not null, s text not null chec
 
 #[test]
 fn possible_values_and_gaps() {
-    // (式, 契約, 証明できるか, 漏れの警告に含まれる文字。None なら警告なし)
+    // (expression, contract, whether it can be proven, text in the warning about a gap, or None for no warning)
     for (e, c, want, gap) in [
         (
             "case when s in ('new', 'paid') then 'ok' when s = 'cancelled' then 'ng' end",
@@ -411,7 +411,7 @@ fn possible_values_and_gaps() {
             Some("'cancelled'"),
         ),
         ("case when s = 'new' then 'ok' else null end", "x is null or x = 'ok'", true, None),
-        // 候補をすべて並べても、NULL が残る
+        // Even if all possible values are listed, NULL remains
         ("case when n in ('x', 'y') then 1 end", "x is not null", false, Some("is NULL")),
         (
             "case when n in ('x', 'y') then 1 when n is null then 0 end",
@@ -463,11 +463,11 @@ fn gaps_consider_filters_and_places() {
     };
     let case = "case when s = 'new' then 1 when s = 'paid' then 2 end";
     assert_eq!(gaps(&format!("select {case} as c from o")), 1);
-    // WHERE で除いた値は漏れにならない
+    // Values removed by WHERE are not a gap
     assert_eq!(gaps(&format!("select {case} as c from o where s <> 'cancelled'")), 0);
-    // WHERE の中の case は、行を除く前に計算される
+    // A case in WHERE is calculated before rows are removed
     assert_eq!(gaps(&format!("select id as c from o where {case} = 1")), 1);
-    // 集計の中の case と、GROUP BY と SELECT の同じ case（1回だけ警告）
+    // A case inside an aggregate, and the same case in GROUP BY and SELECT (only one warning)
     assert_eq!(gaps(&format!("select sum({case}) as c from o")), 1);
     assert_eq!(gaps(&format!("select {case} as c, count(*) as n from o group by {case}")), 1);
 }
@@ -481,7 +481,7 @@ fn possible_values_pass_through_models() {
     );
     let proof = prove(&sqpt_core::resolve(sqpt_syntax::parse(0, &src).unwrap()).unwrap());
     assert!(matches!(proof.outcomes[2][1], Outcome::Proven(_)));
-    // LEFT JOIN で相手がない行は、どの条件にも当てはまらない
+    // A row without a match in a LEFT JOIN matches no condition
     assert!(matches!(proof.outcomes[3][1], Outcome::Unproven(_)));
     assert_eq!(proof.gaps.len(), 1);
 }
@@ -507,14 +507,14 @@ fn function_contracts() {
         proof.outcomes
     );
 
-    // NULL の引数で破れる契約と、その反例
+    // A contract that a NULL argument violates, and its counterexample
     let p = resolve("function f(a int) returns int ensures a >= 0 implies result > 0 ensures result is not null as a + 1;").unwrap();
     let f = &p.functions[0].program;
     let proof = prove(f);
     assert!(matches!(proof.outcomes[1][0], Outcome::Proven(_)));
     assert!(matches!(proof.outcomes[1][1], Outcome::Unproven(_)));
     assert!(counterexample(f, 1, &f.rels[1].claims[1].kind).is_some());
-    // 漏れの警告は定義だけに出る
+    // The warning about a gap appears only at the definition
     let p = resolve(&format!(
         "{F} function g(a int) returns int as case when a > 0 then 1 end; model m grain id as select id, g(amount) as x from o;"
     ))
@@ -526,7 +526,7 @@ fn function_contracts() {
 #[test]
 fn functions_are_expanded_where_used() {
     for (m, want) in [
-        // 計算式に書いてある性質は、関数の契約になくても使える
+        // Properties of the calculation can be used even if they are not in the function contracts
         (
             "model m grain id ensures x is null or x >= 0 as select id, net(amount, cancelled_at) as x from o;",
             true,
@@ -535,7 +535,7 @@ fn functions_are_expanded_where_used() {
             "model m grain id ensures c is not null implies x = 0 as select id, cancelled_at as c, net(amount, cancelled_at) as x from o;",
             true,
         ),
-        // 引数の中と関数の中で同じ名前を使っても、混ざらない
+        // The same name in an argument and inside the function does not get mixed up
         (
             "function swap(a int, b int) returns int as a - b; model m grain id ensures x = -1 as select id, swap(1, 2) as x from o;",
             true,
@@ -549,7 +549,7 @@ fn functions_are_expanded_where_used() {
             "model m grain id ensures x is not null as select id, net(amount, cancelled_at) as x from o;",
             false,
         ),
-        // 集計の中と外
+        // Inside and outside an aggregate
         (
             "model m grain k ensures x is null or x >= 0 as select net(amount, cancelled_at) as k, sum(net(amount, cancelled_at)) as x
           from o group by net(amount, cancelled_at);",
@@ -563,7 +563,7 @@ fn functions_are_expanded_where_used() {
             "function rate() returns decimal as 0.1; model m grain id ensures x = 0.1 as select id, rate() as x from o;",
             true,
         ),
-        // 引数は decimal でも、int を渡せば int のまま
+        // The parameter is decimal, but an int argument stays int
         (
             "function same(a decimal) returns decimal as a; model m grain id ensures x is not null as select id, same(id) as x from o;",
             true,
@@ -581,7 +581,7 @@ fn functions_are_expanded_where_used() {
     }
 }
 
-/// CLI とエディタ用のサーバーと同じ大きさのスタックで動かす
+/// Runs with the same stack size as the CLI and the editor server
 #[test]
 fn function_errors() {
     let thread = std::thread::Builder::new().stack_size(64 << 20);
@@ -654,7 +654,7 @@ fn check_function_errors() {
             "is a function, so it cannot be used as a table",
         ),
         (format!("{F} model net grain id as select id from o;"), "declared twice"),
-        // 何重にも呼び出す関数でも、時間や記憶域を使い切らない
+        // Deeply nested function calls do not use up time or memory
         (nested(60), "too large"),
         (deep(5000), "too large"),
         (deep(5000).split_inclusive(';').rev().collect(), "too deeply"),
@@ -675,13 +675,13 @@ fn row_number_keeps_one_row_per_group() {
     let by_k = "partition by k order by at desc, id";
     for (src, want) in [
         (latest(by_k, "select k, amount from r where n = 1"), true),
-        // 同点がありうるときも、1行だけ残ることは変わらない
+        // Even with possible ties, exactly one row remains
         (latest("partition by k order by at", "select k, amount from r where n = 1"), true),
         (latest(by_k, "select k, amount from r"), false),
         (latest(by_k, "select k, amount from r where n <= 2"), false),
         (latest("partition by id order by at", "select k, amount from r where n = 1"), false),
         (latest("order by id", "select k, amount from r where n = 1"), true),
-        // 結合の条件に書いてもよい
+        // It can also be in the join condition
         (
             latest(by_k, "select a.id as k, r.amount from e a left join r on a.k = r.k and r.n = 1"),
             true,
@@ -693,7 +693,7 @@ fn row_number_keeps_one_row_per_group() {
         let o = &prove(&p).outcomes[r][0];
         assert_eq!(matches!(o, Outcome::Proven(_)), want, "{src}: {o:?}");
     }
-    // 番号は1以上で、NULL にならない
+    // Numbers are at least 1 and never NULL
     let p = resolve(&format!(
         "{EVENTS} model m grain id ensures n >= 1 as select id, row_number() over (order by id) as n from e;"
     ))
@@ -708,14 +708,14 @@ fn row_number_ties() {
         ("order by id", None),
         ("partition by id order by at", None),
         ("partition by k order by at", Some(vec![(0, 0)])),
-        // 計算した値は、違う行で同じになりうる
+        // Calculated values can be the same in different rows
         ("partition by k order by id * id", Some(vec![(0, 0)])),
     ] {
         let p = resolve(&latest(over, "select k, amount from r where n = 1")).unwrap();
         let proof = prove(&p);
         assert_eq!(proof.ties.first().map(|t| t.add.clone()), add, "{over}");
         assert_eq!(proof.stable(2), add.is_none(), "{over}");
-        // 計算し直すたびに結果が変わる表とは、合計を比べられない
+        // A total cannot be compared with a table whose result changes on each run
         let more = "model t grain k ensures sum(amount) = sum(m.amount) as select k, amount from m;";
         let p = resolve(&(latest(over, "select k, amount from r where n = 1") + more)).unwrap();
         let o = &prove(&p).outcomes[3][1];
@@ -750,7 +750,7 @@ fn row_number_errors() {
     assert!(e.contains("built-in function"), "{e}");
 }
 
-/// WHERE に移した等式がないと grain を証明できないなら、直し方として示さない
+/// If the grain cannot be proven without an equation that moved to WHERE, it is not suggested as a fix
 #[test]
 fn fix_does_not_rely_on_moved_conditions() {
     let src = "source a from raw.a (id int not null) grain id;
@@ -769,7 +769,7 @@ const SHOPS: &str = "source s from raw.s (id int not null, amount int not null c
 #[test]
 fn union_contracts() {
     for (model, want) in [
-        // SELECT ごとに違う定数があれば、行が重ならない
+        // With a different constant in each SELECT, the rows do not overlap
         (
             "grain c, id as select 'x' as c, id from s union all select 'y' as c, id from o",
             true,
@@ -779,17 +779,17 @@ fn union_contracts() {
             "grain c, id as select 'x' as c, id from s union all select 'x' as c, id from o",
             false,
         ),
-        // 3つのうち2つが重なる
+        // Two of the three overlap
         (
             "grain c, id as select 'x' as c, id from s union all select 'y' as c, id from o union all select 'x' as c, id from s",
             false,
         ),
-        // それぞれの SELECT の中でも、行が決まらないといけない
+        // The rows must be determined within each SELECT too
         (
             "grain c, amount as select 'x' as c, amount from s union all select 'y' as c, amount from o",
             false,
         ),
-        // 条件で分けた場合。kind が NULL の行は、どちらの条件も真にならない
+        // Split by a condition. Neither condition is true for rows where kind is NULL
         (
             "grain id, kind as select id, kind from s where kind = 'a' union all select id, kind from s where kind <> 'a'",
             true,
@@ -802,7 +802,7 @@ fn union_contracts() {
             "grain id, kind as select id, kind from s where kind = 'a' or kind is null union all select id, kind from s where kind = 'b' or kind is null",
             false,
         ),
-        // 範囲が重ならない
+        // The ranges do not overlap
         (
             "grain id, amount as select id, amount from s where amount < 5 union all select id, amount from o",
             true,
@@ -811,11 +811,11 @@ fn union_contracts() {
             "grain id, amount as select id, amount from s where amount <= 5 union all select id, amount from o",
             false,
         ),
-        // 重複を除く union
+        // A union that removes duplicates
         ("grain id as select id from s union select id from o", true),
         ("grain id as select id from s union all select id from o", false),
         ("grain id as select id, amount from s union select id, amount from o", false),
-        // 1行ごとの契約は、すべての SELECT で成り立てばよい
+        // A contract on single rows only has to hold in every SELECT
         (
             "grain c, id ensures amount >= 0 as select 'x' as c, id, amount from s union all select 'y' as c, id, amount from o",
             true,
@@ -832,7 +832,7 @@ fn union_contracts() {
             "grain c, id ensures c in ('x', 'y') as select 'x' as c, id from s union all select 'y' as c, id from o",
             true,
         ),
-        // null だけの列
+        // A column that is only null
         (
             "grain c, id ensures c = 'x' implies p is null or p = 'z' as select 'x' as c, id, null as p from s union all select 'y' as c, id, coupon as p from o",
             true,
@@ -850,20 +850,20 @@ fn union_contracts() {
             assert!(counterexample(&p, r, &p.rels[r].claims.last().unwrap().kind).is_some(), "{model}");
         }
     }
-    // つないだ結果の事実は、後続のモデルでも使える
+    // Later models can use the facts about the combined result
     let p = resolve(&format!(
         "{SHOPS} model m grain c, id as select 'x' as c, id, amount from s union all select 'y' as c, id, amount from o;
          model t grain c ensures total >= 0 ensures c in ('x', 'y') as select c, sum(amount) as total from m group by c;"
     ))
     .unwrap();
     assert!(prove(&p).outcomes.last().unwrap().iter().all(|o| matches!(o, Outcome::Proven(_))));
-    // grain を書き忘れたときの候補
+    // Suggestions for a forgotten grain
     let p = resolve(&format!(
         "{SHOPS} model m as select 'x' as c, id from s union all select 'y' as c, id from o;"
     ))
     .unwrap();
     assert_eq!(prove(&p).missing_grain, [(4, vec![vec![0, 1]])]);
-    // case の漏れは、SELECT ごとに調べる
+    // Gaps in case are checked in each SELECT
     let p = resolve(&format!(
         "{SHOPS} model m grain id as select id, case when amount > 9 then 1 end as x from s union select id, 1 as x from o;"
     ))

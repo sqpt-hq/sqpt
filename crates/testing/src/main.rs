@@ -1,8 +1,8 @@
-//! ランダム試験と壊す試験。
+//! Random tests and fault tests.
 //!
-//! - `random [件数] [種]`: 「証明済み」の契約を、前提を満たすデータで実行して破れないか確かめる
-//! - `export [件数] [種]`: PostgreSQL で照合するための SQL と期待値を出力する（postgres/check.mjs が読む）
-//! - `faults`: 証明器にわざと誤りを入れ、ランダム試験で見つかるか確かめる
+//! - `random [count] [seed]`: runs proven contracts on data that satisfies the assumptions, and checks that none is violated
+//! - `export [count] [seed]`: writes SQL and expected results to compare on PostgreSQL (read by postgres/check.mjs)
+//! - `faults`: puts errors into the prover on purpose, and checks that the random tests find them
 
 mod duck;
 mod export;
@@ -18,10 +18,10 @@ use std::process::ExitCode;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
-/// 1つのプログラムで試すデータの数。このうち DUCK 個は DuckDB でも実行する
+/// The number of data sets for each program. DUCK of them also run on DuckDB
 const DATASETS: usize = 60;
 const DUCK: usize = 2;
-/// 積を丸める方言の試験では、起こりやすいように小数1桁に丸める
+/// The tests of dialects that round products use 1 decimal place, to make rounding frequent
 const ROUND_SCALE: u32 = 1;
 const MODES: [Round; 4] = [Round::Floor, Round::Ceil, Round::Truncate, Round::HalfUp];
 
@@ -46,7 +46,7 @@ fn case(seed: u64) -> (String, Program, Rng) {
     (text, p, rng)
 }
 
-/// 前提を満たすデータを1つ作り、全モデルを計算する。計算をあきらめたら None
+/// Creates a data set that satisfies the assumptions and calculates all models. None if it gives up
 fn dataset(p: &Program, pool: &Pool, rng: &mut Rng, rounding: Rounding) -> Option<Db> {
     let all: Vec<RelId> = (0..p.rels.len()).collect();
     let mut db = random_sources(p, &all, pool, 5, rng);
@@ -54,7 +54,7 @@ fn dataset(p: &Program, pool: &Pool, rng: &mut Rng, rounding: Rounding) -> Optio
     Some(db)
 }
 
-/// 証明済みの契約のうち、このデータで破れているもの。頼っている `tested` が破れているものは除く
+/// The proven contracts that this data violates, except those that rely on a violated `tested` contract
 fn violations(p: &Program, db: &Db, proven: &[(RelId, usize, &Outcome)]) -> Vec<(RelId, usize)> {
     let ok = |r: RelId, n: usize| holds(db, r, &p.rels[r].claims[n].kind).unwrap_or(true);
     proven
@@ -75,17 +75,17 @@ fn proven(outcomes: &[Vec<Outcome>]) -> Vec<(RelId, usize, &Outcome)> {
     all.filter(|(_, _, o)| matches!(o, Outcome::Proven(_))).collect()
 }
 
-/// 漏れた行に現れる目印
+/// A mark that appears in rows that fall into a gap
 const MARK: &str = "<gap>";
 
-/// 出力の列にある、else のない `case` に目印の else を付けたもの。(表, 列, 漏れを警告したか, プログラム)
+/// Adds an else with the mark to each `case` without else in an output column: (table, column, whether a gap was reported, program)
 fn marked(p: &Program, proof: &Proof) -> Vec<(RelId, usize, bool, Program)> {
     let mut out = vec![];
     for (r, rel) in p.rels.iter().enumerate() {
         let Some(q) = rel.query() else { continue };
         for (c, case) in q.items.iter().enumerate() {
             let Expr::Case(whens, None) = case else { continue };
-            // 同じ `case` は1回しか警告しない
+            // The same `case` is reported only once
             let same = |g: &sqpt_core::prove::Gap| g.rel == r && g.column.is_some_and(|i| q.items[i] == *case);
             let warned = proof.gaps.iter().any(same);
             let mark = Expr::Case(whens.clone(), Some(Box::new(Expr::Str(MARK.into()))));
@@ -102,7 +102,7 @@ fn marked(p: &Program, proof: &Proof) -> Vec<(RelId, usize, bool, Program)> {
     out
 }
 
-/// 直し方をすべて適用した、`r` までのプログラム。直した表は最後に置く
+/// The program up to `r` with all fixes applied. The fixed table comes last
 fn apply_fixes(p: &Program, r: RelId, e: &Explanation) -> Option<Program> {
     let mut p2 = p.clone();
     p2.rels.truncate(r);
@@ -157,7 +157,7 @@ fn apply_fixes(p: &Program, r: RelId, e: &Explanation) -> Option<Program> {
     Some(p2)
 }
 
-/// 列の参照を付け替える。付け替えられない列があれば None
+/// Redirects column references. None if a column cannot be redirected
 fn map(q: &mut Query, f: &dyn Fn(usize, usize) -> Option<(usize, usize)>) -> Option<()> {
     let on = q.tables.iter_mut().filter_map(|t| t.on.as_mut());
     for e in on
@@ -177,7 +177,7 @@ fn map(q: &mut Query, f: &dyn Fn(usize, usize) -> Option<(usize, usize)>) -> Opt
     Some(())
 }
 
-/// 証明できなかった grain と合計の直し方を適用して、直ったか確かめる。直し方を示した数を返す
+/// Applies the suggested fixes for unproven grains and totals, and checks that they work. Returns the number of fixes
 fn check_fixes(p: &Program, proof: &Proof) -> Result<u64, String> {
     let mut n = 0;
     for (r, rel) in p.rels.iter().enumerate() {
@@ -209,7 +209,7 @@ fn check_fixes(p: &Program, proof: &Proof) -> Result<u64, String> {
     Ok(n)
 }
 
-/// 関数の「証明済み」の契約が、いろいろな引数で成り立つか確かめる。証明された数を返す
+/// Checks the proven contracts of functions on various arguments. Returns the number of proven contracts
 fn check_functions(p: &Program, rng: &mut Rng) -> Result<u64, String> {
     let mut n = 0;
     for f in &p.functions {
@@ -231,7 +231,7 @@ fn check_functions(p: &Program, rng: &mut Rng) -> Result<u64, String> {
     Ok(n)
 }
 
-/// 浮動小数は、足す順序が違うと丸め誤差の分だけ変わる
+/// Floating-point results differ by rounding errors when the order of additions changes
 fn close(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Float(x), Value::Float(y)) => (x.0 - y.0).abs() <= 1e-9 * x.0.abs().max(1.0),
@@ -239,7 +239,7 @@ fn close(a: &Value, b: &Value) -> bool {
     }
 }
 
-/// 同点がないと判定した表が、元の表の行を逆順にしても同じ結果になるか。確かめた数か、違った表を返す
+/// Whether a table reported without ties gives the same result with its source rows reversed. Returns the number of checks, or the table that differs
 fn check_stable(p: &Program, db: &Db, proof: &Proof) -> Result<u64, RelId> {
     if !p
         .rels
@@ -273,7 +273,7 @@ fn check_stable(p: &Program, db: &Db, proof: &Proof) -> Result<u64, RelId> {
     Ok(n)
 }
 
-/// `tested` の契約がすべて成り立っているか
+/// Whether all `tested` contracts hold
 fn tested_hold(p: &Program, db: &Db) -> bool {
     p.rels.iter().enumerate().all(|(r, rel)| {
         let mut tested = rel.claims.iter().filter(|c| c.tested.is_some());
@@ -315,10 +315,10 @@ fn random(count: u64, seed: u64) -> bool {
     let conditional = AtomicU64::new(0);
     let (executed, skipped, compared) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
     let (rounded, overflowed, crashed) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
-    // 漏れなしと判定した case、警告した case、そのうち実際に漏れたもの
+    // case expressions reported complete, those warned about, and how many of those really had a gap
     let (complete, warned, leaked) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
     let (fixes, functions) = (AtomicU64::new(0), AtomicU64::new(0));
-    // 並び順に同点がないと判定した番号、同点がありうると警告した番号、行の順序を変えて計算し直した表
+    // Row numbers reported without ties, those warned about, and tables calculated again in another row order
     let (unique, tied, repeated) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
     let failures = Mutex::new(vec![]);
     parallel(|| {
@@ -418,18 +418,18 @@ fn random(count: u64, seed: u64) -> bool {
                     in_duck += 1;
                     let mut result = duck.compare(&p, &db, &exact, 5, &mut rng);
                     if result.as_ref().is_err_and(|e| duck::is_internal_error(e)) {
-                        // 最適化を切って全件を照合し直す。それでも失敗すれば問題として扱う
+                        // Compare everything again without optimizers. If that fails too, treat it as a problem
                         crashed.fetch_add(1, Relaxed);
                         let mut plain = duck::Duck::new(false);
                         plain.setup(&p);
                         result = plain.compare(&p, &db, &exact, 100, &mut rng);
-                        // 内部エラーの後の接続は使えない
+                        // The connection cannot be used after an internal error
                         duck = duck::Duck::new(true);
                         duck.setup(&p);
                     }
                     match result {
                         Ok(n) => compared.fetch_add(n, Relaxed),
-                        // 桁あふれは、黙って違う値にはならず実行時エラーになる
+                        // An overflow is a runtime error, not a silently wrong value
                         Err(e) if e.starts_with("Out of Range Error: Overflow") => overflowed.fetch_add(1, Relaxed),
                         Err(e) => {
                             failures.lock().unwrap().push(format!(
@@ -441,7 +441,7 @@ fn random(count: u64, seed: u64) -> bool {
                     };
                 }
             }
-            // 積を丸める方言での証明。どの丸め方でも破れないこと
+            // The proof for a dialect that rounds products. No rounding mode may violate it
             let proof = prove_for(&p, Some(ROUND_SCALE));
             let proven = self::proven(&proof.outcomes);
             for i in 0..DATASETS / 2 {
@@ -514,7 +514,7 @@ fn faults() -> bool {
                 let rounding = (fault == Fault::IgnoresRounding).then(|| (ROUND_SCALE, *rng.pick(&MODES)));
                 let scale = rounding.map(|r| r.0);
                 let (good, bad) = (prove_for(&p, scale), prove_with(&p, scale, fault));
-                // 正しい証明器が証明しなかった契約だけを見る
+                // Only look at contracts that the correct prover did not prove
                 let wrong: Vec<_> = proven(&bad.outcomes)
                     .into_iter()
                     .filter(|(r, n, _)| !matches!(good.outcomes[*r][*n], Outcome::Proven(_)))
@@ -528,7 +528,7 @@ fn faults() -> bool {
                         continue;
                     };
                     if let Some((r, n)) = violations(&p, &db, &wrong).first() {
-                        // DuckDB の積には誤差がないので、丸めの試験は照合できない
+                        // Products in DuckDB are exact, so the rounding tests cannot be compared
                         if rounding.is_none() {
                             let mut duck = duck::Duck::new(true);
                             duck.setup(&p);

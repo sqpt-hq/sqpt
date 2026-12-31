@@ -1,14 +1,14 @@
-//! PostgreSQL での `run` と `show` の試験。`psql` コマンドとサーバーが必要
+//! Tests of `run` and `show` on PostgreSQL. They need the `psql` command and a server
 //!
-//! 接続先を環境変数 `SQPT_TEST_POSTGRES` で渡す。なければ何もしない（CI では失敗にする）。
-//! 接続先に `sqpt_` で始まるスキーマを作り直すので、試験専用のデータベースを使う
+//! The environment variable `SQPT_TEST_POSTGRES` gives the connection. Without it, they do nothing (in CI, they fail).
+//! They drop and create schemas that start with `sqpt_`, so use a database that is only for tests
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 struct Db {
     dir: PathBuf,
-    /// 出力先のスキーマ。source の表は、これに `_raw` を付けたスキーマに置く
+    /// The output schema. The tables of the sources are in the schema with `_raw` added
     schema: String,
     url: String,
 }
@@ -42,7 +42,7 @@ impl Db {
         c.current_dir(&self.dir).env("PGOPTIONS", format!("-c search_path={}", self.schema));
         c
     }
-    /// sqpt を通さずに SQL を実行し、結果を返す
+    /// Runs SQL without sqpt and returns the result
     fn sql(&self, sql: &str) -> String {
         let o = self
             .command("psql")
@@ -52,7 +52,7 @@ impl Db {
         assert!(o.status.success(), "{sql}: {}", String::from_utf8_lossy(&o.stderr));
         String::from_utf8(o.stdout).unwrap().trim().into()
     }
-    /// 出力先にあるもの。種類（v か r）と名前
+    /// What is in the output schema: the kind (v or r) and the name
     fn objects(&self) -> String {
         self.sql(&format!(
             "select string_agg(relkind::text || ' ' || relname, ', ' order by relname) from pg_class where relkind in ('v', 'r') and relnamespace = '{}'::regnamespace",
@@ -98,18 +98,18 @@ fn run_creates_and_replaces_models() {
     let out = db.run(0);
     assert!(out.contains("view big") && !out.contains("DuckDB"), "{out}");
     assert_eq!(db.sql("select * from n"), "2|24691357802469135780.50");
-    // 列が同じか、最後に増えるだけなら、消さずに置き換える
+    // If the columns stay the same or are only added at the end, views are replaced without dropping them
     let (big, n) = (db.id("big"), db.id("n"));
     db.run(0);
     db.write(&format!("{}{N}", BIG.replace("amount from", "amount, note from")));
     db.run(0);
     assert_eq!((db.id("big"), db.id("n")), (big.clone(), n));
-    // 列の型や名前が変われば、参照しているビューも含めて作り直す
+    // If the type or name of a column changes, the views that read it are created again too
     db.write(&format!("{}{N}", BIG.replace("amount from", "amount * 1.5 as amount from")));
     db.run(0);
     assert_ne!(db.id("big"), big);
     assert_eq!(db.objects(), "v big, v n");
-    // テーブルとの切り替え。テーブルを読むビューがあっても作り直せる
+    // Switching to a table. It can be created again even if a view reads it
     let table = BIG.replace("model big", "model big materialized");
     db.write(&format!("{table}{N}"));
     for _ in 0..2 {
@@ -133,7 +133,7 @@ fn schema_option() {
     }
     assert_eq!(db.objects(), "");
     assert_eq!(db.sql(&format!("select id from {raw}.n")), "2");
-    // source の表と同じ場所
+    // The same place as the table of a source
     let text = format!("source o from {raw}.orders (id int) grain id; model orders grain id as select id from o;");
     fs::write(db.dir.join("a.sqpt"), text).unwrap();
     let (code, out) = db.sqpt(&["run", "--schema", &raw]);
@@ -184,7 +184,7 @@ fn failures_change_nothing() {
         ),
     ] {
         let orders = format!("{raw}.orders");
-        // 作ったビューがあると型を変えられないが、m はテーブルなので影響しない
+        // A view would prevent changing the type, but m is a table, so it does not matter
         db.sql(&change.replace("{}", &orders));
         for args in [&["run"][..], &["show", "big"]] {
             let (code, out) = db.sqpt(args);
@@ -211,7 +211,7 @@ fn other_objects_are_kept() {
         assert_eq!(db.sql("select * from n"), "mine");
         db.sql(drop);
     }
-    // ほかの人のビューが読んでいるものは、消さない
+    // What other people's views read is not dropped
     db.run(0);
     db.sql("create view mine as select id from big");
     db.run(0);
@@ -219,7 +219,7 @@ fn other_objects_are_kept() {
     let out = db.run(2);
     assert!(out.contains("cannot replace view big") && out.contains("mine"), "{out}");
     assert_eq!(db.objects(), "v big, v mine, v n");
-    // システムの表と同じ名前は、スキーマを付けないとシステムの表を指す
+    // Without a schema, a name that is also in the system catalog means the system table
     db.write("model pg_class grain id as select id from orders;");
     let out = db.run(2);
     assert!(out.contains("pg_class already exists"), "{out}");

@@ -1,8 +1,8 @@
 use std::cmp::Ordering;
 use std::fmt;
 
-/// 誤差のない10進数。末尾の0を除いた形に揃えるので、値が等しければ `==` になる。
-/// 桁あふれする演算は `None` を返す。
+/// An exact decimal number. Trailing zeros are removed, so equal values are equal with `==`.
+/// Operations return `None` on overflow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Dec {
     m: i128,
@@ -11,7 +11,7 @@ pub struct Dec {
 
 const MAX_SCALE: u32 = 18;
 
-/// 丸め方
+/// How to round
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Round {
     Floor,
@@ -20,7 +20,7 @@ pub enum Round {
     HalfUp,
 }
 
-// 桁あふれを None で返すので、標準の演算子トレイトは使わない
+// The standard operator traits are not used, because overflow returns None
 #[allow(clippy::should_implement_trait)]
 impl Dec {
     pub const ZERO: Dec = Dec { m: 0, s: 0 };
@@ -38,12 +38,12 @@ impl Dec {
         (s <= MAX_SCALE).then_some(Dec { m, s })
     }
 
-    /// 小数の桁数
+    /// The number of decimal places
     pub fn scale(self) -> u32 {
         self.s
     }
 
-    /// 小数 `scale` 桁に丸める
+    /// Rounds to `scale` decimal places
     pub fn round(self, scale: u32, mode: Round) -> Dec {
         if self.s <= scale {
             return self;
@@ -54,7 +54,7 @@ impl Dec {
             Round::Floor => false,
             Round::Ceil => rest > 0,
             Round::Truncate => self.m < 0 && rest > 0,
-            // ちょうど半分なら0から遠い方
+            // Exactly half rounds away from zero
             Round::HalfUp => 2 * rest > p || (2 * rest == p && self.m > 0),
         };
         Dec::new(floor + up as i128, scale).expect("the scale only gets smaller")
@@ -101,7 +101,7 @@ impl Dec {
         self.to_string().parse().unwrap_or(f64::NAN)
     }
 
-    /// `12` や `3.50` を読む。整数部と小数部を合わせて18桁まで。
+    /// Reads `12` or `3.50`. At most 18 digits in total.
     pub fn parse(text: &str) -> Option<Dec> {
         let (i, f) = text.split_once('.').unwrap_or((text, ""));
         if i.len() + f.len() > 18 {
@@ -113,7 +113,7 @@ impl Dec {
 
 impl Ord for Dec {
     fn cmp(&self, o: &Dec) -> Ordering {
-        // 整数部と小数部に分けて比べるので桁あふれしない
+        // Compares the integer part and the fraction separately, so it cannot overflow
         let split = |d: &Dec| {
             let p = 10i128.pow(d.s);
             (d.m.div_euclid(p), d.m.rem_euclid(p) * 10i128.pow(MAX_SCALE - d.s))

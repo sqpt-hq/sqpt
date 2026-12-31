@@ -1,4 +1,4 @@
-//! 普通の SQL を出力する。方言の違いは `Dialect` が受け持つ。
+//! Writes plain SQL. `Dialect` handles the differences between dialects.
 
 use crate::NAME;
 use crate::dialect::{Dialect, DuckDb};
@@ -6,10 +6,10 @@ use crate::ir::*;
 use sqpt_syntax::ast::{AggFunc, BinOp, JoinKind, Type};
 use sqpt_syntax::{Dec, Span};
 
-/// 式を SQL にする
+/// Turns expressions into SQL
 struct Printer<'a> {
     d: &'a dyn Dialect,
-    /// 列の表示
+    /// How to write a column
     col: &'a dyn Fn(usize, usize) -> String,
     ty: &'a dyn Fn(usize, usize) -> Type,
 }
@@ -23,7 +23,7 @@ impl Printer<'_> {
         }
     }
 
-    /// 括弧が必要なら付ける
+    /// Adds parentheses if necessary
     fn sub(&self, x: &Expr) -> String {
         let bare = match x {
             Expr::Num { value, .. } => !value.is_negative(),
@@ -54,7 +54,7 @@ impl Printer<'_> {
                 format!("cast({} as {f}) / cast({} as {f})", self.expr(a), self.expr(b))
             }
             Expr::Bin(op, a, b) => {
-                // and / or の同じ演算子の左側と、and / or の中の比較には括弧を付けない
+                // No parentheses for the left side of the same and / or, or for comparisons inside and / or
                 let logical = !op.is_arith() && !op.is_comparison();
                 let side = |x: &Expr, left: bool| match x {
                     Expr::Bin(o, ..) if logical && (o.is_comparison() || (left && o == op)) => self.expr(x),
@@ -67,7 +67,7 @@ impl Printer<'_> {
             Expr::IsNull(x, n) => format!("{} is {}null", self.sub(x), not(*n)),
             Expr::In(x, l, n) => format!("{} {}in ({})", self.sub(x), not(*n), self.list(l)),
             Expr::Between(x, a, b, n) => format!("{} {}between {} and {}", self.sub(x), not(*n), self.sub(a), self.sub(b)),
-            // 引数1つの coalesce を受け付けない方言がある
+            // Some dialects do not accept coalesce with one argument
             Expr::Coalesce(l) if l.len() == 1 => format!("({})", self.expr(&l[0])),
             Expr::Coalesce(l) => format!("coalesce({})", self.list(l)),
             Expr::Case(w, els) => {
@@ -85,7 +85,7 @@ impl Printer<'_> {
                 if !partition.is_empty() {
                     s += &format!("partition by {} ", self.list(partition));
                 }
-                // NULL の並ぶ位置は方言によって違うので、いつも書く
+                // The position of NULLs differs between dialects, so always write it
                 let key = |o: &Order| {
                     let (desc, nulls) = (if o.desc { " desc" } else { "" }, if o.nulls_first { "first" } else { "last" });
                     format!("{}{desc} nulls {nulls}", self.expr(&o.expr))
@@ -100,7 +100,7 @@ impl Printer<'_> {
                     (AggFunc::Max, Some((_, max))) if is_bool() => max,
                     _ => f.name(),
                 };
-                // min / max の distinct は結果を変えないので、書かない
+                // distinct does not change min / max, so leave it out
                 let distinct = if *distinct && !matches!(f, AggFunc::Min | AggFunc::Max) {
                     "distinct "
                 } else {
@@ -116,17 +116,17 @@ impl Printer<'_> {
     }
 }
 
-/// エラーや契約の表示に使う、方言によらない書き方
+/// The dialect-independent form used in errors and contracts
 fn display(e: &Expr, col: &dyn Fn(usize, usize) -> String, ty: &dyn Fn(usize, usize) -> Type) -> String {
     Printer { d: &DuckDb, col, ty }.expr(e)
 }
 
 impl Program {
-    /// クエリの中の列を `別名.列` で表示する
+    /// Shows an expression in a query, with columns as `alias.column`
     pub fn show(&self, q: &Query, e: &Expr) -> String {
         let col = |t: usize, c: usize| {
             let name = &self.rels[q.tables[t].rel].cols[c].name;
-            // 関数の引数には、表の名前がない
+            // Function parameters have no table name
             if q.tables[t].alias.is_empty() {
                 name.clone()
             } else {
@@ -152,7 +152,7 @@ impl Program {
         }
     }
 
-    /// 契約を元の言語の書き方で表示する
+    /// Shows a contract as it is written in the language
     pub fn claim_text(&self, r: RelId, c: &Claim) -> String {
         let body = self.kind_text(r, &c.kind);
         let grain = matches!(c.kind, ClaimKind::Grain(_));
@@ -166,12 +166,12 @@ impl Program {
     }
 }
 
-/// 1つの方言と出力先に向けて SQL を作る
+/// Creates SQL for one dialect and one destination
 #[derive(Clone, Copy)]
 pub struct Emitter<'a> {
     pub p: &'a Program,
     pub d: &'a dyn Dialect,
-    /// ビューの出力先。None なら接続先の既定のスキーマ
+    /// Where to create the views. None means the default schema of the connection
     pub schema: Option<&'a str>,
 }
 
@@ -196,7 +196,7 @@ impl Emitter<'_> {
         .expr(e)
     }
 
-    /// 表の1行についての条件
+    /// A condition on one row of a table
     fn row_expr(&self, r: RelId, e: &Expr) -> String {
         let cols = &self.p.rels[r].cols;
         Printer {
@@ -207,7 +207,7 @@ impl Emitter<'_> {
         .expr(e)
     }
 
-    /// SQL の中での参照名（source は実テーブル、ほかは名前）
+    /// The name used in SQL (the table in the database for a source, its own name for the others)
     pub fn physical(&self, r: RelId) -> String {
         match &self.p.rels[r].kind {
             RelKind::Source { table, .. } => table.iter().map(|p| self.ident(p)).collect::<Vec<_>>().join("."),
@@ -284,7 +284,7 @@ impl Emitter<'_> {
         format!("with {}\n", parts.join(",\n"))
     }
 
-    /// モデルの SELECT 文
+    /// The SELECT statement of a model
     pub fn model_sql(&self, r: RelId) -> String {
         let RelKind::Model { ctes, .. } = &self.p.rels[r].kind else {
             panic!("not a model")
@@ -292,7 +292,7 @@ impl Emitter<'_> {
         format!("{}{}", self.with_sql(ctes), self.select_sql(r))
     }
 
-    /// 上流のモデルのビューやテーブルを使わずに、モデルを計算する SQL
+    /// SQL that calculates a model without the views and tables of its upstream models
     pub fn calculation_sql(&self, r: RelId) -> String {
         let sql = Emitter { schema: None, ..*self };
         let models: Vec<_> = self
@@ -305,7 +305,7 @@ impl Emitter<'_> {
         format!("with {}\nselect * from {}", models.join(",\n"), sql.physical(r))
     }
 
-    /// ビューかテーブルを作る SQL。契約をコメントとして添える
+    /// SQL that creates the view or table, with the contracts as comments
     pub fn create_sql(&self, r: RelId) -> String {
         let rel = &self.p.rels[r];
         let mut s = String::new();
@@ -319,7 +319,7 @@ impl Emitter<'_> {
         s + &format!("create or replace view {name} as\n{select};\n")
     }
 
-    /// 契約に違反する行を返す SQL（0行なら合格）。`owner` は CTE を持つモデル
+    /// SQL that returns the rows that violate a contract (0 rows means it passes). `owner` is the model that has the CTEs
     pub fn claim_test_sql(&self, owner: RelId, r: RelId, kind: &ClaimKind) -> String {
         let with = match &self.p.rels[owner].kind {
             RelKind::Model { ctes, .. } if owner != r || matches!(kind, ClaimKind::SumEq(_, t, _) if ctes.contains(t)) => {
@@ -329,7 +329,7 @@ impl Emitter<'_> {
         };
         let cols = &self.p.rels[r].cols;
         let from = self.physical(r);
-        // 条件が NULL になる行も違反にする
+        // Rows where the condition is NULL are violations too
         let is_true = |e: &Expr| format!("coalesce({}, false)", self.row_expr(r, e));
         let body = match kind {
             ClaimKind::Grain(g) => {
@@ -344,7 +344,7 @@ impl Emitter<'_> {
             ),
             _ => {
                 let cond = match kind.row_condition().expect("a contract on single rows") {
-                    // NULL にならない条件は、そのまま書く
+                    // A condition that is never NULL is written as it is
                     e @ Expr::IsNull(..) => format!("not ({})", self.row_expr(r, &e)),
                     e => format!("not {}", is_true(&e)),
                 };
@@ -355,7 +355,7 @@ impl Emitter<'_> {
         format!("{with}{body}")
     }
 
-    /// モデル（CTE を含む）の `tested` の契約を確かめる SQL
+    /// SQL that checks the `tested` contracts of a model, including its CTEs
     pub fn claim_tests(&self, r: RelId) -> Vec<ClaimTest> {
         let rel = &self.p.rels[r];
         let RelKind::Model { ctes, .. } = &rel.kind else {
@@ -381,7 +381,7 @@ impl Emitter<'_> {
         out
     }
 
-    /// source の宣言（証明の前提）を確かめる SQL。型の検査を先に並べる
+    /// SQL that checks the declarations of a source, which the proofs assume. The type checks come first
     pub fn source_tests(&self, r: RelId) -> Vec<SourceTest> {
         let rel = &self.p.rels[r];
         let RelKind::Source {
@@ -437,7 +437,7 @@ impl Emitter<'_> {
             out.push(SourceTest {
                 name: format!("check_{}", i + 1),
                 text: format!("check ({text})"),
-                // check は CHECK 制約と同じく、偽のときだけ違反（NULL は合格）
+                // Like a CHECK constraint, check is violated only when it is false (NULL passes)
                 sql: format!("select * from {from} where not ({})", self.row_expr(r, e)),
                 is_type: false,
             });
@@ -446,27 +446,27 @@ impl Emitter<'_> {
     }
 }
 
-/// source の宣言1つを確かめる SQL（0行なら合格）
+/// SQL that checks one declaration of a source (0 rows means it passes)
 pub struct SourceTest {
     pub name: String,
-    /// 宣言の書き方
+    /// The declaration as written
     pub text: String,
     pub sql: String,
     pub is_type: bool,
 }
 
-/// `tested` の契約1つを確かめる SQL（0行なら合格）
+/// SQL that checks one `tested` contract (0 rows means it passes)
 pub struct ClaimTest {
-    /// モデルの名前。CTE の契約なら「モデル__CTE」
+    /// The name of the model, or `model__cte` for a contract of a CTE
     pub owner: String,
-    /// その表で何番目の契約か
+    /// The position of the contract in its table
     pub number: usize,
     pub text: String,
     pub sql: String,
     pub span: Span,
 }
 
-/// 生成したファイルの1行目。この行があるファイルだけを消してよい。
+/// The first line of generated files. Only files with this line may be deleted.
 pub fn header() -> String {
     format!("-- generated by {NAME}; do not edit")
 }

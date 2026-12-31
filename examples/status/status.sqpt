@@ -1,11 +1,11 @@
--- 分類の網羅: status に 'refunded' が加わったのに、case を直し忘れた例
+-- Covering all values: 'refunded' was added to status, but the case was not updated
 source orders from raw.orders (
   order_id int not null,
   status   text not null check (status in ('new', 'paid', 'cancelled', 'refunded'))
 )
 grain order_id;
 
--- 契約に書いた列は、漏れるとエラーになる
+-- A gap is an error if the column has a contract
 model order_labels
 grain order_id
 ensures label in ('active', 'cancelled')
@@ -18,7 +18,7 @@ select
   end as label
 from orders;
 
--- 契約に書いていなくても、漏れは警告される
+-- Without a contract, a gap is still a warning
 model order_flags
 grain order_id
 as

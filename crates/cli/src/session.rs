@@ -1,6 +1,6 @@
-//! データベースのコマンドとの対話。1つの接続に SQL を順に送り、結果を受け取る。
+//! Talks to the command of a database. Sends SQL statements one by one on a single connection and receives the results.
 //!
-//! エラーになるとコマンドは終了する。確定していない変更は、そのとき取り消される。
+//! On an error the command exits, and uncommitted changes are rolled back.
 
 use serde_json::{Map, Value};
 use sqpt_core::emit::Emitter;
@@ -11,47 +11,47 @@ use std::thread::JoinHandle;
 
 pub type Row = Map<String, Value>;
 
-/// 同じ名前ですでにあるもの
+/// Something that already exists with the same name
 pub struct Existing {
     pub model: RelId,
-    /// データベースの中での番号。使わないデータベースでは空
+    /// Its id in the database. Empty for databases that do not need one
     pub id: String,
-    /// view か table。それ以外は other
+    /// view or table, and other for anything else
     pub kind: String,
     pub comment: Option<String>,
 }
 
-/// `run` と `show` が使う、データベースごとの違い
+/// What differs between the databases that `run` and `show` support
 pub trait Database {
-    /// トランザクションを始める。前提の確認から最後まで、同じ時点のデータを見る
+    /// Starts a transaction. From checking the assumptions to the end, it sees the data at one point in time
     fn begin(&mut self) -> Result<(), String>;
     fn execute(&mut self, sql: &str) -> Result<(), String>;
-    /// 先頭の行。値は表示用に文字列で受け取る
+    /// The first rows. Values are strings, to be shown
     fn select(&mut self, sql: &str, limit: usize) -> Result<Vec<Row>, String>;
-    /// スキーマを指定しないとき、ビューが作られるスキーマ
+    /// The schema where views are created if none is given
     fn default_schema(&mut self) -> Result<String, String>;
     fn existing(&mut self, sql: &Emitter, model: RelId) -> Result<Vec<Existing>, String>;
-    /// 前に作ったもののうち、そのままでは置き換えられないものを消す
+    /// Drops previously created views and tables that cannot be replaced as they are
     fn drop_outdated(&mut self, sql: &Emitter, old: &[Existing]) -> Result<(), String>;
-    /// ビューかテーブルを作る SQL
+    /// SQL that creates the view or table
     fn create_sql(&self, sql: &Emitter, model: RelId) -> String {
         sql.create_sql(model)
     }
-    /// 接続先の表示。パスワードを含めない
+    /// The name of the database to show. Must not contain a password
     fn place(&mut self) -> Result<String, String>;
-    /// 作った後に示す注意
+    /// A note to show after creating the models
     fn note(&self) -> Option<String> {
         None
     }
 }
 
-/// 結果の終わりの目印。JSON の文字列は改行を含まないので、データとは混ざらない
+/// Marks the end of a result. JSON strings contain no line breaks, so data cannot look like this line
 const END: &str = "@@sqpt-end";
 
 pub struct Session {
-    /// コマンドの名前
+    /// The name of the command
     name: &'static str,
-    /// 文字列を出力するコマンド
+    /// The command that prints a string
     echo: &'static str,
     child: Child,
     input: Option<ChildStdin>,
@@ -86,14 +86,14 @@ impl Session {
         })
     }
 
-    /// 1つの文を実行し、出力をそのまま返す。エラーの後は使えない
+    /// Runs one statement and returns its raw output. Cannot be used after an error
     pub fn query(&mut self, sql: &str) -> Result<Vec<u8>, String> {
         self.send(&format!("{}\n;", sql.trim_end().trim_end_matches(';')))
     }
 
     pub fn send(&mut self, command: &str) -> Result<Vec<u8>, String> {
         if let Some(input) = &mut self.input {
-            // コマンドが先に終了していれば書き込めない。理由は下で読む
+            // If the command has already exited, writing fails. The reason is read below
             let _ = write!(input, "{command}\n{} {END}\n", self.echo).and_then(|_| input.flush());
         }
         let mut text = vec![];
@@ -128,14 +128,14 @@ impl Session {
 }
 
 impl Drop for Session {
-    /// 入力を閉じて終わるのを待つ。確定していない変更は取り消され、ロックも外れる
+    /// Closes the input and waits for the command to exit. Uncommitted changes are rolled back and locks are released
     fn drop(&mut self) {
         self.input = None;
         let _ = self.child.wait();
     }
 }
 
-/// SQL の文字列
+/// An SQL string
 pub fn text(s: &str) -> String {
     format!("'{}'", s.replace('\'', "''"))
 }

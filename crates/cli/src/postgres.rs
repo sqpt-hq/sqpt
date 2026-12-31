@@ -1,4 +1,4 @@
-//! `psql` コマンドで PostgreSQL に接続する。接続先とパスワードの扱いは `psql` に任せる
+//! Connects to PostgreSQL with the `psql` command, which handles the connection and the password
 
 use crate::session::{Database, Existing, Row, Session, text};
 use sqpt_core::emit::Emitter;
@@ -15,14 +15,14 @@ pub struct Postgres {
 impl Postgres {
     pub fn open(database: &OsStr, readonly: bool) -> Result<Postgres, String> {
         let mut command = Command::new("psql");
-        // パスワードを尋ねると、続けて送る SQL をパスワードとして読むことがあるので、尋ねさせない（-w）
+        // If psql asked for a password, it could read the SQL that follows as the password. So never let it ask (-w)
         command
             .env("PGCLIENTENCODING", "UTF8")
             .args(["-X", "-q", "-A", "-t", "-w", "-v", "ON_ERROR_STOP=1", "-d"])
             .arg(database);
         let session = Session::start("psql", "\\echo", "https://www.postgresql.org/download/", &mut command)?;
         let mut db = Postgres { session, readonly };
-        // 出力した SQL の意味を変えうる設定を、既定の値に揃える
+        // Use the default for settings that could change the meaning of the generated SQL
         db.execute("set client_min_messages = warning")?;
         db.execute("set standard_conforming_strings = on")?;
         db.execute("set transform_null_equals = off")?;
@@ -34,7 +34,7 @@ impl Postgres {
         Ok(text.lines().map(Into::into).collect())
     }
 
-    /// 1行に1つの JSON で受け取る。値は、数の桁を失わないように文字列にする
+    /// Receives one JSON object per line. Values are strings, so that numbers keep all their digits
     fn rows(&mut self, sql: &str, limit: &str) -> Result<Vec<Row>, String> {
         let lines = self.lines(&format!(
             "select (select json_object_agg(key, value order by n) from json_each_text(row_to_json(t)) with ordinality as e(key, value, n))\n\
@@ -46,7 +46,7 @@ impl Postgres {
             .collect()
     }
 
-    /// `create or replace view` で置き換えられるか。元の列の名前と型を保ち、最後に列を足すことだけができる
+    /// Whether `create or replace view` can replace it. That keeps the names and types of the old columns and can only add columns at the end
     fn replaceable(&mut self, sql: &Emitter, old: &Existing) -> Result<bool, String> {
         if old.kind != "view" || sql.p.rels[old.model].is_materialized() {
             return Ok(false);
@@ -55,14 +55,14 @@ impl Postgres {
             "select attname || '|' || format_type(atttypid, atttypmod) from pg_attribute where attrelid = {} and attnum > 0 order by attnum;",
             old.id
         ))?;
-        // 実行せずに、結果の列の名前と型だけを調べる
+        // Get only the names and types of the result columns, without running the query
         let after = self.lines(&format!("{}\n\\gdesc", sql.calculation_sql(old.model)))?;
         Ok(after.starts_with(&before))
     }
 }
 
 impl Database for Postgres {
-    /// 既定の read committed では、前提を確かめた後に、ほかの接続の変更が見えてしまう
+    /// With the default, read committed, changes by other connections could appear after the assumptions were checked
     fn begin(&mut self) -> Result<(), String> {
         let mode = if self.readonly { "read only" } else { "read write" };
         self.execute(&format!("begin isolation level repeatable read {mode}"))
@@ -77,11 +77,11 @@ impl Database for Postgres {
         Ok(self.lines("select current_schema();")?.concat())
     }
     fn existing(&mut self, sql: &Emitter, model: RelId) -> Result<Vec<Existing>, String> {
-        // 引用符のない名前は小文字になり、長い名前は切り詰められる
+        // Unquoted names become lower case, and long names are cut
         let name = |s: &str| format!("{}::name", text(&s.to_ascii_lowercase()));
         let schema = match sql.schema {
             Some(s) => name(s.rsplit('.').next().unwrap_or(s)),
-            // スキーマのない名前は、システムの表を先に探す
+            // A name without a schema is looked up in the system catalog first
             None => "current_schema(), 'pg_catalog'".into(),
         };
         let found = self.rows(
@@ -105,7 +105,7 @@ impl Database for Postgres {
             })
             .collect())
     }
-    /// 消すものを参照しているビューも、先に消す。自分が作ったものでなければ、`cascade` を使わないのでエラーになる
+    /// Also drops the views that read something to be dropped. If sqpt did not create such a view, this fails, because it does not use `cascade`
     fn drop_outdated(&mut self, sql: &Emitter, old: &[Existing]) -> Result<(), String> {
         let mut outdated = BTreeSet::new();
         for e in old {
@@ -136,7 +136,7 @@ impl Database for Postgres {
     }
     fn create_sql(&self, sql: &Emitter, model: RelId) -> String {
         if sql.p.rels[model].is_materialized() {
-            // `build` が出力する文は、自分でトランザクションを始めて確定するので使えない
+            // The statement written by `build` cannot be used, because it begins and commits its own transaction
             return format!("create table {} as\n{}", sql.physical(model), sql.model_sql(model));
         }
         sql.create_sql(model)

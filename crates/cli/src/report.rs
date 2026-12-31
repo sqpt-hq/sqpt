@@ -1,4 +1,4 @@
-//! 証明の結果を表示する。
+//! Shows the results of the proofs.
 
 use crate::render;
 use sqpt_core::dialect::{self, Dialect};
@@ -15,20 +15,20 @@ pub struct Summary {
     pub unproven: usize,
 }
 
-/// 契約の違反に関わる、別の場所
+/// Another place that is involved in a violated contract
 pub struct Place {
     pub span: Span,
     pub message: String,
-    /// 直し方の案。なければ空
+    /// A suggested fix. Empty if there is none
     pub advice: String,
 }
 
-/// 利用者に見せる1件。CLI とエディタで同じ内容を使う
+/// One finding to show to the user. The CLI and the editor use the same content
 pub struct Finding {
     pub level: &'static str,
     pub diagnostic: Diagnostic,
     pub places: Vec<Place>,
-    /// 契約が破れるデータの例。なければ空
+    /// Example data that violates the contract. Empty if there is none
     pub example: String,
 }
 
@@ -76,7 +76,7 @@ fn names(p: &Program, r: RelId, cols: &[usize]) -> String {
     cols.iter().map(|c| p.rels[r].cols[*c].name.as_str()).collect::<Vec<_>>().join(", ")
 }
 
-/// 出力の1行が実際には何を表すか
+/// What one output row really represents
 fn unit_text(p: &Program, q: &Query, unit: &RowUnit) -> String {
     let names: Vec<_> = match unit {
         RowUnit::Keys(k) => k.iter().map(|k| format!("`{}`", p.show(q, &q.group_by[*k]))).collect(),
@@ -87,7 +87,7 @@ fn unit_text(p: &Program, q: &Query, unit: &RowUnit) -> String {
     format!("{set}{}", names.join(" and "))
 }
 
-/// 宣言した grain と、実際の1行の意味の違い
+/// How the declared grain differs from what one row really represents
 fn grain_notes(p: &Program, r: RelId, declared: &[usize], e: &Explanation, wrong: bool, has_candidates: bool) -> Vec<String> {
     let Some(q) = p.rels[r].query() else { return vec![] };
     let mut notes = vec![];
@@ -120,7 +120,7 @@ fn grain_notes(p: &Program, r: RelId, declared: &[usize], e: &Explanation, wrong
     notes
 }
 
-/// 行を増やす JOIN の場所と、直し方の案
+/// The JOINs that multiply rows, and suggested fixes
 fn fanouts(p: &Program, r: RelId, e: &Explanation) -> Vec<Place> {
     let Some(q) = p.rels[r].query() else { return vec![] };
     e.fanouts
@@ -196,7 +196,7 @@ pub fn missing_grain(p: &Program, r: RelId, candidates: &[Vec<usize>]) -> Diagno
     .note(candidates_note(p, r, candidates).unwrap_or("found no grain that can be proven".into()))
 }
 
-/// CTE は `モデル.CTE` の形で表示する
+/// A CTE is shown as `model.cte`
 pub fn full_name(p: &Program, r: RelId) -> String {
     for (owner, rel) in p.rels.iter().enumerate() {
         if let Some(k) = rel.union().and_then(|(parts, _)| parts.iter().position(|x| *x == r)) {
@@ -214,7 +214,7 @@ fn is_unproven(o: &Outcome) -> bool {
     matches!(o, Outcome::Unproven(_))
 }
 
-/// 積を丸める方言だけで証明できない契約の説明
+/// Explains a contract that cannot be proven only on dialects that round products
 fn rounding_note(d: &dyn Dialect) -> String {
     format!(
         "this can be proven on dialects with exact products, such as duckdb. {} may round the product of two decimals to {} decimal places, so it cannot be proven there",
@@ -223,7 +223,7 @@ fn rounding_note(d: &dyn Dialect) -> String {
     )
 }
 
-/// 方言ごとの違いを表示する。(未証明があるか, エラーがあるか) を返す
+/// Shows the differences between dialects. Returns (whether any contract is unproven, whether there are errors)
 pub fn compare(p: &Program, dialects: &[&'static dyn Dialect], schema: Option<&str>, files: &[SourceFile]) -> (bool, bool) {
     let (mut unproven, mut failed) = (false, false);
     let mut rows = vec![];
@@ -280,14 +280,14 @@ pub fn compare(p: &Program, dialects: &[&'static dyn Dialect], schema: Option<&s
     (unproven, failed)
 }
 
-/// 一緒に証明するまとまり。`proof` はこの方言での証明、`exact` は積に誤差がないときの証明
+/// What is proven together. `proof` is the proof for this dialect, `exact` the proof with exact products
 pub struct Unit<'a> {
     pub program: &'a Program,
     pub proof: Proof,
     pub exact: Proof,
 }
 
-/// 関数を1つずつ、最後に source とモデルを証明する
+/// Proves each function on its own, and then the sources and models
 pub fn units<'a>(p: &'a Program, d: &dyn Dialect) -> Vec<Unit<'a>> {
     let all = p.functions.iter().map(|f| &f.program).chain([p]);
     all.map(|program| Unit {
@@ -298,7 +298,7 @@ pub fn units<'a>(p: &'a Program, d: &dyn Dialect) -> Vec<Unit<'a>> {
     .collect()
 }
 
-/// 契約の一覧と問題点を表示する。`list` が偽なら、未証明がないときは一覧を省く
+/// Shows the list of contracts and the problems. If `list` is false, leaves out the list unless something is unproven
 pub fn print(units: &[Unit], d: &dyn Dialect, files: &[SourceFile], list: bool) -> Summary {
     let mut s = Summary::default();
     let list = list || units.iter().any(|u| u.proof.outcomes.iter().flatten().any(is_unproven));
@@ -321,7 +321,7 @@ pub fn print(units: &[Unit], d: &dyn Dialect, files: &[SourceFile], list: bool) 
 }
 
 fn print_claims(p: &Program, proof: &Proof, s: &mut Summary, list: bool) {
-    // 数えるのは、表示しないときも同じ
+    // Counting is the same even if the list is not shown
     macro_rules! say {
         ($($t:tt)*) => { if list { println!($($t)*) } };
     }
@@ -362,7 +362,7 @@ fn print_claims(p: &Program, proof: &Proof, s: &mut Summary, list: bool) {
     }
 }
 
-/// 証明できなかった契約と、`case` の漏れ、並び順の同点
+/// Unproven contracts, gaps in `case` and ties in orders
 pub fn findings(p: &Program, proof: &Proof, exact: &Proof, d: &dyn Dialect) -> Vec<Finding> {
     let mut out = vec![];
     for (r, rel) in p.rels.iter().enumerate() {
@@ -468,7 +468,7 @@ fn example(p: &Program, r: RelId, c: &Claim, ce: &Counterexample) -> String {
         render::table(&h, &rows)
     };
     let mut s = String::from("  example data that breaks the contract:\n");
-    // 引数のない関数には、示す表がない
+    // A function without parameters has no table to show
     for (t, rows) in ce.sources.iter().filter(|(t, _)| !p.rels[*t].cols.is_empty()) {
         s += &format!("\n  {}\n{}\n", p.rels[*t].name, show(*t, rows));
     }

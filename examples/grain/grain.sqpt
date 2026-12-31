@@ -1,4 +1,4 @@
--- grain の宣言と実際が違う例: 1注文1行のつもりが、支払いの数だけ行が増える
+-- The declared grain is wrong: it says one row per order, but there is one row per payment
 source orders from raw.orders (
   order_id int not null,
   amount   int not null

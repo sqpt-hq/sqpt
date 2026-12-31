@@ -1,4 +1,4 @@
--- テーブルとして保存する: 重い集計は materialized にして、読むたびに計算し直さないようにする
+-- Saving as a table: make a slow aggregate materialized, so that it is not calculated again on each read
 source orders from raw.orders (
   order_id   int not null,
   ordered_on date not null,
@@ -15,7 +15,7 @@ select ordered_on, sum(amount) as total
 from orders
 group by ordered_on;
 
--- ビューからも、ほかのモデルと同じように参照できる
+-- Views can refer to it like any other model
 model busy_days
 grain ordered_on
 ensures total >= 100000

@@ -1,4 +1,4 @@
-//! 名前解決と型検査。
+//! Name resolution and type checking.
 
 use crate::ir::*;
 use sqpt_syntax::ast::{self, BinOp, ExprKind, Item, Type};
@@ -6,7 +6,7 @@ use sqpt_syntax::{Diagnostic, Result, Span};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
-/// 全ファイルの宣言を解決し、依存順に並べる。
+/// Resolves the declarations of all files and puts them in dependency order.
 pub fn resolve(items: Vec<Item>) -> std::result::Result<Program, Vec<Diagnostic>> {
     let mut errors = vec![];
     let mut names: HashMap<String, usize> = HashMap::new();
@@ -18,7 +18,7 @@ pub fn resolve(items: Vec<Item>) -> std::result::Result<Program, Vec<Diagnostic>
             names.insert(n.name.clone(), i);
         }
     }
-    // 引用符なしの実テーブル名。CTE やビューの名前と重なると、別の表を読んでしまう
+    // Table names without a schema. If a CTE or view had the same name, the SQL would read the wrong table
     let bare: HashSet<String> = items
         .iter()
         .filter_map(|it| match it {
@@ -28,7 +28,7 @@ pub fn resolve(items: Vec<Item>) -> std::result::Result<Program, Vec<Diagnostic>
         .collect();
     for it in &items {
         let Item::Model(m) = it else { continue };
-        // スキーマまで書かれた実テーブルとの衝突は、方言と出力先で決まるので dialect::check で調べる
+        // Conflicts with tables that have a schema depend on the dialect and the destination, so dialect::check looks for them
         if bare.contains(&m.name.name) {
             errors.push(Diagnostic::new(
                 m.name.span,
@@ -62,7 +62,7 @@ pub fn resolve(items: Vec<Item>) -> std::result::Result<Program, Vec<Diagnostic>
     };
     b.functions();
     if !b.errors.is_empty() {
-        // 関数が決まらないと、使う側の型も決まらない
+        // Without the functions, the types where they are used are unknown
         return Err(b.errors);
     }
     for i in 0..items.len() {
@@ -86,9 +86,9 @@ fn item_name(it: &Item) -> &ast::Ident {
     }
 }
 
-/// 定義の確認が済んだ関数
+/// A function whose definition has been checked
 struct Def {
-    /// `Program::functions` の番号
+    /// An index into `Program::functions`
     index: usize,
     params: Vec<(String, Type)>,
     body: ast::Expr,
@@ -100,7 +100,7 @@ struct Fns {
     calls: RefCell<Vec<(Span, usize)>>,
 }
 
-/// SELECT の出力の列。型が None なら `null` だけの列
+/// An output column of a SELECT. If the type is None, the column is only `null`
 struct Output {
     name: String,
     ty: Option<Type>,
@@ -112,7 +112,7 @@ fn null_only(span: Span) -> Diagnostic {
         .note("to test for NULL, write `is null`")
 }
 
-/// SELECT 全体のうち、先頭の `select` だけの位置
+/// The position of the first `select` keyword instead of the whole SELECT
 fn keyword(select: Span) -> Span {
     Span {
         end: select.start + "select".len(),
@@ -120,7 +120,7 @@ fn keyword(select: Span) -> Span {
     }
 }
 
-/// 展開した計算式の大きさの上限。何重にも呼び出すと、急に大きくなる
+/// The size limit for expanded calculations. Nested calls can make them grow very quickly
 const MAX_SIZE: usize = 2000;
 const MAX_DEPTH: usize = 100;
 
@@ -129,7 +129,7 @@ fn size(e: &Expr) -> (usize, usize) {
     (n + 1, d + 1)
 }
 
-/// この型の値を、`to` 型の引数や結果として使えるか
+/// Whether a value of this type can be a parameter or result of type `to`
 fn assignable(from: Type, to: Type) -> bool {
     let rank = |t| match t {
         Type::Int => 0,
@@ -139,7 +139,7 @@ fn assignable(from: Type, to: Type) -> bool {
     from == to || (from.is_numeric() && to.is_numeric() && rank(from) <= rank(to))
 }
 
-/// 呼び出している関数の名前
+/// The names of the called functions
 fn called<'e>(e: &'e ast::Expr, out: &mut Vec<&'e ast::Ident>) {
     if let ExprKind::Call { name, .. } = &e.kind {
         out.push(name);
@@ -166,12 +166,12 @@ struct Builder<'a> {
 }
 
 impl Builder<'_> {
-    /// すべての関数を、呼び出される側から順に確かめる
+    /// Checks all functions, starting with those that are called by others
     fn functions(&mut self) {
         for i in 0..self.items.len() {
             self.function_after_callees(i);
         }
-        // 表の参照を調べる前に、循環の検出に使った印を消す
+        // Clear the marks of the cycle detection before checking table references
         let items = self.items;
         for (s, it) in self.state.iter_mut().zip(items) {
             *s = if matches!(it, Item::Function(_)) {
@@ -216,7 +216,7 @@ impl Builder<'_> {
                 continue;
             }
             self.function_after_callees(j);
-            // 呼び出す関数が失敗していれば、同じ原因のエラーを重ねない
+            // If a called function failed, do not report another error with the same cause
             ok &= self.state[j] != State::Failed;
         }
         self.path.pop();
@@ -376,7 +376,7 @@ impl Builder<'_> {
         };
     }
 
-    /// 名前から参照先を探す。参照先が既に失敗していれば Err(None)（同じ原因のエラーを重ねない）
+    /// Finds what a name refers to. Err(None) if that already failed, to avoid another error with the same cause
     fn lookup(&mut self, n: &ast::Ident, ctes: &[RelId]) -> std::result::Result<RelId, Option<Diagnostic>> {
         if let Some(c) = ctes.iter().find(|c| self.program.rels[**c].name == n.name) {
             return Ok(*c);
@@ -498,7 +498,7 @@ impl Builder<'_> {
         for s in &b.selects {
             selects.push(self.select(s, ctes)?);
         }
-        // 列は順番で対応する。名前の違いは、順番の間違いであることが多い
+        // Columns are matched by position. Different names often mean a wrong order
         let first = &selects[0].1;
         for (k, (_, cols)) in selects.iter().enumerate().skip(1) {
             if cols.len() != first.len() {
@@ -555,7 +555,7 @@ impl Builder<'_> {
         for (k, ((query, cols), s)) in selects.into_iter().zip(&b.selects).enumerate() {
             let cols = cols.into_iter().zip(&out).map(|(c, o)| Col {
                 name: c.name,
-                // `null` だけの列は、つないだ列の型にする
+                // A column that is only `null` gets the type of the combined column
                 ty: c.ty.unwrap_or(o.ty),
             });
             parts.push(self.push(Rel {
@@ -624,7 +624,7 @@ impl Builder<'_> {
         for it in &s.items {
             let (e, ty) = match &it.expr.kind {
                 ExprKind::RowNumber { partition, order } => (scope.row_number(partition, order)?, Some(Type::Int)),
-                // 型は、union でつなぐ相手から決まることがある
+                // The type may come from the other SELECTs in a union
                 ExprKind::Null => (Expr::Null, None),
                 _ => scope.typed(&it.expr).map(|(e, t)| (e, Some(t)))?,
             };
@@ -730,7 +730,7 @@ impl Builder<'_> {
         if let ExprKind::Binary(BinOp::Eq, a, b) = &e.kind
             && let (Some(l), Some(r)) = (sum_of(a), sum_of(b))
         {
-            // 参照元は `表.列`、出力は表の名前なし。左右どちらに書いてもよい
+            // The source is written `table.column`, the output without a table name. They can be on either side
             let (out, base) = if l.0.is_none() { (l, r) } else { (r, l) };
             let (None, Some(t)) = (out.0, base.0) else {
                 return Err(Some(Diagnostic::new(
@@ -781,14 +781,14 @@ impl Builder<'_> {
     }
 }
 
-/// 証明できる形の契約に分類する
+/// Classifies a contract into the forms that can be proven
 fn classify(x: &Expr, cols: &[Col]) -> Option<ClaimKind> {
     match x {
         Expr::IsNull(e, true) => match &**e {
             Expr::Col(_, c) => Some(ClaimKind::NotNull(*c)),
             _ => None,
         },
-        // 未設定を許す形。左右どちらに書いてもよい
+        // The form that allows NULL. The two parts can be in either order
         Expr::Bin(BinOp::Or, a, b) => {
             let (null, cmp) = if matches!(**a, Expr::IsNull(..)) { (a, b) } else { (b, a) };
             let Expr::IsNull(n, false) = &**null else { return None };
@@ -808,7 +808,7 @@ fn classify(x: &Expr, cols: &[Col]) -> Option<ClaimKind> {
             }),
             _ => None,
         },
-        // 数値以外の `=` は、候補が1つの `in` と同じ
+        // `=` on values other than numbers is the same as `in` with one value
         Expr::Bin(BinOp::Eq, a, b) if matches!(**b, Expr::Str(_) | Expr::Date(_) | Expr::Bool(_)) => match **a {
             Expr::Col(_, col) => Some(ClaimKind::OneOf {
                 col,
@@ -879,7 +879,7 @@ fn columns(names: &[ast::Ident], cols: &[Col]) -> Result<Vec<usize>> {
     Ok(v)
 }
 
-/// GROUP BY のキーでも集計でもない列を探す
+/// Finds a column that is neither a GROUP BY key nor aggregated
 fn ungrouped(e: &Expr, keys: &[Expr]) -> Option<(usize, usize)> {
     if keys.contains(e) || matches!(e, Expr::Agg(..)) {
         return None;
@@ -927,7 +927,7 @@ fn no_agg(e: &ast::Expr, place: &str) -> Result<()> {
 struct Scope<'a> {
     tables: Vec<(String, &'a [Col])>,
     fns: &'a Fns,
-    /// 関数を展開しているときの、引数の名前と値。このときは表の列を参照しない
+    /// The parameter names and values while expanding a function. Table columns are not visible then
     args: Option<Vec<(&'a str, Expr, Type)>>,
 }
 
@@ -942,7 +942,7 @@ fn check_size(e: &Expr, span: Span) -> Result<()> {
     Ok(())
 }
 
-// Vec<Col> への参照をそのまま渡せるようにする
+// Lets a reference to Vec<Col> be passed directly
 impl<'a> Scope<'a> {
     fn boolean(&self, e: &ast::Expr, place: &str) -> Result<(Expr, Type)> {
         let (x, t) = self.typed(e)?;
@@ -955,7 +955,7 @@ impl<'a> Scope<'a> {
         Ok((x, t))
     }
 
-    /// 型が決まる式。NULL だけの式はエラー
+    /// An expression with a known type. An expression that is only NULL is an error
     fn typed(&self, e: &ast::Expr) -> Result<(Expr, Type)> {
         match self.expr(e)? {
             (x, Some(t)) => Ok((x, t)),
@@ -1029,7 +1029,7 @@ impl<'a> Scope<'a> {
         Ok((v, ty))
     }
 
-    /// 関数の呼び出しを展開する。再帰が深くなるので、`expr` のスタックを小さく保つために分けてある
+    /// Expands a function call. Separate from `expr` to keep its stack frame small, because the recursion is deep
     fn call(&self, span: Span, name: &ast::Ident, args: &[ast::Expr]) -> Result<(Expr, Option<Type>)> {
         let Some(f) = self.fns.defs.get(&name.name) else {
             let mut known: Vec<&str> = self.fns.defs.keys().map(String::as_str).collect();
@@ -1058,7 +1058,7 @@ impl<'a> Scope<'a> {
             values.push((param.as_str(), x, t));
         }
         self.fns.calls.borrow_mut().push((name.span, f.index));
-        // 引数の値を当てはめて、計算式をもう一度たどる。型は実際の引数から決め直す
+        // Put in the arguments and go through the calculation again. Types are decided again from the arguments
         let inner = Scope {
             tables: vec![],
             fns: self.fns,
@@ -1175,7 +1175,7 @@ impl<'a> Scope<'a> {
                 let last = if else_.is_some() {
                     v.pop().map(b)
                 } else if self.args.is_some() {
-                    // 漏れの警告は、関数の定義で1回だけ出す
+                    // The warning about gaps is given only once, at the definition of the function
                     Some(b(Expr::Null))
                 } else {
                     None

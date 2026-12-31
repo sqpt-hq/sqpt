@@ -8,7 +8,7 @@ on:
 permissions:
   contents: read
 
-# 同じ PR に続けてプッシュしたら、古い方は止める
+# A new push to the same PR stops the older run
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -19,7 +19,7 @@ env:
 
 defaults:
   run:
-    # パイプの途中の失敗も失敗にする
+    # Fail if any command in a pipe fails
     shell: bash
 
 jobs:
@@ -38,7 +38,7 @@ jobs:
           key: test-${{ runner.os }}-${{ env.RUST_VERSION }}-${{ hashFiles('Cargo.lock') }}
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --all-targets -- -D warnings
-      # `sqpt run` と `sqpt show` の試験で使う
+      # Used by the tests of `sqpt run` and `sqpt show`
       - name: Install the duckdb command
         run: |
           curl -fsSL -o "$RUNNER_TEMP/duckdb.tar.gz" "https://github.com/duckdb/duckdb/releases/download/v$DUCKDB_VERSION/duckdb-cli-linux-amd64.tar.gz"
@@ -49,7 +49,7 @@ jobs:
         env:
           DUCKDB_VERSION: "2.0.1"
           DUCKDB_SHA256: b676268be4d39e4e41a904442c9796c9914e645cc085c7505f048f2c992b5eca
-      # 実行用マシンに最初から入っている PostgreSQL を使う。`psql` での試験が、同じ名前のデータベースに接続する
+      # Uses the PostgreSQL that comes with the runner. The tests connect with `psql` to the database of the same name
       - name: Start PostgreSQL
         run: |
           sudo systemctl start postgresql.service
@@ -77,9 +77,9 @@ jobs:
             target
           key: random-${{ runner.os }}-${{ env.RUST_VERSION }}-${{ hashFiles('Cargo.lock') }}
       - run: npm ci --ignore-scripts --prefix crates/testing/postgres
-      # DuckDB はビルドせず、作り済みのものを使う
+      # Uses a prebuilt DuckDB instead of building it
       - run: cargo build --locked --release -p sqpt-testing --no-default-features
-      # 種は実行のたびに変える。失敗したら、表示された種を使って手元で再現できる
+      # The seed changes on each run. If a test fails, use the seed in the log to reproduce it locally
       - name: Random tests (DuckDB)
         run: cargo run --locked --release -p sqpt-testing --no-default-features -- random 3000 ${{ github.run_number }}
       - name: Fault tests

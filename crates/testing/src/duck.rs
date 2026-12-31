@@ -1,4 +1,4 @@
-//! 出力した SQL を DuckDB で実行し、評価器の結果と照合する。
+//! Runs the generated SQL on DuckDB and compares it with the evaluator.
 
 use crate::sql::{create_tables, insert_rows, owners};
 use duckdb::Connection;
@@ -13,13 +13,13 @@ pub struct Duck {
     c: Connection,
 }
 
-/// DuckDB の文字列表現と評価器の値が同じか
+/// Whether the text from DuckDB and the value of the evaluator are the same
 fn same(v: &Value, s: &Option<String>) -> bool {
     match (v, s) {
         (Value::Null, None) => true,
         (Value::Null, _) | (_, None) => false,
         (Value::Num(d), Some(s)) => {
-            // 末尾の0の数だけが違ってよい
+            // Only the number of trailing zeros may differ
             let t = if s.contains('.') {
                 s.trim_end_matches('0').trim_end_matches('.')
             } else {
@@ -44,18 +44,18 @@ fn emitter(p: &Program) -> Emitter<'_> {
     }
 }
 
-/// DuckDB の内部のエラー（SQL の誤りや、結果の違いではない）
+/// An internal error in DuckDB, not wrong SQL or a different result
 pub fn is_internal_error(e: &str) -> bool {
     e.starts_with("INTERNAL Error") || e.starts_with("Invalid Error: unordered_map")
 }
 
 impl Duck {
-    /// `optimize` が偽なら、最適化をすべて切る
+    /// If `optimize` is false, turns off all optimizers
     pub fn new(optimize: bool) -> Duck {
         let c = Connection::open_in_memory().expect("open DuckDB");
-        // DuckDB 2.0.1 は、結合した後の sum を HAVING などで絞ると、この最適化が誤って行を消すことがある。
-        // common_subplan は、同じ表を2回結合したときに集計の値を変えることがある。
-        // 小さな例は docs/duckdb-sum-statistics.sql と docs/duckdb-common-subplan.sql。直った版に上げたら、この設定を外す
+        // In DuckDB 2.0.1, this optimizer can wrongly remove rows when HAVING and the like filter on a sum after a join.
+        // common_subplan can change the value of an aggregate when the same table is joined twice.
+        // Small examples are in docs/duckdb-sum-statistics.sql and docs/duckdb-common-subplan.sql. Remove this setting after updating to a fixed version
         c.execute_batch("set threads = 1; set disabled_optimizers = 'statistics_propagation,common_subplan'; create schema raw;")
             .unwrap();
         if !optimize {
@@ -65,7 +65,7 @@ impl Duck {
     }
 
     pub fn setup(&mut self, p: &Program) {
-        // 前の件のモデルを消す。同じ名前でも、ビューとテーブルの間は置き換えられない
+        // Drop the models of the previous program. Even with the same name, a view cannot replace a table or the other way round
         let old = "select 'drop view \"' || view_name || '\"' from duckdb_views() where not internal and schema_name = 'main'
             union all select 'drop table \"' || table_name || '\"' from duckdb_tables() where not internal and schema_name = 'main'";
         let mut sql: String = self
@@ -94,9 +94,9 @@ impl Duck {
         run().map_err(|e| format!("{e}\n{sql}"))
     }
 
-    /// 全モデルの結果、全契約のテスト SQL、source の前提のテスト SQL を照合する
-    /// 並び順が同点になりうる表は、どちらの結果も正しいので照合しない
-    /// `percent` は、契約のテスト SQL を照合する割合（判定そのものは評価器が全件を確かめる）
+    /// Compares the results of all models, the test SQL of all contracts, and the test SQL of the source declarations
+    /// Tables whose order can have ties are not compared, because either result is correct
+    /// `percent` is the share of contracts whose test SQL is compared (the evaluator itself checks all contracts)
     pub fn compare(&self, p: &Program, db: &Db, proof: &Proof, percent: usize, rng: &mut Rng) -> Result<u64, String> {
         let mut n = 0;
         let e = emitter(p);
@@ -120,7 +120,7 @@ impl Duck {
             if matches!(rel.kind, RelKind::Model { .. }) {
                 let cols: Vec<_> = rel.cols.iter().map(|c| format!("{}::varchar", e.d.ident(&c.name))).collect();
                 let mut from = vec![e.physical(r)];
-                // `sqpt show` が使う、ビューを使わない計算
+                // The calculation without views that `sqpt show` uses
                 if rng.chance(percent) {
                     from.push(format!("(\n{}\n) as t", e.calculation_sql(r)));
                 }
@@ -141,7 +141,7 @@ impl Duck {
                 }
             }
             for c in &rel.claims {
-                // 参照元との合計の比較は、参照元も同点がないときだけ
+                // Compare the total with the source table only if that has no ties either
                 let other = if let ClaimKind::SumEq(_, t, _) = c.kind {
                     proof.stable(t)
                 } else {

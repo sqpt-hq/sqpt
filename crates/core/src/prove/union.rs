@@ -1,7 +1,7 @@
-//! `union` でつないだ結果の証明。
+//! Proofs about the result of a `union`.
 //!
-//! 1行ごとの契約は、つなぐ SELECT のすべてで成り立てばよい。
-//! grain は、それぞれの SELECT の中で行が決まることに加えて、別の SELECT の行と重ならないことが必要になる。
+//! A contract on single rows must hold in every SELECT.
+//! For a grain, each SELECT must determine its rows, and rows of different SELECTs must not have the same key.
 
 use super::*;
 
@@ -11,7 +11,7 @@ pub(super) struct Union<'a> {
     all: bool,
     fault: Fault,
     provers: Vec<Prover<'a>>,
-    /// つなぐ SELECT ごとの事実
+    /// The facts about each SELECT
     facts: Vec<&'a Facts>,
 }
 
@@ -33,7 +33,7 @@ impl<'a> Union<'a> {
         let every = |f: &dyn Fn(&Facts) -> Option<Deps>| self.facts.iter().try_fold(Deps::new(), |d, x| Some(&d | &f(x)?));
         let column = |i: usize| {
             let parts = || self.facts.iter().map(|f| &f.cols[i]);
-            // 浮動小数の列に decimal の値をつなぐと、値が変換で変わりうる
+            // Combining decimal values into a floating-point column can change them
             let float = self.cols[i].ty == Type::Float;
             ColFacts {
                 not_null: every(&|f| f.cols[i].not_null.clone()),
@@ -58,7 +58,7 @@ impl<'a> Union<'a> {
         }
     }
 
-    /// `a` の SELECT の値の候補が、`b` の SELECT の値になりえないか
+    /// Whether no possible value in SELECT `a` can be a value in SELECT `b`
     fn excluded(&self, c: usize, a: usize, b: usize) -> Option<Deps> {
         let (a, b) = (&self.provers[a], &self.provers[b]);
         let (values, mut deps) = a.domain(&a.q.items[c])?;
@@ -73,7 +73,7 @@ impl<'a> Union<'a> {
         Some(deps)
     }
 
-    /// 2つの SELECT で、列の値が同じになることがないか
+    /// Whether the column never has the same value in both SELECTs
     fn apart(&self, c: usize, a: usize, b: usize) -> Option<Deps> {
         if self.cols[c].ty == Type::Float {
             return None;
@@ -84,7 +84,7 @@ impl<'a> Union<'a> {
         let before = |r: &Range, s: &Range| matches!((r.hi, s.lo), (Some((h, m)), Some((l, n))) if h < l || (h == l && (m || n)));
         let ranges = (r.empty || s.empty || before(&r, &s) || before(&s, &r)).then(|| &r.deps | &s.deps);
         let values = better(better(self.excluded(c, a, b), self.excluded(c, b, a)), ranges)?;
-        // grain では、NULL どうしも同じ値とみなす
+        // In a grain, two NULLs count as the same value
         let one_not_null = match better(p.non_null(x), q.non_null(y)) {
             None if self.fault == Fault::UnionOverlapIgnoresNull => Deps::new(),
             d => d?,
@@ -93,14 +93,14 @@ impl<'a> Union<'a> {
     }
 
     pub fn grain(&self, cols: &[usize]) -> Result<Deps, Vec<String>> {
-        // 重複を除いた結果では、すべての列の組が行を決める
+        // Without duplicates, all columns together determine the row
         if !self.all && (0..self.cols.len()).all(|c| cols.contains(&c)) {
             return Ok(Deps::new());
         }
         let mut deps = Deps::new();
         let mut why = vec![];
         for (k, p) in self.provers.iter().enumerate() {
-            // 重複を除くなら、出力の列がすべて決まるだけでもよい
+            // If duplicates are removed, it is enough to determine all output columns
             let outputs = if self.all { None } else { p.decides_outputs(cols) };
             match better(p.grain(cols), outputs) {
                 Some(d) => deps.extend(d),
@@ -138,7 +138,7 @@ impl<'a> Union<'a> {
         why.into_iter().map(|w| format!("SELECT {}: {w}", k + 1)).collect()
     }
 
-    /// 浮動小数の列に、ほかの型の値をつないでいるか。つなぐと値が変わりうるので、大小を元の値で確かめられない
+    /// Whether other types are combined into a floating-point column. This can change the values, so comparisons cannot be checked on the original ones
     fn converted(&self, c: usize) -> bool {
         self.cols[c].ty == Type::Float
             && self.provers.iter().any(|p| {

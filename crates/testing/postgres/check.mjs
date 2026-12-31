@@ -1,4 +1,4 @@
-// `sqpt-testing export` の出力を読み、PostgreSQL（PGlite）で実行して期待値と照合する。
+// Reads the output of `sqpt-testing export`, runs it on PostgreSQL (PGlite) and compares the results.
 import { PGlite } from '@electric-sql/pglite'
 import { createInterface } from 'node:readline'
 
@@ -8,7 +8,7 @@ await db.exec('create schema raw')
 const same = (want, got) => {
   if (want === null || got === null) return want === got
   const [kind, v] = want
-  // 数は、整数部と、末尾の0を除いた小数部で比べる
+  // Compare numbers by the integer part and the fraction without trailing zeros
   if (kind === 'n') return v === (got.includes('.') ? got.replace(/\.?0+$/, '') : got)
   if (kind === 'f') return Math.abs(Number(v) - Number(got)) <= 1e-9 * Math.max(1, Math.abs(Number(v)))
   return v === got
@@ -31,7 +31,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   cases++
   let sql = c.setup
   try {
-    // 前の件のモデルを消す。同じ名前でも、ビューとテーブルの間は置き換えられない
+    // Drop the models of the previous program. Even with the same name, a view cannot replace a table or the other way round
     await db.exec('rollback; drop schema public cascade; create schema public')
     await db.exec(sql)
     for (const d of c.data) {
@@ -49,5 +49,5 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
 }
 console.log(`PostgreSQL: generated programs: ${cases}, queries compared: ${queries}, problems: ${failures}`)
-// 1件も読めていないときも失敗にする
+// Also fail if nothing was read
 process.exit(cases === 0 || failures ? 1 : 0)

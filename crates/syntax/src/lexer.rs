@@ -2,7 +2,7 @@ use crate::{Diagnostic, Result, Span};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Tok {
-    /// ASCII を小文字に揃えた単語（予約語を含む）
+    /// A word with its ASCII letters in lower case (includes reserved words)
     Word(String),
     Number(String),
     Str(String),

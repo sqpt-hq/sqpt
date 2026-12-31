@@ -1,7 +1,7 @@
-//! 証明器。
+//! The prover.
 //!
-//! 最重要の性質は健全性: 「証明済み」とした契約は、前提を満たすどのデータでも破れてはならない。
-//! 迷ったら未証明にする。前提にしてよいのは、source の宣言、証明済みの契約、`tested` の契約だけ。
+//! Soundness matters most: a contract reported as proven must hold on any data that satisfies the assumptions.
+//! When in doubt, report it as unproven. Only source declarations, proven contracts and `tested` contracts may be assumed.
 
 mod explain;
 mod rows;
@@ -21,87 +21,87 @@ use values::Domain;
 pub use values::Gap;
 pub use window::Tie;
 
-/// 証明が頼っている `tested` の契約（表, 契約の番号）。空なら無条件の証明。
+/// The `tested` contracts that a proof relies on (table, contract index). If empty, the proof is unconditional.
 pub type Deps = BTreeSet<(RelId, usize)>;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Outcome {
     Proven(Deps),
-    /// `tested`: 実行時テストに回す
+    /// `tested`: checked by a test at run time
     Tested,
-    /// 未証明。理由つき
+    /// Unproven, with the reasons
     Unproven(Vec<String>),
 }
 
-/// 壊す試験で証明器に入れる誤り。通常は `None`。
+/// Errors that the fault tests put into the prover. Normally `None`.
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fault {
     None,
-    /// LEFT JOIN の ON の等式を INNER JOIN と同じ双方向の従属関係にする
+    /// Treats an equation in the ON of a LEFT JOIN as a dependency in both directions, as for an INNER JOIN
     LeftOnAsInner,
-    /// LEFT JOIN の右側の NOT NULL をそのまま使う
+    /// Uses NOT NULL of the right side of a LEFT JOIN as it is
     LeftKeepsNotNull,
-    /// LEFT JOIN の右側の grain を、NULL の実在行を考えずに使う
+    /// Uses the grain of the right side of a LEFT JOIN without considering real rows where it is NULL
     LeftGrainIgnoresNull,
-    /// ON の等式が右側の grain の一部しか含まなくてもよいとする
+    /// Accepts ON equations that cover only part of the grain of the right side
     LeftPartialGrain,
-    /// ON の等式に現れる左側の列だけで右側の行が決まるとする
+    /// Assumes that the left columns in the ON equations alone determine the right row
     LeftOnlyEquatedColumns,
-    /// `b.id = b.k` のような右側同士の等式も数える
+    /// Also counts equations between columns of the right side, such as `b.id = b.k`
     LeftRightToRight,
-    /// `or` の中の等式を使う
+    /// Uses equations inside `or`
     EqualityInsideOr,
-    /// GROUP BY のキーが1つでも決まればよいとする
+    /// Accepts it if any one of the GROUP BY keys is determined
     AnyGroupKey,
-    /// DISTINCT の出力が1つでも決まればよいとする
+    /// Accepts it if any one of the outputs of DISTINCT is determined
     AnyDistinctColumn,
-    /// sum の下限を負でも引き継ぐ
+    /// Keeps the lower bound for a sum even if it is negative
     SumKeepsNegativeBound,
-    /// GROUP BY のない集計も NOT NULL とする
+    /// Treats aggregates without GROUP BY as NOT NULL
     GlobalAggregateNotNull,
-    /// count の下限を常に1とする
+    /// Assumes that count is always at least 1
     CountAtLeastOne,
-    /// else のない case も NOT NULL とする
+    /// Treats a case without else as NOT NULL
     CaseIgnoresMissingElse,
-    /// 合計の保存で WHERE / HAVING を無視する
+    /// Ignores WHERE / HAVING when comparing totals
     SumIgnoresFilter,
-    /// 合計の保存で INNER JOIN を無視する
+    /// Ignores INNER JOIN when comparing totals
     SumIgnoresInnerJoin,
-    /// 合計の保存で LEFT JOIN による行の増加を無視する
+    /// Ignores rows multiplied by a LEFT JOIN when comparing totals
     SumIgnoresFanout,
-    /// 合計の保存で DISTINCT を無視する
+    /// Ignores DISTINCT when comparing totals
     SumIgnoresDistinct,
-    /// decimal 同士の積が丸められることを無視する
+    /// Ignores that the product of two decimals may be rounded
     IgnoresRounding,
-    /// 前の分岐の条件が真でないことを、偽とみなす（NULL を忘れる）
+    /// Treats earlier conditions that are not true as false (forgets NULL)
     NotTrueMeansFalse,
-    /// LEFT JOIN の右側にも、上流の1行ごとの契約を当てはめる
+    /// Applies upstream contracts on single rows to the right side of a LEFT JOIN
     LeftKeepsRowContracts,
-    /// case と coalesce の最初の分岐だけを確かめる
+    /// Checks only the first branch of case and coalesce
     FirstBranchOnly,
-    /// GROUP BY のキーの式の中の分岐を、グループ全体で共通とみなす
+    /// Assumes that a branch inside a GROUP BY key is the same for the whole group
     SplitsGroupKeys,
-    /// 比較の契約で NULL を合格とみなす
+    /// Accepts NULL in comparison contracts
     ComparisonIgnoresNull,
-    /// `case` の条件が候補をすべて含んでいれば、NULL の行も含めて漏れがないとみなす
+    /// Assumes that a `case` that covers all possible values also covers rows with NULL
     CoverageIgnoresNull,
-    /// PARTITION BY のキーを見ずに、番号だけで行が決まるとする
+    /// Assumes that the number alone determines the row, ignoring the PARTITION BY keys
     RowNumberIgnoresPartition,
-    /// 番号を、参照する列だけから決まる値とみなす（同点の行を忘れる）
+    /// Assumes that the referenced columns alone determine the number (forgets ties)
     RowNumberIgnoresTies,
-    /// union でつなぐ SELECT どうしに、同じキーの行がないとみなす
+    /// Assumes that the SELECTs in a union never have rows with the same key
     UnionIgnoresOverlap,
-    /// union でつなぐ SELECT どうしのキーを比べるとき、両方が NULL になることを忘れる
+    /// Forgets that both keys can be NULL when comparing the SELECTs in a union
     UnionOverlapIgnoresNull,
-    /// union でつなぐ SELECT のうち、1つ目だけを確かめる
+    /// Checks only the first SELECT in a union
     UnionFirstOnly,
-    /// 未証明の契約を後続の前提に使う
+    /// Uses unproven contracts as assumptions in later proofs
     UsesUnproven,
 }
 
 impl Proof {
-    /// 同じデータなら、何度実行しても同じ結果になると、無条件に言えるか
+    /// Whether it is certain, without any condition, that running it again on the same data gives the same result
     pub fn stable(&self, r: RelId) -> bool {
         self.facts[r].stable.as_ref().is_some_and(Deps::is_empty)
     }
@@ -142,14 +142,14 @@ impl Fault {
     ];
 }
 
-// ---------------------------------------------------------------- 値の範囲
+// ---------------------------------------------------------------- Ranges of values
 
-/// NULL でないときの値の範囲。境界の bool は「その値を含まない」。
+/// The range of a value when it is not NULL. The bool of a bound means "the bound itself is excluded".
 #[derive(Debug, Clone, PartialEq)]
 struct Range {
     lo: Option<(Dec, bool)>,
     hi: Option<(Dec, bool)>,
-    /// 常に NULL（値がない）
+    /// Always NULL (there is no value)
     empty: bool,
     deps: Deps,
 }
@@ -177,7 +177,7 @@ impl Range {
         }
     }
     fn from_cmp(op: BinOp, v: Dec, int: bool) -> Range {
-        // 整数なら x > 5 は x >= 6
+        // For integers, x > 5 is x >= 6
         let int = int && v.is_int();
         let above = if int {
             v.add(Dec::ONE).map(|v| (v, false))
@@ -208,7 +208,7 @@ impl Range {
         match (a, b) {
             (_, None) => false,
             (None, _) => true,
-            (Some(a), Some(b)) => b > a, // 同じ値なら「含まない」方が狭い
+            (Some(a), Some(b)) => b > a, // For the same value, excluding it is narrower
         }
     }
     fn tighter_hi(a: Option<(Dec, bool)>, b: Option<(Dec, bool)>) -> bool {
@@ -218,7 +218,7 @@ impl Range {
             (Some(a), Some(b)) => b.0 < a.0 || (b.0 == a.0 && b.1 && !a.1),
         }
     }
-    /// 両方の範囲に入る。狭くなったときだけ相手の前提に頼る
+    /// In both ranges. Relies on the assumptions of the other range only if it becomes narrower
     fn meet(&mut self, o: &Range) {
         let mut used = false;
         if Range::tighter_lo(self.lo, o.lo) {
@@ -233,7 +233,7 @@ impl Range {
             self.deps.extend(o.deps.iter().copied());
         }
     }
-    /// どちらかの範囲に入る
+    /// In at least one of the ranges
     fn hull(self, o: Range) -> Range {
         let deps = &self.deps | &o.deps;
         if self.empty {
@@ -277,7 +277,7 @@ impl Range {
         }
     }
     fn mul(self, o: Range) -> Range {
-        // 端どうしの積の最小と最大。無限大は符号で表す（0 × 無限大 は 0）
+        // The minimum and maximum of the products of the bounds. Infinity is represented by its sign (0 × infinity is 0)
         #[derive(PartialEq, PartialOrd, Clone, Copy)]
         enum X {
             NegInf,
@@ -317,19 +317,19 @@ impl Range {
         }
         out
     }
-    /// 値を小数 `scale` 桁に丸めた後の範囲。丸め方が何であっても、値の大小は入れ替わらず、
-    /// その桁で表せる値は変わらない。だから境界を外側の表せる値に広げれば足りる
+    /// The range after rounding to `scale` decimal places. No rounding mode changes the order of values,
+    /// and values with that many places stay the same. So it is enough to move the bounds outward to such values
     fn rounded(mut self, scale: u32) -> Range {
         let widen = |b: (Dec, bool), mode| {
             let v = b.0.round(scale, mode);
-            // 境界を含まなくても、丸めると境界に届くことがある
+            // Even if a bound is excluded, rounding can reach it
             (v, false)
         };
         self.lo = self.lo.map(|b| widen(b, Round::Floor));
         self.hi = self.hi.map(|b| widen(b, Round::Ceil));
         self
     }
-    /// 含まれる整数をすべて並べる。`max` 個を超えるか、限りがなければ None
+    /// Lists all integers in the range. None if there are more than `max` or no limit
     fn integers(&self, max: usize) -> Option<Vec<Expr>> {
         let ((lo, a), (hi, b)) = (self.lo?, self.hi?);
         let mut out = vec![];
@@ -362,30 +362,30 @@ impl Range {
     }
 }
 
-// ---------------------------------------------------------------- 表について使ってよい事実
+// ---------------------------------------------------------------- Facts that may be used about a table
 
-/// 後続の証明で前提にしてよい、表の性質
+/// Properties of a table that later proofs may assume
 #[derive(Debug, Clone, Default)]
 struct Facts {
-    /// すべての行で成り立つ条件。(`implies` の左側, 真である条件, 前提)。列は `Col(0, 列番号)`
+    /// Conditions that hold for every row: (left side of `implies`, condition that is true, assumptions). A column is `Col(0, column index)`
     rows: Vec<(Option<Expr>, Expr, Deps)>,
     grains: Vec<(Vec<usize>, Deps)>,
     cols: Vec<ColFacts>,
-    /// 同じデータなら、何度実行しても同じ結果になるか（浮動小数の丸め誤差は除く）
+    /// Whether running it again on the same data gives the same result (except for floating-point rounding errors)
     stable: Option<Deps>,
 }
 
 #[derive(Debug, Clone)]
 struct ColFacts {
     not_null: Option<Deps>,
-    /// NULL でないときの値の候補
+    /// The possible values when it is not NULL
     domain: Option<Domain>,
     range: Range,
-    /// この列の合計と等しい、参照元の列の合計
+    /// Source columns whose total equals the total of this column
     totals: Vec<((RelId, usize), Deps)>,
 }
 
-/// 短い方（頼る前提が少ない方）を選ぶ
+/// Picks the one that relies on fewer assumptions
 fn better(a: Option<Deps>, b: Option<Deps>) -> Option<Deps> {
     match (a, b) {
         (Some(a), Some(b)) => Some(if b.len() < a.len() { b } else { a }),
@@ -393,19 +393,19 @@ fn better(a: Option<Deps>, b: Option<Deps>) -> Option<Deps> {
     }
 }
 
-// ---------------------------------------------------------------- 関数従属性
+// ---------------------------------------------------------------- Functional dependencies
 
-/// 従属関係に現れる属性
+/// An attribute in a dependency
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum Attr {
     Col(usize, usize),
-    /// 表の行そのもの
+    /// The row of a table itself
     Row(usize),
-    /// GROUP BY のキー
+    /// A GROUP BY key
     Key(usize),
-    /// 出力の列の `row_number()` の、PARTITION BY のキー
+    /// A PARTITION BY key of a `row_number()` in an output column
     Part(usize, usize),
-    /// 出力の列
+    /// An output column
     Out(usize),
 }
 
@@ -416,12 +416,12 @@ struct Fd {
 }
 
 type Closure = HashMap<Attr, Deps>;
-/// 合計が等しい参照元の列と、その根拠
+/// Source columns with an equal total, and what that relies on
 type Totals = Vec<((RelId, usize), Deps)>;
 
 fn closure(start: impl IntoIterator<Item = Attr>, fds: &[Fd]) -> Closure {
     let mut c: Closure = start.into_iter().map(|a| (a, Deps::new())).collect();
-    // 無条件の規則を先に使い切り、`tested` に頼るのは必要なときだけにする
+    // Use up the unconditional rules first, so that `tested` contracts are used only when needed
     for conditional in [false, true] {
         let mut changed = true;
         while changed {
@@ -438,7 +438,7 @@ fn closure(start: impl IntoIterator<Item = Attr>, fds: &[Fd]) -> Closure {
     c
 }
 
-/// 条件が真のときに NULL でありえない部分式
+/// Subexpressions that cannot be NULL when the condition is true
 fn non_null_if_true(e: &Expr) -> HashSet<Expr> {
     match e {
         Expr::Bin(BinOp::And, a, b) => &non_null_if_true(a) | &non_null_if_true(b),
@@ -460,7 +460,7 @@ fn non_null_if_true(e: &Expr) -> HashSet<Expr> {
     }
 }
 
-/// `e` が NULL でなければ NULL でない部分式（`e` 自身を含む）
+/// Subexpressions that are not NULL if `e` is not NULL (including `e` itself)
 fn strict(e: &Expr) -> HashSet<Expr> {
     let mut s = match e {
         Expr::Neg(x) => strict(x),
@@ -471,26 +471,26 @@ fn strict(e: &Expr) -> HashSet<Expr> {
     s
 }
 
-// ---------------------------------------------------------------- クエリの証明
+// ---------------------------------------------------------------- Proofs about a query
 
 #[derive(Clone)]
 struct Prover<'a> {
     p: &'a Program,
     q: &'a Query,
     facts: Vec<&'a Facts>,
-    /// decimal 同士の積が丸められる桁（方言による）
+    /// The scale to which the product of two decimals is rounded (depends on the dialect)
     product_scale: Option<u32>,
     fault: Fault,
-    /// ここから下は、WHERE / INNER JOIN / HAVING、上流の契約、場合分けの仮定からわかること。
-    /// NULL でない式
+    /// From here on: what follows from WHERE / INNER JOIN / HAVING, upstream contracts and the assumed branches.
+    /// Expressions that are not NULL
     not_null: HashMap<Expr, Deps>,
-    /// 必ず NULL の式
+    /// Expressions that are always NULL
     nulls: HashMap<Expr, Deps>,
-    /// 式の範囲
+    /// Ranges of expressions
     ranges: Vec<(Expr, Range)>,
-    /// 値が1つに決まっている式
+    /// Expressions with a single known value
     values: HashMap<Expr, (Expr, Deps)>,
-    /// 真である条件と、真ではない条件
+    /// Conditions that are true, and conditions that are not true
     truths: Vec<(Expr, bool, Deps)>,
     fds: Rc<Vec<Fd>>,
 }
@@ -509,7 +509,7 @@ impl<'a> Prover<'a> {
         s
     }
 
-    /// 結合や WHERE で行を絞る前の、参照先の表からわかることだけを使う
+    /// Uses only what is known from the referenced tables, before joins and WHERE filter the rows
     fn unfiltered(p: &'a Program, q: &'a Query, all: &'a [Facts]) -> Self {
         Prover {
             p,
@@ -534,7 +534,7 @@ impl<'a> Prover<'a> {
         self.q.tables[t].join == Some(JoinKind::Left)
     }
 
-    /// 残ったすべての行で真になる条件（LEFT JOIN の ON は含まない）
+    /// Conditions that are true for all remaining rows (not the ON of a LEFT JOIN)
     fn row_conditions(&self) -> Vec<&'a Expr> {
         let q = self.q;
         q.tables
@@ -546,7 +546,7 @@ impl<'a> Prover<'a> {
             .collect()
     }
 
-    /// 等式の両辺が、従属関係に使えるほど確かに「同じ値」になるか
+    /// Whether both sides of an equation are surely "the same value", so that it can be used as a dependency
     fn exact(&self, a: &Expr, b: &Expr) -> bool {
         let (t, u) = (self.ty(a), self.ty(b));
         t.is_some() && t == u && t != Some(Type::Float)
@@ -557,7 +557,7 @@ impl<'a> Prover<'a> {
         let mut fd = |from: Vec<Attr>, to: Attr, deps: Deps| fds.push(Fd { from, to, deps });
         let col = |e: &Expr| if let Expr::Col(t, c) = e { Some(Attr::Col(*t, *c)) } else { None };
 
-        // 残ったすべての行で成り立つ等式
+        // Equations that hold for all remaining rows
         let mut equalities: Vec<&Expr> = self.row_conditions();
         if self.fault == Fault::LeftOnAsInner {
             equalities.extend(self.q.tables.iter().filter_map(|t| t.on.as_ref()).flat_map(Expr::conjuncts));
@@ -597,7 +597,7 @@ impl<'a> Prover<'a> {
                     fd(key, Attr::Row(t), deps.clone());
                     continue;
                 };
-                // LEFT JOIN: 「相手がない行」は全列 NULL。grain が NULL の実在行と区別できるときだけ使う
+                // LEFT JOIN: a row without a match is all NULL. Use the grain only if this differs from real rows where it is NULL
                 let equated = |c: usize| {
                     on.conjuncts().iter().any(|e| match e {
                         Expr::Bin(BinOp::Eq, a, b) => **a == Expr::Col(t, c) || **b == Expr::Col(t, c),
@@ -610,7 +610,7 @@ impl<'a> Prover<'a> {
                 } else if let Some(d) = not_null {
                     fd(key, Attr::Row(t), deps | &d);
                 }
-                // 等式が grain をすべて「左側の列か定数」に結び付けていれば、左側から相手の行が決まる
+                // If equations bind the whole grain to left columns or constants, the left side determines the matching row
                 let pinned = |c: usize| {
                     on.conjuncts().iter().any(|e| {
                         let Expr::Bin(BinOp::Eq, a, b) = e else { return false };
@@ -647,11 +647,11 @@ impl<'a> Prover<'a> {
             }
         }
 
-        // 参照する列がすべて決まれば、計算した値も決まる
+        // If all referenced columns are determined, so is the calculated value
         let mut computed = |e: &Expr, to: Attr| {
             let cols = e.columns();
             let float = |(t, c): &(usize, usize)| self.p.rels[self.q.tables[*t].rel].cols[*c].ty == Type::Float;
-            // 浮動小数は「等しい」とみなされる値が同じ計算結果になるとは限らない（0 と -0）
+            // Floating-point values that count as equal do not always give the same result (0 and -0)
             let counted = matches!(e, Expr::RowNumber { .. }) && self.fault != Fault::RowNumberIgnoresTies;
             if !e.has_agg() && !counted && (matches!(e, Expr::Col(..)) || !cols.iter().any(float)) {
                 fd(cols.into_iter().map(|(t, c)| Attr::Col(t, c)).collect(), to, Deps::new());
@@ -695,11 +695,11 @@ impl<'a> Prover<'a> {
         want.into_iter().try_fold(Deps::new(), |d, a| Some(&d | c.get(&a)?))
     }
 
-    /// 4.1: 出力の列の組が、出力の行を決めるか
+    /// 4.1: whether a set of output columns determines the output row
     fn grain(&self, cols: &[usize]) -> Option<Deps> {
         let q = self.q;
         if q.is_aggregate() && q.group_by.is_empty() {
-            return Some(Deps::new()); // 高々1行
+            return Some(Deps::new()); // At most one row
         }
         let c = closure(cols.iter().map(|i| Attr::Out(*i)), &self.fds);
         if self.fault == Fault::AnyGroupKey && (0..q.group_by.len()).any(|k| c.contains_key(&Attr::Key(k))) {
@@ -721,7 +721,7 @@ impl<'a> Prover<'a> {
         better(rows, distinct)
     }
 
-    /// 出力の列の組が、ほかの出力の列をすべて決めるか
+    /// Whether a set of output columns determines all other output columns
     fn decides_outputs(&self, cols: &[usize]) -> Option<Deps> {
         let c = closure(cols.iter().map(|i| Attr::Out(*i)), &self.fds);
         Prover::all(&c, (0..self.q.items.len()).map(Attr::Out))
@@ -756,7 +756,7 @@ impl<'a> Prover<'a> {
         out
     }
 
-    /// 利用者に見せる表の名前
+    /// The table name to show to the user
     fn label(&self, t: usize) -> String {
         let table = &self.q.tables[t];
         let name = &self.p.rels[table.rel].name;
@@ -779,7 +779,7 @@ impl<'a> Prover<'a> {
         }
     }
 
-    /// 4.2: NULL でありえないか
+    /// 4.2: whether it cannot be NULL
     fn non_null(&self, e: &Expr) -> Option<Deps> {
         if let Some(d) = self.not_null.get(e) {
             return Some(d.clone());
@@ -801,15 +801,15 @@ impl<'a> Prover<'a> {
                 })
             }
             Expr::Agg(AggFunc::Count, ..) | Expr::RowNumber { .. } => Some(Deps::new()),
-            // GROUP BY がなければ、0行のとき NULL になる
+            // Without GROUP BY, it is NULL when there are 0 rows
             Expr::Agg(..) if self.q.group_by.is_empty() && self.fault != Fault::GlobalAggregateNotNull => None,
             Expr::Agg(_, _, a) => self.non_null(a.as_ref()?),
         }
     }
 
-    /// 4.3: NULL でないときの値の範囲
+    /// 4.3: the range of the value when it is not NULL
     fn range(&self, e: &Expr) -> Range {
-        // 浮動小数は丸め誤差があるので範囲を主張しない
+        // No claims about ranges of floating-point values, because of rounding errors
         if !matches!(self.ty(e), Some(Type::Int | Type::Decimal)) {
             return Range {
                 empty: *e == Expr::Null,
@@ -847,7 +847,7 @@ impl<'a> Prover<'a> {
                 r
             }
             Expr::Agg(AggFunc::Count, _, a) => {
-                // グループには1行以上ある。数える値が NULL でなければ1以上
+                // A group has at least one row, so the count is at least 1 if the counted value is not NULL
                 let one = if self.fault == Fault::CountAtLeastOne {
                     Some(Deps::new())
                 } else if self.q.group_by.is_empty() {
@@ -885,7 +885,7 @@ impl<'a> Prover<'a> {
         r
     }
 
-    /// 4.4: 出力の列の合計と等しい、参照元の列の合計
+    /// 4.4: source columns whose total equals the total of an output column
     fn totals(&self, i: usize) -> (Totals, Vec<String>) {
         let q = self.q;
         let mut why = vec![];
@@ -1010,17 +1010,17 @@ fn range_text(r: &Range) -> String {
     }
 }
 
-// ---------------------------------------------------------------- 全体
+// ---------------------------------------------------------------- The whole program
 
-/// 証明の結果。`outcomes[表][契約]`
+/// The result of the proof: `outcomes[table][contract]`
 #[derive(Debug, Clone)]
 pub struct Proof {
     pub outcomes: Vec<Vec<Outcome>>,
-    /// grain を書き忘れた表と、証明できる候補
+    /// Tables with a forgotten grain, and the grains that can be proven
     pub missing_grain: Vec<(RelId, Vec<Vec<usize>>)>,
-    /// `case` の漏れ（警告）
+    /// Gaps in `case` (warnings)
     pub gaps: Vec<Gap>,
-    /// 並び順が同点になりうる `row_number()`（警告）
+    /// `row_number()` whose order can have ties (warnings)
     pub ties: Vec<Tie>,
     facts: Vec<Facts>,
 }
@@ -1029,7 +1029,7 @@ pub fn prove(p: &Program) -> Proof {
     prove_with(p, None, Fault::None)
 }
 
-/// decimal 同士の積が小数 `product_scale` 桁に丸められる方言で証明する
+/// Proves for a dialect that rounds the product of two decimals to `product_scale` decimal places
 pub fn prove_for(p: &Program, product_scale: Option<u32>) -> Proof {
     prove_with(p, product_scale, Fault::None)
 }
@@ -1074,7 +1074,7 @@ pub fn prove_with(p: &Program, product_scale: Option<u32>, fault: Fault) -> Proo
         };
         proof.ties.extend(ties);
         for (n, (c, o)) in rel.claims.iter().zip(&outcomes).enumerate() {
-            // 未証明の契約は、後続の前提にしない
+            // Unproven contracts are not used in later proofs
             let deps = match o {
                 Outcome::Proven(d) => d.clone(),
                 Outcome::Tested => Deps::from([(id, n)]),
@@ -1083,7 +1083,7 @@ pub fn prove_with(p: &Program, product_scale: Option<u32>, fault: Fault) -> Proo
             };
             assume(rel, &mut facts, &c.kind, deps);
         }
-        // 宣言した grain を先頭にして、番号からわかる grain も使えるようにする
+        // Put the declared grain first, and also allow grains known from row numbers
         facts.grains.extend(numbered);
         if let Some(q) = rel.query() {
             proof.gaps.extend(values::find_gaps(p, id, q, &proof.facts));
@@ -1098,7 +1098,7 @@ pub fn prove_with(p: &Program, product_scale: Option<u32>, fault: Fault) -> Proo
     proof
 }
 
-/// 合計の契約は、参照元の表を別に計算し直して比べる。計算のたびに結果が変わる表とは比べられない
+/// A contract on totals calculates the source table again to compare. This does not work for a table whose result changes on each run
 fn repeatable(p: &Program, facts: &[Facts], kind: &ClaimKind, o: Outcome) -> Outcome {
     match (kind, o) {
         (ClaimKind::SumEq(_, t, _), Outcome::Proven(d)) => match &facts[*t].stable {
@@ -1112,7 +1112,7 @@ fn repeatable(p: &Program, facts: &[Facts], kind: &ClaimKind, o: Outcome) -> Out
     }
 }
 
-/// 証明済みか `tested` の契約を、後続の証明の前提に加える
+/// Adds proven and `tested` contracts to the assumptions of later proofs
 fn assume(rel: &Rel, f: &mut Facts, kind: &ClaimKind, deps: Deps) {
     let mut range = |i: usize, op: BinOp, v: Dec| {
         if rel.cols[i].ty != Type::Float {
@@ -1126,7 +1126,7 @@ fn assume(rel: &Rel, f: &mut Facts, kind: &ClaimKind, deps: Deps) {
     match kind {
         ClaimKind::Grain(g) => return f.grains.push((g.clone(), deps)),
         ClaimKind::SumEq(i, t, j) => return f.cols[*i].totals.push(((*t, *j), deps)),
-        // LEFT JOIN の右側でも、NULL でないときの範囲は使える
+        // The range of non-NULL values also holds on the right side of a LEFT JOIN
         ClaimKind::Cmp(i, op, v) | ClaimKind::NullOr(i, op, v) => range(*i, *op, *v),
         ClaimKind::OneOf { col, values, .. } if rel.cols[*col].ty != Type::Float => values::narrow(&mut f.cols[*col].domain, values, &deps),
         ClaimKind::NotNull(_) | ClaimKind::OneOf { .. } | ClaimKind::Implies(..) | ClaimKind::Row(_) => {}
@@ -1154,7 +1154,7 @@ fn source_facts(rel: &Rel, grain: &Option<Vec<usize>>, not_null: &[bool], checks
             })
             .collect(),
     };
-    // check は「偽でない」ことの保証。`and` で分けた各条件も偽でないので、NULL でない値については真になる
+    // check guarantees "not false". Each condition separated by `and` is not false either, so it is true for values that are not NULL
     for e in checks.iter().flat_map(|c| c.conjuncts()) {
         if let Some((Expr::Col(_, c), v)) = values::listed(e) {
             values::narrow(&mut f.cols[*c].domain, &v, &Deps::new());
@@ -1183,7 +1183,7 @@ fn source_facts(rel: &Rel, grain: &Option<Vec<usize>>, not_null: &[bool], checks
     f
 }
 
-/// 証明できる grain のうち、余分な列を含まないもの（3列まで）
+/// Grains that can be proven and have no unnecessary column (up to 3 columns)
 pub fn grain_candidates(p: &Program, proof: &Proof, r: RelId) -> Vec<Vec<usize>> {
     let union = union::Union::new(p, r, &proof.facts, None, Fault::None);
     let prover = p.rels[r].query().map(|q| Prover::new(p, q, &proof.facts, None, Fault::None));

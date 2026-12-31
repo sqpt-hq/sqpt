@@ -79,7 +79,7 @@ fn strict_rejects_tested_claims() {
 #[test]
 fn failed_build_removes_only_generated_sql() {
     let d = Dir::new("stale");
-    // モデルとファイルの順番に関係なく、依存順に出力する
+    // Output is in dependency order, whatever the order of models and files
     d.write("a.sqpt", "model z grain id as select id from y;");
     d.write("b.sqpt", &format!("{SOURCE}model y grain id as select id from orders;"));
     assert_eq!(d.run(&["build"]).0, 0);
@@ -139,7 +139,7 @@ fn dialect_option() {
         "{sql}"
     );
 
-    // BigQuery は出力先が必須。失敗したら、別の方言で作った古い SQL も残さない
+    // BigQuery requires a schema. On failure, old SQL for another dialect must not remain either
     assert_eq!(d.run(&["check", "--dialect", "bigquery"]).0, 0);
     assert_eq!(d.run(&["build", "--dialect", "bigquery"]).0, 2);
     assert!(d.files("models").is_empty());
@@ -164,14 +164,14 @@ fn compare_dialects() {
     );
     assert!(!out.contains("warning: on postgres"), "{out}");
 
-    // 小数14桁の境界は、12桁に丸める方言では守れない
+    // A bound with 14 decimal places cannot be kept on dialects that round to 12
     d.write("a.sqpt", &model("tax >= 0.00000000000001"));
     assert_eq!(d.run(&["check"]).0, 0);
     let (code, out) = d.run(&["check", "--dialect", "snowflake"]);
     assert_eq!(code, 1, "{out}");
     assert!(out.contains("can be proven on dialects with exact products"), "{out}");
     let (code, out) = d.run(&["check", "--dialect", "all"]);
-    // BigQuery の decimal は、この定数自体を表せない
+    // A BigQuery decimal cannot represent this constant at all
     assert_eq!(code, 2, "{out}");
     assert!(out.contains("unproven: on snowflake"), "{out}");
     assert_eq!(d.run(&["build", "--dialect", "all"]).0, 2);
@@ -194,7 +194,7 @@ fn warn_about_case_gaps() {
         "{out}"
     );
     assert!(out.contains("is 'refunded'"), "{out}");
-    // 方言を比べるときも、警告は1回だけ
+    // The warning is given only once, even when comparing dialects
     let (_, out) = d.run(&["check", "--dialect", "all"]);
     assert_eq!(out.matches("does not cover every row").count(), 1, "{out}");
 
@@ -228,7 +228,7 @@ fn grain_explains_the_real_unit_and_the_fix_works() {
     ] {
         assert!(out.contains(want), "{want}\n{out}");
     }
-    // 案のとおりに直すと証明できる
+    // Applying the suggested fix makes it provable
     let fix = fix.replace("select order_id\n", "select order_id, sum(paid) as paid\n");
     let fixed = text
         .replace(
@@ -240,7 +240,7 @@ fn grain_explains_the_real_unit_and_the_fix_works() {
     d.write("a.sqpt", &fixed);
     let (code, out) = d.run(&["check"]);
     assert_eq!(code, 0, "{out}");
-    // 宣言のほうを直しても証明できる
+    // Fixing the declaration makes it provable too
     let declared = text
         .replace("grain order_id\nas", "grain order_id, payment_id\nas")
         .replace("p.paid\n", "p.paid, p.payment_id\n");
@@ -253,12 +253,12 @@ fn grain_explains_the_real_unit_and_the_fix_works() {
 fn grain_units_without_fanout() {
     let d = Dir::new("units");
     let source = "source o from raw.o (id int not null, c int not null, m int not null, v int) grain id;\n";
-    // 元の表のほうが細かい
+    // The source table is finer
     d.write("a.sqpt", &format!("{source}model m grain c as select c, v from o;"));
     let (_, out) = d.run(&["check"]);
     assert!(out.contains("there is actually one row per row of `o`"), "{out}");
     assert!(out.contains("use GROUP BY to get one row per c"), "{out}");
-    // GROUP BY のキーのほうが細かい
+    // The GROUP BY keys are finer
     d.write(
         "a.sqpt",
         &format!("{source}model m grain c as select c, m, sum(v) as v from o group by c, m;"),
@@ -290,7 +290,7 @@ fn functions_are_proven_and_expanded() {
     let sql = fs::read_to_string(d.0.join("sqpt-out/models/001_sales.sql")).unwrap();
     assert!(sql.contains("case when") && !sql.contains("net_amount"), "{sql}");
 
-    // 関数の契約が破れていれば、SQL は出力しない
+    // If a function contract is violated, no SQL is written
     d.write("a.sqpt", &text.replace("then 0 else amount end", "then amount else 0 end"));
     let (code, out) = d.run(&["build"]);
     assert_eq!(code, 1, "{out}");
@@ -298,7 +298,7 @@ fn functions_are_proven_and_expanded() {
     assert!(d.files("models").is_empty());
     assert_eq!(d.run(&["check", "--dialect", "all"]).0, 1);
 
-    // 引数のない関数でも、失敗を表示できる
+    // A failure can be shown even for a function without parameters
     d.write("a.sqpt", "function f() returns int ensures result > 1 as 1;");
     let (code, out) = d.run(&["check"]);
     assert_eq!(code, 1, "{out}");
@@ -316,7 +316,7 @@ fn latest_row_per_group() {
     let sql = fs::read_to_string(d.0.join("sqpt-out/models/001_current_plan.sql")).unwrap();
     assert!(sql.contains("changed_at desc nulls last"), "{sql}");
 
-    // 同点がありうるときは、直し方を付けて警告する。ビルドは止めない
+    // Possible ties give a warning with a fix, and do not stop the build
     d.write("a.sqpt", &text.replace("changed_at desc, change_id desc", "changed_at desc"));
     let (code, out) = d.run(&["check"]);
     assert_eq!(code, 0, "{out}");
@@ -339,7 +339,7 @@ fn union_of_two_tables() {
     let sql = fs::read_to_string(d.0.join("sqpt-out/models/001_all_orders.sql")).unwrap();
     assert!(sql.contains("  null as coupon"), "{sql}");
 
-    // 区別する列を grain に入れ忘れると、理由と直し方を示す
+    // If the distinguishing column is missing from the grain, show the reason and the fix
     d.write("a.sqpt", &text.replace("grain channel, order_id", "grain order_id"));
     let (code, out) = d.run(&["check"]);
     assert_eq!(code, 1, "{out}");

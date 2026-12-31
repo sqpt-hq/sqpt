@@ -1,12 +1,12 @@
-//! 構文木。すべての要素が位置情報を持つ。
+//! The syntax tree. Every element has its position.
 
 use crate::{Dec, Span};
 
 #[derive(Debug, Clone)]
 pub struct Ident {
-    /// ASCII は小文字に揃えてある
+    /// ASCII letters are in lower case
     pub name: String,
-    /// 書かれたとおりの名前
+    /// The name as written
     pub raw: String,
     pub span: Span,
 }
@@ -26,7 +26,7 @@ pub enum Type {
     Text,
     Date,
     Bool,
-    /// 割り算と avg の結果としてだけ現れる
+    /// Appears only as the result of a division or avg
     Float,
 }
 
@@ -49,10 +49,10 @@ impl Type {
 #[derive(Debug, Clone)]
 pub struct Source {
     pub name: Ident,
-    /// 実テーブル（`raw.orders` など）
+    /// The table in the database, such as `raw.orders`
     pub table: Vec<Ident>,
     pub columns: Vec<ColumnDef>,
-    /// `grain unknown` なら None
+    /// None for `grain unknown`
     pub grain: Option<Vec<Ident>>,
     pub grain_span: Span,
 }
@@ -68,13 +68,13 @@ pub struct ColumnDef {
 #[derive(Debug, Clone)]
 pub struct Model {
     pub name: Ident,
-    /// ビューではなく、テーブルとして保存する
+    /// Save as a table instead of a view
     pub materialized: bool,
     pub contract: Contract,
     pub query: Query,
 }
 
-/// 1つの値を返す計算
+/// The calculation, which returns one value
 #[derive(Debug, Clone)]
 pub struct Function {
     pub name: Ident,
@@ -87,7 +87,7 @@ pub struct Function {
 
 #[derive(Debug, Clone)]
 pub struct Contract {
-    /// 書き忘れなら None（証明できる候補を示すため、構文エラーにはしない）
+    /// None if it was forgotten. This is not a syntax error, so that grains that can be proven are suggested
     pub grain: Option<Grain>,
     pub claims: Vec<Claim>,
 }
@@ -101,10 +101,10 @@ pub struct Grain {
 
 #[derive(Debug, Clone)]
 pub struct Claim {
-    /// `A implies B` の A
+    /// The A in `A implies B`
     pub when: Option<Expr>,
     pub expr: Expr,
-    /// `tested ... because '理由'` の理由。`ensures` なら None
+    /// The reason in `tested ... because 'reason'`. None for `ensures`
     pub tested: Option<String>,
     pub span: Span,
 }
@@ -115,11 +115,11 @@ pub struct Query {
     pub body: Body,
 }
 
-/// 1つの SELECT か、`union` でつないだ2つ以上の SELECT
+/// One SELECT, or two or more SELECTs combined with `union`
 #[derive(Debug, Clone)]
 pub struct Body {
     pub selects: Vec<Select>,
-    /// `union all` なら真、重複を除く `union` なら偽
+    /// True for `union all`, false for `union`, which removes duplicates
     pub all: bool,
 }
 
@@ -168,7 +168,7 @@ pub struct Join {
     pub on: Option<Expr>,
 }
 
-/// ウィンドウの並び順の1つ。NULL は、向きによらず最後に並べる。`nulls first` なら最初
+/// One key of a window order. NULL comes last in either direction, or first with `nulls first`
 #[derive(Debug, Clone)]
 pub struct OrderKey {
     pub expr: Expr,
@@ -207,7 +207,7 @@ impl BinOp {
         use BinOp::*;
         matches!(self, Add | Sub | Mul | Div)
     }
-    /// 左右を入れ替えたときの比較
+    /// The comparison after swapping both sides
     pub fn flip(self) -> BinOp {
         use BinOp::*;
         match self {
@@ -264,7 +264,7 @@ pub enum ExprKind {
         table: Option<Ident>,
         name: Ident,
     },
-    /// 小数点の有無で int と decimal を区別する
+    /// Whether there is a decimal point tells int from decimal
     Number {
         value: Dec,
         decimal: bool,
@@ -278,7 +278,7 @@ pub enum ExprKind {
         partition: Vec<Expr>,
         order: Vec<OrderKey>,
     },
-    /// 利用者が定義した関数の呼び出し
+    /// A call of a user-defined function
     Call {
         name: Ident,
         args: Vec<Expr>,
@@ -306,7 +306,7 @@ pub enum ExprKind {
         whens: Vec<(Expr, Expr)>,
         else_: Option<Box<Expr>>,
     },
-    /// `arg` が None なら count(*)
+    /// `arg` is None for count(*)
     Agg {
         func: AggFunc,
         distinct: bool,

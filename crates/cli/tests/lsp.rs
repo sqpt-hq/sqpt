@@ -1,4 +1,4 @@
-//! サーバーを起動し、エディタの代わりに通信する。
+//! Starts the server and talks to it like an editor.
 
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -16,7 +16,7 @@ struct Client {
     input: ChildStdin,
     messages: Receiver<Value>,
     next: u64,
-    /// ファイルごとの、今の診断
+    /// The current diagnostics of each file
     shown: BTreeMap<String, Vec<Value>>,
 }
 
@@ -112,7 +112,7 @@ impl Client {
             json!({ "textDocument": doc, "contentChanges": [{ "text": text }] }),
         );
     }
-    /// この版の診断が届くまで待つ
+    /// Waits for the diagnostics of this version
     fn wait(&mut self, path: &Path, version: u64) -> Vec<Value> {
         loop {
             let m = self.receive();
@@ -145,11 +145,11 @@ fn first_line(d: &Value) -> String {
 fn same_findings_as_check() {
     let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples").canonicalize().unwrap();
     let mut c = Client::start(examples.parent().unwrap(), json!({ "projects": ["./examples/*"] }));
-    // 問題のないファイルも、開けば空の一覧が届く。全プロジェクトの結果はまとめて届く
+    // An open file without problems gets an empty list. The results of all projects arrive together
     let ok = examples.join("ok/sales.sqpt");
     c.open(&ok, &fs::read_to_string(&ok).unwrap());
     assert!(c.wait(&ok, 1).is_empty());
-    // 診断をすべて送り終えるまで、この返事は来ない
+    // This reply does not arrive until all diagnostics have been sent
     c.at("textDocument/hover", &ok, "x", "x");
     let mut total = 0;
     for entry in fs::read_dir(&examples).unwrap() {
@@ -190,7 +190,7 @@ fn diagnostics_follow_edits() {
     let bad = good.replace("model m grain id", "model m grain amount");
     fs::write(&path, &good).unwrap();
     let mut c = Client::start(&d, Value::Null);
-    // 保存した内容ではなく、開いている内容を調べる
+    // Checks the open text, not the saved text
     c.open(&path, &bad);
     let shown = c.wait(&path, 1);
     assert_eq!(shown.len(), 1);
@@ -202,16 +202,16 @@ fn diagnostics_follow_edits() {
             .unwrap()
             .contains("example data that breaks the contract")
     );
-    // 続けて打った途中の版は飛ばしてよいが、最後の版は必ず届く
+    // Versions in the middle of typing may be skipped, but the last one always arrives
     for v in 2..20 {
         c.change(&path, v, &bad[..bad.len() - v as usize]);
     }
     c.change(&path, 20, &good);
     assert!(c.wait(&path, 20).is_empty());
-    // 構文エラー
+    // A syntax error
     c.change(&path, 21, &good.replace("from orders;", "from orders order by id;"));
     assert!(first_line(&c.wait(&path, 21)[0]).contains("ORDER BY"));
-    // 閉じると、保存した内容に戻る
+    // After closing, the saved text is used again
     c.notify("textDocument/didClose", json!({ "textDocument": { "uri": uri(&path) } }));
     while !c.shown[&uri(&path)].is_empty() {
         c.receive();
@@ -246,7 +246,7 @@ fn hover_and_definition_across_files() {
     let h = c.at("textDocument/hover", &b, &model, "m grain");
     assert!(h["contents"]["value"].as_str().unwrap().contains("- proven: `grain id`"), "{h}");
 
-    // 構文エラーのある間は、位置がずれるので答えない
+    // While there is a syntax error, positions may be wrong, so there is no answer
     let broken = model.replace("select id", "select id id id");
     c.change(&b, 2, &broken);
     assert_eq!(c.wait(&b, 2).len(), 1);
@@ -259,7 +259,7 @@ fn places_and_unknown_methods() {
     let path = d.join("a.sqpt");
     let text = include_str!("../../../examples/grain/grain.sqpt");
     let mut c = Client::start(&d, Value::Null);
-    // まだ保存していないファイル
+    // A file that has not been saved yet
     c.open(&path, text);
     let shown = c.wait(&path, 1);
     let related = &shown[0]["relatedInformation"][0];

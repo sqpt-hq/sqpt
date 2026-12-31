@@ -1,4 +1,4 @@
-//! DuckDB での `run` と `show` の試験。`duckdb` コマンドが必要
+//! Tests of `run` and `show` on DuckDB. They need the `duckdb` command
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -18,7 +18,7 @@ impl Db {
         db.sql(DATA);
         db
     }
-    /// sqpt を通さずに SQL を実行し、結果を返す
+    /// Runs SQL without sqpt and returns the result
     fn sql(&self, sql: &str) -> String {
         let o = Command::new("duckdb")
             .env("DUCKDB_AGENT_MODE", "0")
@@ -74,7 +74,7 @@ fn broken_sources_stop_before_any_change() {
         ("insert into raw.orders values (1, 5, 'x')", "grain id"),
         ("insert into raw.orders values (null, 5, 'x')", "id not null"),
         ("insert into raw.orders values (9, -5, 'x')", "check (amount >= 0)"),
-        // 型が違うときは、比較の検査までは進まない
+        // If a type is wrong, it does not get to the comparison
         ("alter table raw.orders alter amount type text", "amount int"),
     ] {
         let db = Db::new("broken");
@@ -125,7 +125,7 @@ fn other_objects_are_not_replaced() {
     assert_eq!(db.run().0, 2);
     assert_eq!((db.sql("from n").as_str(), db.views().as_str()), ("table", ""));
 
-    // source の表と同じ場所にビューを作ろうとしたとき
+    // A view would be created in the place of the table of a source
     db.sql("create view orders as from raw.orders");
     let text = "source o from orders (id int) grain id; model orders grain id as select id from o;";
     fs::write(db.0.join("a.sqpt"), text).unwrap();
@@ -141,7 +141,7 @@ fn show_prints_rows_without_writing() {
     db.write(&format!(
         "{MODELS} model notes grain id as select id, note from orders; model none grain id as select id from orders where id > 5;"
     ));
-    // 同じ名前の古いビューがあっても、ファイルのモデルから計算する
+    // Even if an old view with the same name exists, the model is calculated from the files
     db.sql("create view big as select 7 as id, 700 as amount");
     let show = |m: &str| db.sqpt(&["show", "--database", "t.db", m]);
     let (code, out) = show("n");
@@ -184,16 +184,16 @@ fn errors() {
         assert!(!out.contains("secret"), "{out}");
     }
     assert!(!db.0.join("typo.db").exists());
-    // 表がない
+    // The table does not exist
     db.sql("drop table raw.orders");
     let (code, out) = db.run();
     assert_eq!(code, 2, "{out}");
     assert!(out.contains("cannot check") && out.contains("orders"), "{out}");
-    // 未証明なら、データベースを開かない
+    // If a contract is unproven, the database is not opened
     db.write("model m grain amount as select id, amount from orders;");
     let (code, out) = db.sqpt(&["run", "--database", "typo.db"]);
     assert_eq!(code, 1, "{out}");
-    // コマンドがない
+    // The command does not exist
     db.write(MODELS);
     for (dialect, command) in [("duckdb", "duckdb"), ("postgres", "psql")] {
         let o = Command::new(env!("CARGO_BIN_EXE_sqpt"))
@@ -227,24 +227,24 @@ fn materialized_models_become_tables() {
         assert_eq!((tables().as_str(), db.views().as_str()), ("big", "main.n"));
         assert_eq!(db.sql("from n"), "2,40");
     }
-    // 保存した結果は、もう一度実行するまで変わらない。show は今のデータから計算する
+    // The saved result does not change until the next run. show calculates from the current data
     db.sql("insert into raw.orders values (4, 30, 'd')");
     assert_eq!(db.sql("select count(*) from n"), "1");
     assert!(db.sqpt(&["show", "--database", "t.db", "n"]).1.contains("| 60"));
     assert_eq!(db.sql("select count(*) from big"), "1");
     assert_eq!(db.run().0, 0);
     assert_eq!(db.sql("select count(*) from n"), "2");
-    // 種類を入れ替えても、自分が作ったものなら置き換える
+    // Switching between a view and a table replaces what sqpt created
     write("", " materialized");
     let (code, out) = db.run();
     assert_eq!(code, 0, "{out}");
     assert_eq!((tables().as_str(), db.views().as_str()), ("n", "main.big"));
-    // 失敗したときは、種類も元のまま
+    // After a failure, a view is still a view and a table is still a table
     db.sql("insert into raw.orders values (5, -1, 'e')");
     write(" materialized", "");
     assert_eq!(db.run().0, 1);
     assert_eq!((tables().as_str(), db.views().as_str()), ("n", "main.big"));
-    // 自分が作ったものでなければ、どちらの種類でも触らない
+    // What sqpt did not create is never touched, whether a view or a table
     db.sql("delete from raw.orders where id = 5; drop view big; create table big as select 'mine' as x");
     let (code, out) = db.run();
     assert_eq!(code, 2, "{out}");

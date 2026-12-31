@@ -1,13 +1,13 @@
-//! 式がとりうる値の候補と、`case` の漏れ。
+//! The possible values of expressions, and gaps in `case`.
 
 use super::rows::Truth;
 use super::*;
 use crate::eval::constant_truth;
 
-/// 整数の範囲から候補を作るときの上限
+/// The limit when listing the values of an integer range
 const MAX_INTEGERS: usize = 32;
 
-/// 1つの式と定数だけについての条件なら、その式を返す
+/// If a condition is about one expression and constants, returns that expression
 fn subject(e: &Expr) -> Option<&Expr> {
     fn go<'e>(e: &'e Expr, found: &mut Option<&'e Expr>) -> bool {
         let mut is = |x: &'e Expr| match *found {
@@ -38,7 +38,7 @@ fn subject(e: &Expr) -> Option<&Expr> {
     if go(e, &mut found) { found } else { None }
 }
 
-/// 条件が偽でないなら、NULL でない値がこの中に限られるような候補
+/// Values such that, if the condition is not false, any non-NULL value is one of them
 pub(super) fn listed(e: &Expr) -> Option<(&Expr, Vec<Expr>)> {
     match e {
         Expr::In(x, l, false) if !x.is_const() && l.iter().all(Expr::is_const) => Some((x, l.clone())),
@@ -58,10 +58,10 @@ pub(super) fn same(a: &Expr, b: &Expr) -> bool {
     a == b || compare_constants(BinOp::Eq, a, b) == Some(true)
 }
 
-/// NULL でない値の候補と、その前提
+/// The possible values that are not NULL, and the assumptions
 pub(super) type Domain = (Vec<Expr>, Deps);
 
-/// どちらかの候補に入る値。片方でもわからなければ None
+/// Values in at least one of the lists. None if either is unknown
 pub(super) fn join(a: Option<Domain>, b: Option<Domain>) -> Option<Domain> {
     let ((mut v, d), (w, e)) = (a?, b?);
     for x in w {
@@ -72,7 +72,7 @@ pub(super) fn join(a: Option<Domain>, b: Option<Domain>) -> Option<Domain> {
     Some((v, &d | &e))
 }
 
-/// 両方の候補に入る値だけにする。狭くなったときだけ相手の前提に頼る
+/// Keeps only values in both lists. Relies on the assumptions of the other list only if it becomes smaller
 pub(super) fn narrow(d: &mut Option<Domain>, values: &[Expr], deps: &Deps) {
     match d {
         None => *d = Some((values.to_vec(), deps.clone())),
@@ -91,7 +91,7 @@ fn with_value(cond: &Expr, subject: &Expr, value: &Expr) -> Option<Option<bool>>
 }
 
 impl<'a> Prover<'a> {
-    /// `e` が NULL でないときの値の候補。わからなければ None
+    /// The possible values of `e` when it is not NULL. None if unknown
     pub(super) fn domain(&self, e: &Expr) -> Option<Domain> {
         let ty = self.ty(e);
         if ty == Some(Type::Float) {
@@ -145,7 +145,7 @@ impl<'a> Prover<'a> {
         out
     }
 
-    /// 候補を1つずつ当てはめて、条件がとりうる値を絞る
+    /// Tries each possible value to narrow down the condition
     pub(super) fn truth_by_values(&self, cond: &Expr, out: &mut Truth) {
         let Some(x) = subject(cond) else { return };
         let Some((mut values, mut deps)) = self.domain(x) else { return };
@@ -170,7 +170,7 @@ impl<'a> Prover<'a> {
         }
     }
 
-    /// else のない `case` のうち、どの条件にも当てはまらない行がありうるもの。(case, 説明)
+    /// The `case` expressions without else that may have rows that match no condition: (case, explanation)
     pub(super) fn gaps(&self, e: &Expr, out: &mut Vec<(Expr, Vec<String>)>) {
         let Expr::Case(whens, els) = e else {
             return e.children().into_iter().for_each(|c| self.gaps(c, out));
@@ -201,7 +201,7 @@ impl<'a> Prover<'a> {
                 subjects.push(x);
             }
         }
-        // 1つの式だけで分けているときは、漏れている値を具体的に示す
+        // If all conditions are about one expression, show the missing values
         let notes = match subjects[..] {
             [x] if whens.iter().all(|(c, _)| subject(c).is_some()) => {
                 let show = self.p.show(self.q, x);
@@ -225,11 +225,11 @@ impl<'a> Prover<'a> {
     }
 }
 
-/// 結果が NULL になる、`case` の漏れ
+/// A gap in a `case`, where the result is NULL
 #[derive(Debug, Clone, PartialEq)]
 pub struct Gap {
     pub rel: RelId,
-    /// 出力の列の `case` なら、その列
+    /// The output column, if the `case` is in one
     pub column: Option<usize>,
     pub notes: Vec<String>,
 }
@@ -238,7 +238,7 @@ pub(super) fn find_gaps(p: &Program, id: RelId, q: &Query, facts: &[Facts]) -> V
     let mut found: Vec<(Expr, Vec<String>)> = vec![];
     let mut out = vec![];
     let after = Prover::new(p, q, facts, None, Fault::None);
-    // ON と WHERE は、行を絞る前に計算される
+    // ON and WHERE are calculated before the rows are filtered
     let before = Prover::unfiltered(p, q, facts);
     let mut look = |prover: &Prover, e: &Expr, column: Option<usize>| {
         let n = found.len();

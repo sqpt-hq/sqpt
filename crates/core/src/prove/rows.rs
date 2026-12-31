@@ -1,13 +1,13 @@
-//! 1行ごとの契約の証明。
+//! Proofs of contracts on single rows.
 //!
-//! 出力の列を元の式に戻し、`case` と `coalesce` の分岐を1つずつ仮定して、どの分岐でも成り立つことを確かめる。
+//! Replaces output columns with their expressions, assumes each branch of `case` and `coalesce` in turn, and checks that the contract holds in all of them.
 //!
-//! 集計クエリでは「1行」は1つのグループを表す。仮定してよいのは、グループのすべての行に共通すること、つまり
-//! GROUP BY のキーと集計結果についての条件だけ。キーの式の中の分岐は、同じグループでも行ごとに違いうるので追わない。
+//! In an aggregate query, one row stands for one group. Only what all rows of the group share may be assumed:
+//! conditions on the GROUP BY keys and on the aggregates. Branches inside a key can differ within a group, so they are not followed.
 
 use super::*;
 
-/// 条件がとりうる値
+/// The possible values of a condition
 #[derive(Debug, Clone)]
 pub(super) struct Truth {
     pub t: bool,
@@ -33,7 +33,7 @@ impl Truth {
             deps,
         }
     }
-    /// 必ず真か
+    /// Whether it is always true
     pub(super) fn certain(&self) -> bool {
         self.t && !self.f && !self.n
     }
@@ -54,7 +54,7 @@ impl Truth {
     }
 }
 
-/// 場合分けの上限
+/// The limit on the number of cases
 const MAX_CASES: usize = 256;
 
 fn is_null(x: &Expr, negated: bool) -> Expr {
@@ -77,7 +77,7 @@ fn negate(op: BinOp) -> BinOp {
     }
 }
 
-/// 比較の定数を右に揃える
+/// Puts the constant of a comparison on the right
 fn canonical(e: &Expr) -> Expr {
     match e {
         Expr::Bin(op, a, b) if op.is_comparison() && a.is_const() && !b.is_const() => compare(op.flip(), b, a),
@@ -102,7 +102,7 @@ impl<'a> Prover<'a> {
         }
     }
 
-    /// `e` は真
+    /// `e` is true
     pub(super) fn assume(&mut self, e: &Expr, deps: &Deps) {
         let e = &canonical(e);
         match e {
@@ -133,7 +133,7 @@ impl<'a> Prover<'a> {
                     self.values.insert((**x).clone(), ((**c).clone(), deps.clone()));
                 }
             }
-            // 未設定を許す形からは、NULL でないときの範囲がわかる
+            // A form that allows NULL gives the range of values that are not NULL
             Expr::Bin(BinOp::Or, a, b) => {
                 let (null, cmp) = if matches!(**a, Expr::IsNull(..)) { (a, b) } else { (b, a) };
                 if let (Expr::IsNull(n, false), Expr::Bin(op, x, c)) = (&**null, &canonical(cmp))
@@ -166,7 +166,7 @@ impl<'a> Prover<'a> {
         }
     }
 
-    /// `e` は偽（NULL ではない）
+    /// `e` is false (not NULL)
     fn assume_false(&mut self, e: &Expr, deps: &Deps) {
         let e = &canonical(e);
         self.truths.push((e.clone(), false, deps.clone()));
@@ -188,7 +188,7 @@ impl<'a> Prover<'a> {
         }
     }
 
-    /// `e` は真ではない（偽か NULL）
+    /// `e` is not true (false or NULL)
     pub(super) fn assume_not_true(&mut self, e: &Expr, deps: &Deps) {
         self.truths.push((canonical(e), false, deps.clone()));
         if self.fault == Fault::CoverageIgnoresNull
@@ -200,14 +200,14 @@ impl<'a> Prover<'a> {
             self.assume_not_true(a, deps);
             self.assume_not_true(b, deps);
         } else if let Some(d) = self.non_null(e) {
-            // NULL でありえないなら偽
+            // If it cannot be NULL, it is false
             self.assume_false(e, &(deps | &d));
         } else if self.fault == Fault::NotTrueMeansFalse {
             self.assume_false(e, deps);
         }
     }
 
-    /// 後からわかった事実で、前の仮定から言えることを増やす
+    /// Uses facts learned later to get more out of earlier assumptions
     fn settle(&mut self) {
         let not_true: Vec<_> = self.truths.iter().filter(|(_, is, _)| !is).cloned().collect();
         for (e, _, deps) in not_true {
@@ -218,10 +218,10 @@ impl<'a> Prover<'a> {
         self.apply_upstream();
     }
 
-    /// 上流の1行ごとの契約を、参照している表の行に当てはめる
+    /// Applies upstream contracts on single rows to the rows of the referenced tables
     pub(super) fn apply_upstream(&mut self) {
         for t in 0..self.facts.len() {
-            // LEFT JOIN で相手がない行は全列 NULL になり、上流の契約を満たすとは限らない
+            // A row without a match in a LEFT JOIN is all NULL and may not satisfy the upstream contracts
             if self.is_left(t) && self.fault != Fault::LeftKeepsRowContracts {
                 continue;
             }
@@ -284,7 +284,7 @@ impl<'a> Prover<'a> {
         out
     }
 
-    /// 条件がとりうる値。わからなければ広めに答える
+    /// The possible values of a condition. Allows more values if they are not known
     pub(super) fn truth(&self, e: &Expr) -> Truth {
         let e = &canonical(e);
         let any = |op: BinOp, x: &Expr, l: &[Expr]| {
@@ -349,7 +349,7 @@ impl<'a> Prover<'a> {
         out
     }
 
-    /// `case` の結果になりうる式と、その分岐に来たときにわかること。式の None は else がないときの NULL
+    /// The possible results of a `case`, and what is known in each branch. None is the NULL of a missing else
     pub(super) fn reachable<'e>(
         &self,
         whens: &'e [(Expr, Expr)],
@@ -378,20 +378,20 @@ impl<'a> Prover<'a> {
         (out, deps)
     }
 
-    /// 分岐のある部分式のうち、場合分けしてよいもの
+    /// The subexpressions with branches that may be split into cases
     fn branching(&self, e: &Expr) -> Option<Expr> {
         if self.q.group_by.contains(e) && self.fault != Fault::SplitsGroupKeys {
             return None;
         }
         match e {
             Expr::Agg(..) | Expr::RowNumber { .. } => None,
-            // 浮動小数の式の分岐が decimal だと、分岐に置き換えたときに比較の意味が変わる（丸めが消える）
+            // If a branch of a floating-point expression is decimal, replacing the expression with it would change the comparison (no rounding)
             Expr::Case(..) | Expr::Coalesce(_) if self.ty(e) != Some(Type::Float) => Some(e.clone()),
             e => e.children().into_iter().find_map(|c| self.branching(c)),
         }
     }
 
-    /// すべての行で、`when` が真なら `target`（NULL でない / 比較が成り立つ）が成り立つか
+    /// Whether `target` (not NULL / the comparison holds) holds for every row where `when` is true
     pub(super) fn row_claim(&self, when: Option<&Expr>, target: &ClaimKind) -> Result<Deps, Vec<String>> {
         let (ClaimKind::NotNull(i) | ClaimKind::Cmp(i, ..) | ClaimKind::NullOr(i, ..) | ClaimKind::OneOf { col: i, .. }) = target else {
             return Err(vec!["sqpt cannot prove contracts of this form".into()]);
@@ -426,7 +426,7 @@ impl<'a> Prover<'a> {
             *budget -= 1;
             return self.leaf(when, &value, target, path);
         };
-        // (この分岐の前提になる「真でない」条件, 真である条件, 結果)
+        // (conditions that are not true in this branch, condition that is true, result)
         let cases: Vec<(Vec<Expr>, Option<Expr>, Expr)> = match &branch {
             Expr::Case(whens, els) => {
                 let before = |n: usize| whens[..n].iter().map(|w| w.0.clone()).collect();
@@ -461,7 +461,7 @@ impl<'a> Prover<'a> {
             for c in &not_true {
                 let truth = p.truth(c);
                 if truth.certain() {
-                    // 前の条件が必ず真なら、この分岐には来ない
+                    // If an earlier condition is always true, this branch is never reached
                     deps.extend(truth.deps);
                     skip = true;
                     break;
@@ -475,7 +475,7 @@ impl<'a> Prover<'a> {
                 Some(c) => {
                     let truth = p.truth(c);
                     if !truth.t {
-                        deps.extend(truth.deps); // この分岐には来ない
+                        deps.extend(truth.deps); // This branch is never reached
                         continue;
                     }
                     p.assume(c, &Deps::new());
@@ -491,7 +491,7 @@ impl<'a> Prover<'a> {
             };
             p.settle();
             let put = |e: &Expr| e.replace(&|x| (*x == branch).then(|| result.clone()));
-            // 同じ条件の case が並ぶときに、同じ説明を繰り返さない
+            // Do not repeat the explanation when several case expressions have the same condition
             let repeated = path.contains(&label);
             if !repeated {
                 path.push(label);
@@ -510,7 +510,7 @@ impl<'a> Prover<'a> {
         if let Some(a) = &when {
             let truth = p.truth(a);
             if !truth.t {
-                return Ok(truth.deps); // 左の条件が真にならないので対象外
+                return Ok(truth.deps); // The left condition is never true, so nothing needs to hold
             }
             p.assume(a, &Deps::new());
             p.settle();
