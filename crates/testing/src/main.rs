@@ -2,7 +2,8 @@
 //!
 //! - `random [count] [seed]`: runs proven contracts on data that satisfies the assumptions, and checks that none is violated
 //! - `export [count] [seed]`: writes SQL and expected results to compare on PostgreSQL (read by postgres/check.mjs)
-//! - `faults`: puts errors into the prover on purpose, and checks that the random tests find them
+//! - `faults [--save]`: puts errors into the prover on purpose, and checks that the random tests find them. It first tries the programs in
+//!   `faults.txt` that found them before, and searches again for the others. `--save` updates that file
 
 mod duck;
 mod export;
@@ -32,10 +33,10 @@ fn main() -> ExitCode {
     let num = |i: usize, d: u64| args.get(i).map_or(d, |s| s.parse().expect("expected a number"));
     let ok = match args.first().map(String::as_str) {
         Some("random") => random(num(1, 10_000), num(2, 1)),
-        Some("faults") => faults(),
+        Some("faults") => faults(args.get(1).is_some_and(|a| a == "--save")),
         Some("export") => export::postgres(num(1, 1_000), num(2, 1)),
         _ => {
-            eprintln!("usage: random [count] [seed] | faults | export [count] [seed]");
+            eprintln!("usage: random [count] [seed] | faults [--save] | export [count] [seed]");
             false
         }
     };
@@ -635,33 +636,61 @@ fn mistake(text: &str, p: &Program, mut rng: Rng, good: &Proof, fault: Fault) ->
     None
 }
 
-/// Tries all faults that are not found yet on one program after the other, so that the correct proof is needed only once
-fn faults() -> bool {
+/// For each fault, the number of a program that found it, as printed by `faults`. A wrong number only takes time, because the fault is
+/// then searched for in all programs
+const KNOWN: &str = include_str!("faults.txt");
+
+/// The index of the program in `KNOWN`
+fn known(fault: Fault) -> Option<u64> {
+    let name = format!("{fault:?}");
+    let number = KNOWN.lines().find_map(|l| l.strip_prefix(&name)?.strip_prefix(' '))?;
+    number.parse::<u64>().ok()?.checked_sub(1)
+}
+
+type Found = OnceLock<(u64, String)>;
+
+/// Tries these faults on one program, except those that are already found
+fn try_faults(i: u64, faults: &[(Fault, &Found)]) {
+    let (text, p, rng) = case(i);
+    // The correct proof is needed only once
+    let exact = prove(&p);
+    for (fault, found) in faults {
+        if found.get().is_some() {
+            continue;
+        }
+        let what = if *fault == Fault::IgnoresRounding {
+            mistake(&text, &p, rng.clone(), &prove_for(&p, Some(ROUND_SCALE)), *fault)
+        } else {
+            mistake(&text, &p, rng.clone(), &exact, *fault)
+        };
+        if let Some(what) = what {
+            // Another thread may have found it at the same time
+            let _ = found.set((i, what));
+        }
+    }
+}
+
+fn faults(save: bool) -> bool {
+    let found: Vec<Found> = Fault::ALL.iter().map(|_| OnceLock::new()).collect();
+    let all: Vec<(Fault, &Found)> = Fault::ALL.iter().copied().zip(&found).collect();
     let next = AtomicU64::new(0);
-    let found: Vec<OnceLock<(u64, String)>> = Fault::ALL.iter().map(|_| OnceLock::new()).collect();
+    parallel(|| {
+        while let Some(x) = all.get(next.fetch_add(1, Relaxed) as usize) {
+            if let Some(i) = known(x.0) {
+                try_faults(i, &[*x]);
+            }
+        }
+    });
+    let searched = found.iter().filter(|f| f.get().is_none()).count();
+    let next = AtomicU64::new(0);
     parallel(|| {
         loop {
             let i = next.fetch_add(1, Relaxed);
-            let left: Vec<_> = Fault::ALL.iter().zip(&found).filter(|(_, f)| f.get().is_none()).collect();
+            let left: Vec<_> = all.iter().filter(|(_, f)| f.get().is_none()).copied().collect();
             if i >= 100_000 || left.is_empty() {
                 return;
             }
-            let (text, p, rng) = case(i);
-            let exact = prove(&p);
-            for (&fault, found) in left {
-                if found.get().is_some() {
-                    continue;
-                }
-                let what = if fault == Fault::IgnoresRounding {
-                    mistake(&text, &p, rng.clone(), &prove_for(&p, Some(ROUND_SCALE)), fault)
-                } else {
-                    mistake(&text, &p, rng.clone(), &exact, fault)
-                };
-                if let Some(what) = what {
-                    // Another thread may have found it at the same time
-                    let _ = found.set((i, what));
-                }
-            }
+            try_faults(i, &left);
         }
     });
     for (fault, found) in Fault::ALL.iter().zip(&found) {
@@ -669,6 +698,13 @@ fn faults() -> bool {
             Some((i, claim)) => println!("found   {fault:?} (program {}, {claim})", i + 1),
             None => println!("missed  {fault:?}"),
         }
+    }
+    if save {
+        let line = |(fault, f): &(Fault, &Found)| f.get().map(|(i, _)| format!("{fault:?} {}\n", i + 1));
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/faults.txt");
+        std::fs::write(path, all.iter().filter_map(line).collect::<String>()).expect("write faults.txt");
+    } else if searched > 0 {
+        println!("faults that the programs in faults.txt did not find: {searched}. To make the next run faster, run this with `--save`");
     }
     found.iter().all(|f| f.get().is_some())
 }

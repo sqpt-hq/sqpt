@@ -60,10 +60,39 @@ jobs:
         env:
           SQPT_TEST_POSTGRES: sqpt_test
 
+  changes:
+    name: Decide whether to run the random tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      checks: read
+    outputs:
+      random: ${{ steps.decide.outputs.random }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The merge commit and its parents
+          fetch-depth: 2
+      - id: decide
+        run: |
+          random=$(.github/needs-random-tests.sh)
+          echo "random=$random" | tee -a "$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
   random:
-    name: Random and fault tests
+    # needs-random-tests.sh uses this name and the number of parts
+    name: Random and fault tests (${{ matrix.part }})
+    needs: changes
+    if: needs.changes.outputs.random == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      # The other part may find a different problem
+      fail-fast: false
+      matrix:
+        part: [1, 2]
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install "$RUST_VERSION" --profile minimal && rustup default "$RUST_VERSION"
@@ -79,13 +108,16 @@ jobs:
       - run: npm ci --ignore-scripts --prefix crates/testing/postgres
       # Uses a prebuilt DuckDB instead of building it
       - run: cargo build --locked --release -p sqpt-testing --no-default-features
-      # The seed changes on each run. If a test fails, use the seed in the log to reproduce it locally
+      # The seed is different for each run and part. If a test fails, use the seed in the log to reproduce it locally
+      - name: Choose the seed
+        run: echo "SEED=$((${{ github.run_number }} * 2 + ${{ matrix.part }}))" | tee -a "$GITHUB_ENV"
       - name: Random tests (DuckDB)
-        run: cargo run --locked --release -p sqpt-testing --no-default-features -- random 3000 ${{ github.run_number }}
+        run: cargo run --locked --release -p sqpt-testing --no-default-features -- random 3000 "$SEED"
       - name: Fault tests
+        if: matrix.part == 1
         run: cargo run --locked --release -p sqpt-testing --no-default-features -- faults
       - name: Random tests (PostgreSQL)
-        run: cargo run --locked --release -p sqpt-testing --no-default-features -- export 500 ${{ github.run_number }} | node crates/testing/postgres/check.mjs
+        run: cargo run --locked --release -p sqpt-testing --no-default-features -- export 500 "$SEED" | node crates/testing/postgres/check.mjs
 
   vscode:
     name: VS Code extension
