@@ -52,6 +52,8 @@ pub enum RelKind {
         not_null: Vec<bool>,
         /// The checks of the columns. A column is `Col(0, column index)`
         checks: Vec<Expr>,
+        /// For each column, the source column that has all of its values except NULL
+        references: Vec<Option<(RelId, usize)>>,
     },
     Model {
         ctes: Vec<RelId>,
@@ -182,6 +184,8 @@ pub enum ClaimKind {
     Implies(Expr, Box<ClaimKind>),
     /// sum(output column) = sum(source table.column)
     SumEq(usize, RelId, usize),
+    /// Every value of the column except NULL is in the column of the other table
+    References(usize, RelId, usize),
     /// Any condition on single rows (`tested` only). A column is `Col(0, column index)`
     Row(Expr),
 }
@@ -233,7 +237,7 @@ impl ClaimKind {
             Expr::Bin(*op, col(c), Box::new(v))
         };
         Some(match self {
-            ClaimKind::Grain(_) | ClaimKind::SumEq(..) => return None,
+            ClaimKind::Grain(_) | ClaimKind::SumEq(..) | ClaimKind::References(..) => return None,
             ClaimKind::NotNull(c) => Expr::IsNull(col(c), true),
             ClaimKind::IsNull(c) => Expr::IsNull(col(c), false),
             ClaimKind::Cmp(c, op, v) => cmp(c, op, v),
@@ -251,6 +255,13 @@ impl ClaimKind {
             ClaimKind::Implies(_, k) => return k.row_condition(),
             ClaimKind::Row(e) => e.clone(),
         })
+    }
+    /// The other table that the contract compares with
+    pub fn other(&self) -> Option<RelId> {
+        match self {
+            ClaimKind::SumEq(_, t, _) | ClaimKind::References(_, t, _) => Some(*t),
+            _ => None,
+        }
     }
     /// The left side of `implies`
     pub fn when(&self) -> Option<&Expr> {
@@ -369,10 +380,10 @@ impl Program {
     pub fn deps(&self, r: RelId) -> Vec<RelId> {
         let mut v: Vec<RelId> = self.rels[r].query().iter().flat_map(|q| q.tables.iter().map(|t| t.rel)).collect();
         v.extend(self.rels[r].union().iter().flat_map(|(parts, _)| parts.iter()));
-        v.extend(self.rels[r].claims.iter().filter_map(|c| match c.kind {
-            ClaimKind::SumEq(_, t, _) => Some(t),
-            _ => None,
-        }));
+        v.extend(self.rels[r].claims.iter().filter_map(|c| c.kind.other()));
+        if let RelKind::Source { references, .. } = &self.rels[r].kind {
+            v.extend(references.iter().flatten().map(|(t, _)| t));
+        }
         v.sort();
         v.dedup();
         v

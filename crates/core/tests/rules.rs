@@ -976,3 +976,165 @@ fn union_errors() {
         assert!(e.contains(want), "{model}: {e}");
     }
 }
+
+const STAR: &str = "
+source customers from raw.c (id int not null, region text not null, boss int references customers) grain id;
+source orders from raw.o (id int not null, cust int not null references customers, other int references customers, amount int not null) grain id;
+";
+
+/// Whether the last contract of the last model is proven. If it is not, there must be a counterexample
+fn star(models: &str) -> bool {
+    let p = resolve(&format!("{STAR}{models}")).unwrap_or_else(|e| panic!("{models}: {e}"));
+    let o = prove(&p).outcomes.last().unwrap().last().unwrap().clone();
+    let r = p.rels.len() - 1;
+    let found = counterexample(&p, r, &p.rels[r].claims.last().unwrap().kind).is_some();
+    let proven = matches!(o, Outcome::Proven(_));
+    assert_ne!(proven, found, "{models}: {o:?}");
+    proven
+}
+
+#[test]
+fn joins_with_references_keep_rows() {
+    let total = |from: &str| {
+        star(&format!(
+            "model m grain region ensures sum(total) = sum(orders.amount) as select c.region, sum(o.amount) as total from orders o {from} group by c.region;"
+        ))
+    };
+    assert!(total("join customers c on c.id = o.cust"));
+    assert!(total("join customers c on o.cust = c.id"));
+    // A NULL has no match
+    assert!(!total("join customers c on c.id = o.other"));
+    // Other conditions can remove the match
+    assert!(!total("join customers c on c.id = o.cust and c.region = 'a'"));
+    assert!(!total("join customers c on c.id = o.cust where c.region = 'a'"));
+    // Not the referenced column, or not a reference
+    assert!(!total("join customers c on c.boss = o.cust"));
+    assert!(!total("join customers c on c.id = o.amount"));
+    // Each join needs its own match
+    assert!(total("join customers c on c.id = o.cust join customers d on d.id = c.id"));
+    assert!(!total("join customers c on c.id = o.cust join customers d on d.id = c.boss"));
+
+    let region = |rest: &str| {
+        star(&format!(
+            "model m grain id ensures region is not null as select o.id, c.region from orders o {rest};"
+        ))
+    };
+    assert!(region("left join customers c on c.id = o.cust"));
+    assert!(!region("left join customers c on c.id = o.other"));
+    assert!(region("left join customers c on c.id = o.other where o.other is not null"));
+    assert!(!region("left join customers c on c.id = o.cust and c.region = 'a'"));
+    // A match in one table leads to a match in the next
+    assert!(region(
+        "left join customers d on d.id = o.cust left join customers c on c.id = d.id"
+    ));
+    assert!(!region(
+        "left join customers d on d.id = o.other left join customers c on c.id = d.id"
+    ));
+}
+
+#[test]
+fn references_pass_through_models() {
+    let fact = |dim: &str, column: &str| {
+        star(&format!(
+            "model dim grain id as {dim}; model fact grain id ensures cust references dim as select id, {column} as cust from orders;"
+        ))
+    };
+    let all = "select id, region from customers";
+    assert!(fact(all, "cust"));
+    // NULL is allowed
+    assert!(fact(all, "other"));
+    assert!(fact(all, "coalesce(other, cust)"));
+    assert!(fact(all, "case when amount > 1 then cust end"));
+    assert!(!fact(all, "amount"));
+    assert!(!fact(all, "cust + 1"));
+    assert!(!fact("select id, region from customers where region <> 'a'", "cust"));
+    assert!(fact("select distinct id, region from customers", "cust"));
+    assert!(!fact(
+        "select c.id, c.region from customers c join customers b on b.id = c.boss",
+        "cust"
+    ));
+    assert!(fact(
+        "select c.id, max(b.region) as r from customers c left join customers b on b.id = c.boss group by c.id",
+        "cust"
+    ));
+    let joined = "model dim grain id as select id, region from customers;
+        model fact grain id {} as select id, cust, amount from orders;
+        model m grain region ensures sum(total) = sum(orders.amount)
+        as select d.region, sum(f.amount) as total from fact f join dim d on d.id = f.cust group by d.region;";
+    // Known from the sources even if the contract is not written
+    assert!(star(&joined.replace("{}", "")));
+    let p = resolve(&format!(
+        "{STAR}{}",
+        joined
+            .replace("{}", "tested cust references dim because 'x'")
+            .replace("from customers;", "from customers where region <> 'a';")
+            .replace("sum(orders.amount)", "sum(fact.amount)")
+    ))
+    .unwrap();
+    let o = prove(&p).outcomes.last().unwrap().last().unwrap().clone();
+    assert!(matches!(&o, Outcome::Proven(d) if d.len() == 1), "{o:?}");
+}
+
+#[test]
+fn references_in_a_union() {
+    let union = |a: &str, b: &str| {
+        star(&format!(
+            "model m grain k tested because 'x' ensures k references customers as select {a} as k from orders union all select {b} as k from orders;"
+        ))
+    };
+    assert!(union("cust", "other"));
+    assert!(union("cust", "null"));
+    assert!(!union("cust", "amount"));
+    // One SELECT with all customers is enough
+    assert!(star(
+        "model dim grain id tested because 'x' as select id from customers where id > 1 union all select id from customers;
+         model fact grain id ensures cust references dim as select id, cust from orders;"
+    ));
+}
+
+#[test]
+fn reference_errors() {
+    for (src, want) in [
+        (
+            "source a from a (id int not null references b) grain id;",
+            "there is no source named `b`",
+        ),
+        (
+            "source a from a (id int not null references m) grain id; model m grain id as select id from a;",
+            "a source can only reference another source",
+        ),
+        (
+            "source a from a (id int not null, k int references a, l int) grain id, l;",
+            "the grain of `a` is not a single column",
+        ),
+        (
+            "source a from a (id int not null, k text references a) grain id;",
+            "columns of the same type",
+        ),
+        (
+            "source a from a (id int not null, k int references a (z)) grain id;",
+            "there is no column `z`",
+        ),
+        (
+            "source a from a (id int not null, k int references a (id, k)) grain id;",
+            "several columns",
+        ),
+        (
+            "source a from a (id int not null) grain id; model m grain id ensures id + 1 references a as select id from a;",
+            "write a column of the result",
+        ),
+        (
+            "source a from a (id int not null) grain id; model m grain id ensures id = 1 implies id references a as select id from a;",
+            "cannot be used with `implies`",
+        ),
+        (
+            "source a from a (id int not null) grain id; function f(x int) returns int ensures result references a as x; model m grain id as select id from a;",
+            "a function contract cannot use `references`",
+        ),
+    ] {
+        let e = resolve(src).unwrap_err();
+        assert!(e.contains(want), "{src}: {e}");
+    }
+    // Sources can refer to each other
+    resolve("source a from a (id int not null references b) grain id; source b from b (id int not null references a) grain id;").unwrap();
+}

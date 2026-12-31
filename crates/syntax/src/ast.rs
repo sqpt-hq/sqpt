@@ -63,6 +63,16 @@ pub struct ColumnDef {
     pub ty: Type,
     pub not_null: Option<Span>,
     pub check: Option<Expr>,
+    pub references: Option<Reference>,
+}
+
+/// `references table` or `references table (column)`
+#[derive(Debug, Clone)]
+pub struct Reference {
+    pub table: Ident,
+    /// If it is left out, the only grain column of the table
+    pub column: Option<Ident>,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone)]
@@ -104,6 +114,8 @@ pub struct Claim {
     /// The A in `A implies B`
     pub when: Option<Expr>,
     pub expr: Expr,
+    /// The right side of `column references table`
+    pub references: Option<Reference>,
     /// The reason in `tested ... because 'reason'`. None for `ensures`
     pub tested: Option<String>,
     pub span: Span,

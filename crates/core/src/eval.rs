@@ -536,6 +536,10 @@ pub fn holds(db: &Db, r: RelId, kind: &ClaimKind) -> R<bool> {
             rows.iter().all(|r| seen.insert(g.iter().map(|c| &r[*c]).collect::<Vec<_>>()))
         }
         ClaimKind::SumEq(c, t, j) => total(db, r, *c)? == total(db, *t, *j)?,
+        ClaimKind::References(c, t, j) => {
+            let other: HashSet<_> = db[*t].as_ref().expect("already calculated").iter().map(|r| &r[*j]).collect();
+            rows.iter().all(|r| r[*c] == Value::Null || other.contains(&r[*c]))
+        }
         _ => {
             let cond = kind.row_condition().expect("a contract on single rows");
             for r in rows {

@@ -68,6 +68,9 @@ pub fn resolve(items: Vec<Item>) -> std::result::Result<Program, Vec<Diagnostic>
     for i in 0..items.len() {
         b.visit(i);
     }
+    if b.errors.is_empty() {
+        b.source_references();
+    }
     if !b.errors.is_empty() {
         return Err(b.errors);
     }
@@ -287,6 +290,9 @@ impl Builder<'_> {
         }
         let mut cols = vec![Col { name: "result".into(), ty }];
         cols.extend(params.iter().cloned());
+        if let Some(x) = f.contract.claims.iter().find_map(|c| c.references.as_ref()) {
+            return Err(Some(Diagnostic::new(x.span, "a function contract cannot use `references`")));
+        }
         let claims = self.contract(&f.contract, &cols, &[]).map_err(|e| {
             e.map(|mut d| {
                 d.notes.retain(|n| !n.contains("tested"));
@@ -303,6 +309,7 @@ impl Builder<'_> {
                 grain: None,
                 not_null: vec![false; params.len()],
                 checks: vec![],
+                references: vec![None; params.len()],
             },
             claims: vec![],
         };
@@ -448,9 +455,78 @@ impl Builder<'_> {
                 grain,
                 not_null,
                 checks,
+                // Added at the end, because sources can refer to each other
+                references: vec![None; s.columns.len()],
             },
             claims: vec![],
         }))
+    }
+
+    /// Adds the `references` of the sources
+    fn source_references(&mut self) {
+        for (i, it) in self.items.iter().enumerate() {
+            let (Item::Source(s), State::Done(id)) = (it, &self.state[i]) else {
+                continue;
+            };
+            let id = *id;
+            for (c, col) in s.columns.iter().enumerate() {
+                let Some(x) = &col.references else { continue };
+                let target = match self.names.get(&x.table.name).map(|i| (&self.items[*i], &self.state[*i])) {
+                    Some((Item::Source(_), State::Done(t))) => self.referenced(x, *t, col.ty),
+                    Some(_) => Err(Diagnostic::new(x.table.span, "a source can only reference another source")
+                        .note("to compare with a model, write `ensures column references model` in a model that reads this source")),
+                    None => Err(Diagnostic::new(
+                        x.table.span,
+                        format!("there is no source named `{}`", x.table.name),
+                    )),
+                };
+                match target {
+                    Ok(t) => {
+                        let RelKind::Source { references, .. } = &mut self.program.rels[id].kind else {
+                            unreachable!("a source")
+                        };
+                        references[c] = Some(t);
+                    }
+                    Err(d) => self.errors.push(d),
+                }
+            }
+        }
+    }
+
+    /// The column that `references` means
+    fn referenced(&self, x: &ast::Reference, t: RelId, ty: Type) -> std::result::Result<(RelId, usize), Diagnostic> {
+        let rel = &self.program.rels[t];
+        let grain = match &rel.kind {
+            RelKind::Source { grain, .. } => grain.as_ref(),
+            _ => rel
+                .grain_claim()
+                .and_then(|c| if let ClaimKind::Grain(g) = &c.kind { Some(g) } else { None }),
+        };
+        let c = match (&x.column, grain.map(Vec::as_slice)) {
+            (Some(n), _) => column(n, &rel.cols)?,
+            (None, Some([c])) => *c,
+            _ => {
+                return Err(Diagnostic::new(
+                    x.span,
+                    format!(
+                        "the grain of `{}` is not a single column, so write the column: `references {} (column)`",
+                        rel.name, rel.name
+                    ),
+                ));
+            }
+        };
+        let other = rel.cols[c].ty;
+        if ty != other || ty == Type::Float {
+            return Err(Diagnostic::new(
+                x.span,
+                format!(
+                    "`references` needs columns of the same type, and not float, but these are {} and {}",
+                    ty.name(),
+                    other.name()
+                ),
+            ));
+        }
+        Ok((t, c))
     }
 
     fn push(&mut self, r: Rel) -> RelId {
@@ -699,6 +775,23 @@ impl Builder<'_> {
             });
         }
         for cl in &c.claims {
+            if let Some(x) = &cl.references {
+                let ExprKind::Column { table: None, name } = &cl.expr.kind else {
+                    return Err(Some(Diagnostic::new(
+                        cl.expr.span,
+                        "write a column of the result before `references`",
+                    )));
+                };
+                let i = column(name, cols)?;
+                let t = self.lookup(&x.table, ctes)?;
+                let (t, j) = self.referenced(x, t, cols[i].ty)?;
+                out.push(Claim {
+                    kind: ClaimKind::References(i, t, j),
+                    tested: cl.tested.clone(),
+                    span: cl.span,
+                });
+                continue;
+            }
             for e in ast_conjuncts(&cl.expr) {
                 let mut kind = self.claim(e, cols, ctes, cl.tested.is_some())?;
                 if let Some(a) = &cl.when {
@@ -773,7 +866,7 @@ impl Builder<'_> {
             None => {
                 return Err(Some(
                     Diagnostic::new(e.span, "sqpt cannot prove contracts of this form")
-                        .note("forms that can be proven: `column is not null`, `column is null`, `column (= < <= > >=) number`, `column in (value, ...)`, `column is null or column >= number`, `sum(output_column) = sum(source_table.column)`, these joined with `and`, and these after `condition implies`")
+                        .note("forms that can be proven: `column is not null`, `column is null`, `column (= < <= > >=) number`, `column in (value, ...)`, `column is null or column >= number`, `sum(output_column) = sum(source_table.column)`, `column references table`, these joined with `and`, and these after `condition implies`")
                         .note("to check it on the real data instead, write `tested condition because 'reason'`"),
                 ));
             }

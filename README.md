@@ -117,6 +117,7 @@ A `.sqpt` file is SQL with these additions. **[Syntax reference](docs/syntax.md)
 | `model` | Name a query and its contracts. Add `materialized` to save the result as a table instead of a view |
 | `grain` | Say what one row represents |
 | `ensures`, `implies` | Contracts that must be proven |
+| `references` | Say that every value is also in another table, so that a join finds a match for every row |
 | `tested ... because` | A contract that is checked on the real data instead of proven |
 | `function` | Name a calculation, with its own contracts |
 

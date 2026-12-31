@@ -136,6 +136,10 @@ impl Program {
         display(e, &col, &self.query_col_ty(q))
     }
 
+    fn reference_text(&self, column: &str, t: RelId, c: usize) -> String {
+        format!("{column} references {} ({})", self.rels[t].name, self.rels[t].cols[c].name)
+    }
+
     fn kind_text(&self, r: RelId, kind: &ClaimKind) -> String {
         let cols = &self.rels[r].cols;
         let show = |e: &Expr| display(e, &|_, c| cols[c].name.clone(), &|_, c| cols[c].ty);
@@ -147,6 +151,7 @@ impl Program {
                     cols[*i].name, self.rels[*t].name, self.rels[*t].cols[*j].name
                 )
             }
+            ClaimKind::References(i, t, j) => self.reference_text(&cols[*i].name, *t, *j),
             ClaimKind::Implies(a, k) => format!("{} implies {}", show(a), self.kind_text(r, k)),
             k => show(&k.row_condition().expect("a contract on single rows")),
         }
@@ -322,9 +327,7 @@ impl Emitter<'_> {
     /// SQL that returns the rows that violate a contract (0 rows means it passes). `owner` is the model that has the CTEs
     pub fn claim_test_sql(&self, owner: RelId, r: RelId, kind: &ClaimKind) -> String {
         let with = match &self.p.rels[owner].kind {
-            RelKind::Model { ctes, .. } if owner != r || matches!(kind, ClaimKind::SumEq(_, t, _) if ctes.contains(t)) => {
-                self.with_sql(ctes)
-            }
+            RelKind::Model { ctes, .. } if owner != r || kind.other().is_some_and(|t| ctes.contains(&t)) => self.with_sql(ctes),
             _ => String::new(),
         };
         let cols = &self.p.rels[r].cols;
@@ -342,6 +345,14 @@ impl Emitter<'_> {
                 self.ident(&self.p.rels[*t].cols[*j].name),
                 self.physical(*t)
             ),
+            ClaimKind::References(i, t, j) => {
+                let c = self.ident(&cols[*i].name);
+                format!(
+                    "select * from {from} as v where v.{c} is not null and not exists (select 1 from {} as r where r.{} = v.{c})",
+                    self.physical(*t),
+                    self.ident(&self.p.rels[*t].cols[*j].name)
+                )
+            }
             _ => {
                 let cond = match kind.row_condition().expect("a contract on single rows") {
                     // A condition that is never NULL is written as it is
@@ -394,6 +405,7 @@ impl Emitter<'_> {
             grain,
             not_null,
             checks,
+            references,
             ..
         } = &rel.kind
         else {
@@ -433,6 +445,16 @@ impl Emitter<'_> {
                     name: format!("{}_not_null", c.name),
                     text: format!("{} not null", c.name),
                     sql: self.claim_test_sql(r, r, &ClaimKind::NotNull(i)),
+                    is_type: false,
+                });
+            }
+        }
+        for (i, x) in references.iter().enumerate() {
+            if let Some((t, j)) = x {
+                out.push(SourceTest {
+                    name: format!("{}_references", rel.cols[i].name),
+                    text: self.p.reference_text(&rel.cols[i].name, *t, *j),
+                    sql: self.claim_test_sql(r, r, &ClaimKind::References(i, *t, *j)),
                     is_type: false,
                 });
             }

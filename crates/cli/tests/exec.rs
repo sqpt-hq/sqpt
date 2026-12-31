@@ -152,6 +152,25 @@ fn verify_checks_proven_contracts() {
 }
 
 #[test]
+fn references_are_checked_on_the_real_data() {
+    let db = Db::new("references");
+    db.sql("create table raw.dim (id int); insert into raw.dim values (1); create table raw.fact (id int, k int); insert into raw.fact values (1, 1), (2, null)");
+    fs::write(
+        db.0.join("a.sqpt"),
+        "source dim from raw.dim (id int not null) grain id; source fact from raw.fact (id int not null, k int references dim) grain id;
+         model m grain id ensures k references dim as select id, k from fact;",
+    )
+    .unwrap();
+    // NULL is allowed
+    let (code, out) = db.sqpt(&["run", "--database", "t.db", "--verify"]);
+    assert_eq!(code, 0, "{out}");
+    db.sql("insert into raw.fact values (3, 7)");
+    let (code, out) = db.run();
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("`k references dim (id)`") && out.contains("  3  | 7"), "{out}");
+}
+
+#[test]
 fn other_objects_are_not_replaced() {
     let db = Db::new("others");
     db.write(MODELS);
