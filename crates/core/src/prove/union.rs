@@ -11,12 +11,21 @@ pub(super) struct Union<'a> {
     all: bool,
     fault: Fault,
     provers: Vec<Prover<'a>>,
+    /// The same with LEFT JOINs that always find a match as INNER JOINs
+    inner: Vec<Option<(Prover<'a>, &'a Deps)>>,
     /// The facts about each SELECT
     facts: Vec<&'a Facts>,
 }
 
 impl<'a> Union<'a> {
-    pub fn new(p: &'a Program, r: RelId, facts: &'a [Facts], product_scale: Option<u32>, fault: Fault) -> Option<Self> {
+    pub fn new(
+        p: &'a Program,
+        r: RelId,
+        facts: &'a [Facts],
+        inner: &'a [Option<(Query, Deps)>],
+        product_scale: Option<u32>,
+        fault: Fault,
+    ) -> Option<Self> {
         let (parts, all) = p.rels[r].union()?;
         let prover = |x: &RelId| Prover::new(p, p.rels[*x].query().expect("SELECT"), facts, product_scale, fault);
         Some(Union {
@@ -25,6 +34,15 @@ impl<'a> Union<'a> {
             all,
             fault,
             provers: parts.iter().map(prover).collect(),
+            inner: parts
+                .iter()
+                .map(|x| {
+                    inner
+                        .get(*x)?
+                        .as_ref()
+                        .map(|(q, d)| (Prover::new(p, q, facts, product_scale, fault), d))
+                })
+                .collect(),
             facts: parts.iter().map(|x| &facts[*x]).collect(),
         })
     }
@@ -48,6 +66,9 @@ impl<'a> Union<'a> {
                     parts().map(|c| c.range.clone()).reduce(Range::hull).expect("two or more")
                 },
                 totals: vec![],
+                refs: self.refs(i),
+                // It is enough that one of the SELECTs has them all
+                covers: parts().flat_map(|c| c.covers.clone()).collect(),
             }
         };
         Facts {
@@ -56,6 +77,19 @@ impl<'a> Union<'a> {
             cols: (0..self.cols.len()).map(column).collect(),
             stable: every(&|f| f.stable.clone()),
         }
+    }
+
+    /// Columns that have the values of every SELECT. A SELECT with `null` as the column does not matter
+    fn refs(&self, i: usize) -> Vec<((RelId, usize), Deps)> {
+        let parts = self.facts.iter().zip(&self.provers);
+        parts
+            .filter(|(_, p)| p.q.items[i] != Expr::Null)
+            .map(|(f, _)| f.cols[i].refs.clone())
+            .reduce(|a, b| {
+                let both = |(x, d): (_, Deps)| b.iter().find(|(y, _)| *y == x).map(|(_, e)| (x, &d | e));
+                a.into_iter().filter_map(both).collect()
+            })
+            .unwrap_or_default()
     }
 
     /// Whether no possible value in SELECT `a` can be a value in SELECT `b`
@@ -177,7 +211,7 @@ impl<'a> Union<'a> {
             self.provers.len()
         };
         for (k, p) in self.provers.iter().enumerate().take(checked) {
-            match p.claim(kind) {
+            match either(p, self.inner[k].as_ref(), kind) {
                 Outcome::Proven(d) => deps.extend(d),
                 Outcome::Unproven(w) => why.extend(self.in_part(k, w)),
                 Outcome::Tested => unreachable!("removed before the call"),

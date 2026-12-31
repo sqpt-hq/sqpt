@@ -10,6 +10,7 @@ A `.sqpt` file is SQL with a few additions. This page describes the additions. T
 | [`grain`](#grain) | Say what one row represents |
 | [`ensures`](#ensures) | A contract that must be proven |
 | [`implies`](#implies) | A contract for some of the rows |
+| [`references`](#references) | Every value of a column is also in another table |
 | [`tested ... because`](#tested) | A contract that is checked on the real data instead of proven |
 | [Contracts in `with`](#contracts-in-with) | Contracts on intermediate results |
 | [`function`](#function) | Name a calculation, with its own contracts |
@@ -28,7 +29,7 @@ In the patterns below, `[ ]` marks an optional part and `...` marks a part that 
 
 ```text
 source name from [[database.]schema.]table (
-  column type [not null] [check (condition)],
+  column type [not null] [check (condition)] [references source [(column)]],
   ...
 )
 grain column, ...;
@@ -133,6 +134,7 @@ A contract that sqpt must prove. These forms can be proven:
 | Equal to a text, date or bool value | `label = 'active'` |
 | Any of the three forms above, or NULL | `total is null or total >= 0` |
 | The total is the same as in another table | `sum(total) = sum(orders.amount)` |
+| Every value is also in another table | `customer_id references dim_customers`. See [`references`](#references) |
 
 ```sql
 model order_labels
@@ -214,6 +216,67 @@ from orders;
 - A can be any condition on the columns of the result. B must be one of the forms in [`ensures`](#ensures), except totals
 - `implies` cannot be chained. Write separate contracts
 - It is proven by following the branches of `case` and `coalesce`
+
+## `references`
+
+```text
+column type references source [(column)]        -- in a source
+ensures column references table [(column)]      -- in a model or a query in `with`
+```
+
+Says that every value of the column is also in a column of another table, like a foreign key. This is useful in a star schema, where a fact table is joined with its dimensions: without it, a fact whose dimension row is missing disappears in a `join`, and the totals change.
+
+```sql
+source products from raw.products (
+  product_id int not null,
+  category   text not null
+)
+grain product_id;
+
+source sales from raw.sales (
+  sale_id    int not null,
+  product_id int not null references products,
+  quantity   int not null
+)
+grain sale_id;
+
+model dim_products
+grain product_id
+as
+select product_id, category
+from products;
+
+model fact_sales
+grain sale_id
+ensures product_id references dim_products
+as
+select sale_id, product_id, quantity
+from sales;
+
+model category_sales
+grain category
+ensures sum(total) = sum(fact_sales.quantity)
+as
+select p.category, sum(s.quantity) as total
+from fact_sales s
+join dim_products p on p.product_id = s.product_id
+group by p.category;
+```
+
+- If you leave out the column, it is the `grain` of the other table, which must then be a single column
+- NULL is not checked. Add `not null` if every row must have a match
+- In a `source`, the other table must be a `source` too. `sqpt run` checks it on the real data, which reads the column in both tables
+- In a model, sqpt proves it from the `references` of the sources, if the other table has not lost any rows, for example in a `where`. If it cannot be proven, use [`tested`](#tested)
+- `references` with several columns, and `implies` with `references`, are not supported
+
+It is used in proofs when the `on` of a join only compares the two columns with `=`, and the column is not NULL:
+
+| Join | What sqpt knows |
+|---|---|
+| `join` | No row is lost. If the other column is the grain, no row is repeated either, so totals stay the same |
+| `left join` | Every row has a match, so columns that are `not null` in the other table are not NULL in the result |
+
+Example: `sqpt check examples/star`
 
 ## `tested`
 

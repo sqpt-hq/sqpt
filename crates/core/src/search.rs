@@ -113,7 +113,11 @@ impl Pool {
 /// Whether the data satisfies the declarations of the source
 fn valid_source(db: &Db, p: &Program, r: RelId) -> Result<bool, GiveUp> {
     let RelKind::Source {
-        grain, not_null, checks, ..
+        grain,
+        not_null,
+        checks,
+        references,
+        ..
     } = &p.rels[r].kind
     else {
         return Ok(true);
@@ -128,6 +132,15 @@ fn valid_source(db: &Db, p: &Program, r: RelId) -> Result<bool, GiveUp> {
             return Ok(false);
         }
     }
+    for (c, x) in references.iter().enumerate() {
+        // While the data is being created, the other table may not exist yet
+        if let Some((t, j)) = x
+            && db[*t].is_some()
+            && !holds(db, r, &ClaimKind::References(c, *t, *j))?
+        {
+            return Ok(false);
+        }
+    }
     grain.as_ref().map_or(Ok(true), |g| holds(db, r, &ClaimKind::Grain(g.clone())))
 }
 
@@ -136,15 +149,24 @@ pub fn random_sources(p: &Program, rels: &[RelId], pool: &Pool, max_rows: usize,
     let mut db: Db = vec![None; p.rels.len()];
     for &r in rels {
         let rel = &p.rels[r];
-        let RelKind::Source { not_null, .. } = &rel.kind else { continue };
+        let RelKind::Source { not_null, references, .. } = &rel.kind else {
+            continue;
+        };
         db[r] = Some(vec![]);
         for _ in 0..rng.below(max_rows + 1) {
             for _ in 0..8 {
                 let row: Row = rel
                     .cols
                     .iter()
-                    .zip(not_null)
-                    .map(|(c, n)| if !n && rng.chance(20) { Value::Null } else { pool.value(c.ty, rng) })
+                    .zip(not_null.iter().zip(references))
+                    .map(|(c, (n, x))| {
+                        let other = x.and_then(|(t, j)| db[t].as_ref().filter(|v| !v.is_empty()).map(|v| &v[rng.below(v.len())][j]));
+                        match other {
+                            _ if !n && rng.chance(20) => Value::Null,
+                            Some(v) => v.clone(),
+                            None => pool.value(c.ty, rng),
+                        }
+                    })
                     .collect();
                 db[r].as_mut().unwrap().push(row);
                 if valid_source(&db, p, r) == Ok(true) {
@@ -154,7 +176,27 @@ pub fn random_sources(p: &Program, rels: &[RelId], pool: &Pool, max_rows: usize,
             }
         }
     }
-    db
+    // Remove rows that refer to nothing, until nothing changes. A removed row may have been referred to
+    loop {
+        let mut changed = false;
+        for &r in rels {
+            let RelKind::Source { references, .. } = &p.rels[r].kind else {
+                continue;
+            };
+            for (c, x) in references.iter().enumerate() {
+                let Some((t, j)) = x else { continue };
+                let Some(other) = &db[*t] else { continue };
+                let keys: Vec<Value> = other.iter().map(|row| row[*j].clone()).collect();
+                let rows = db[r].as_mut().expect("created above");
+                let before = rows.len();
+                rows.retain(|row| row[c] == Value::Null || keys.contains(&row[c]));
+                changed |= rows.len() < before;
+            }
+        }
+        if !changed {
+            return db;
+        }
+    }
 }
 
 /// Whether all upstream `tested` contracts hold on this data
@@ -180,8 +222,8 @@ pub struct Counterexample {
 /// Looks for small data that violates the contract `kind`
 pub fn counterexample(p: &Program, r: RelId, kind: &ClaimKind) -> Option<Counterexample> {
     let mut rels = p.upstream(r);
-    if let ClaimKind::SumEq(_, t, _) = kind {
-        rels.extend(p.upstream(*t));
+    if let Some(t) = kind.other() {
+        rels.extend(p.upstream(t));
         rels.sort();
         rels.dedup();
     }

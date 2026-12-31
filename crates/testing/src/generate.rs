@@ -147,6 +147,10 @@ impl Gen<'_> {
             .iter()
             .map(|(n, t)| {
                 let mut s = format!("{n} {}", t.name());
+                if *t == Type::Int && self.rng.chance(35) {
+                    // Also the table itself
+                    s += &format!(" references s{} (c0)", self.rng.below(i + 1));
+                }
                 if self.rng.chance(45) {
                     s += " not null";
                 }
@@ -202,6 +206,18 @@ impl Gen<'_> {
             },
             text,
         )
+    }
+
+    /// Int columns that `references` can refer to
+    fn targets(&mut self, scope: &[Table]) -> Vec<(String, String)> {
+        let all: Vec<_> = scope
+            .iter()
+            .flat_map(|t| t.cols.iter().filter(|c| c.1 == Type::Int).map(|c| (t.name.clone(), c.0.clone())))
+            .collect();
+        if all.is_empty() {
+            return all;
+        }
+        (0..4).map(|_| self.rng.pick(&all).clone()).collect()
     }
 
     fn function(&mut self, i: usize) -> String {
@@ -471,7 +487,8 @@ impl Gen<'_> {
         let first = self.rng.below(n);
         let parts: Vec<String> = (0..n).map(|k| self.branch(&types, k != first, scope)).collect();
         let cols: Vec<Column> = types.iter().enumerate().map(|(i, t)| (format!("c{i}"), *t)).collect();
-        let contract = self.contract(&cols, &[]);
+        let targets = self.targets(scope);
+        let contract = self.contract(&cols, &[], &targets);
         let table = Table {
             name,
             cols,
@@ -562,7 +579,7 @@ impl Gen<'_> {
             let key = format!("case when {c} > {} then 1 when {c} < {} then 1 else 0 end", self.num(), self.num());
             let out: Vec<Column> = ["c0", "c1", "c2"].map(|n| (n.to_string(), Type::Int)).to_vec();
             let sql = format!("select {key} as c0, min({c}) as c1, max({c}) as c2 {from} group by {key}");
-            let contract = self.contract(&out, &[]);
+            let contract = self.contract(&out, &[], &[]);
             return (
                 Table {
                     name,
@@ -669,7 +686,8 @@ impl Gen<'_> {
                 .filter(|c| matches!(c.1, Type::Int | Type::Decimal))
                 .map(|c| (head.name.clone(), c.0.clone())),
         );
-        let contract = self.contract(&out, &bases);
+        let targets = self.targets(scope);
+        let contract = self.contract(&out, &bases, &targets);
         let ranks = items
             .iter()
             .zip(&out)
@@ -708,7 +726,7 @@ impl Gen<'_> {
         format!("{when} implies {then}")
     }
 
-    fn contract(&mut self, out: &[Column], bases: &[(String, String)]) -> String {
+    fn contract(&mut self, out: &[Column], bases: &[(String, String)], targets: &[(String, String)]) -> String {
         let mut g = self.rng.pick(out).0.clone();
         if out.len() > 1 && self.rng.chance(30) {
             g = "c0, c1".into();
@@ -733,6 +751,11 @@ impl Gen<'_> {
             if matches!(t, Type::Int | Type::Decimal) {
                 for (b, bc) in bases {
                     claims.push(format!("sum({c}) = sum({b}.{bc})"));
+                }
+            }
+            if *t == Type::Int {
+                for (b, bc) in targets {
+                    claims.push(format!("{c} references {b} ({bc})"));
                 }
             }
             if matches!(t, Type::Text | Type::Int) {

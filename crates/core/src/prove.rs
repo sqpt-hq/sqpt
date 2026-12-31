@@ -4,6 +4,7 @@
 //! When in doubt, report it as unproven. Only source declarations, proven contracts and `tested` contracts may be assumed.
 
 mod explain;
+mod references;
 mod rows;
 mod union;
 mod values;
@@ -86,6 +87,12 @@ pub enum Fault {
     LeftIsNull,
     /// Treats a part of `or` in a `check` as true when the other part is false, although it can be NULL
     CheckOrIgnoresNull,
+    /// Assumes that a row with NULL in a column with `references` has a match
+    ReferenceIgnoresNull,
+    /// Assumes that a row has a match although the ON of the join has other conditions
+    ReferenceIgnoresConditions,
+    /// Assumes that a filtered table still has all values
+    ReferenceIgnoresFilter,
     /// Accepts NULL in comparison contracts
     ComparisonIgnoresNull,
     /// Assumes that a `case` that covers all possible values also covers rows with NULL
@@ -137,6 +144,9 @@ impl Fault {
         Fault::SplitsGroupKeys,
         Fault::LeftIsNull,
         Fault::CheckOrIgnoresNull,
+        Fault::ReferenceIgnoresNull,
+        Fault::ReferenceIgnoresConditions,
+        Fault::ReferenceIgnoresFilter,
         Fault::ComparisonIgnoresNull,
         Fault::CoverageIgnoresNull,
         Fault::RowNumberIgnoresPartition,
@@ -389,6 +399,10 @@ struct ColFacts {
     range: Range,
     /// Source columns whose total equals the total of this column
     totals: Vec<((RelId, usize), Deps)>,
+    /// Columns that have all values of this column except NULL
+    refs: Vec<((RelId, usize), Deps)>,
+    /// Columns whose values except NULL are all in this column
+    covers: Vec<((RelId, usize), Deps)>,
 }
 
 /// Picks the one that relies on fewer assumptions
@@ -484,6 +498,8 @@ struct Prover<'a> {
     p: &'a Program,
     q: &'a Query,
     facts: Vec<&'a Facts>,
+    /// The facts about all tables so far
+    all: &'a [Facts],
     /// The scale to which the product of two decimals is rounded (depends on the dialect)
     product_scale: Option<u32>,
     fault: Fault,
@@ -521,6 +537,7 @@ impl<'a> Prover<'a> {
             p,
             q,
             facts: q.tables.iter().map(|t| &all[t.rel]).collect(),
+            all,
             product_scale: None,
             fault: Fault::None,
             not_null: HashMap::new(),
@@ -924,10 +941,19 @@ impl<'a> Prover<'a> {
         for t in 1..q.tables.len() {
             let name = self.label(t);
             if !self.is_left(t) {
-                if self.fault != Fault::SumIgnoresInnerJoin {
-                    why.push(format!("the INNER / CROSS JOIN with {name} can remove or repeat rows of {head}"));
+                if self.fault == Fault::SumIgnoresInnerJoin {
+                    continue;
                 }
-            } else if let Some(d) = from_head.get(&Attr::Row(t)) {
+                let Some(d) = self.always_matched(t) else {
+                    why.push(format!("the INNER / CROSS JOIN with {name} can remove or repeat rows of {head}"));
+                    if let Some(hint) = self.reference_hint(t) {
+                        why.push(hint);
+                    }
+                    continue;
+                };
+                deps.extend(d);
+            }
+            if let Some(d) = from_head.get(&Attr::Row(t)) {
                 deps.extend(d.iter().copied());
             } else if self.fault != Fault::SumIgnoresFanout {
                 why.push(format!(
@@ -953,6 +979,8 @@ impl<'a> Prover<'a> {
                     domain: self.domain(e),
                     range: self.range(e),
                     totals: self.totals(i).0,
+                    refs: self.refs(i),
+                    covers: self.covers(i),
                 }
             })
             .collect();
@@ -987,6 +1015,10 @@ impl<'a> Prover<'a> {
                     ));
                 }
                 proven(d, why)
+            }
+            ClaimKind::References(i, t, j) => {
+                let why = self.reference_reason(&self.q.items[*i], (*t, *j));
+                proven(self.refers(&self.q.items[*i], (*t, *j)), vec![why])
             }
             ClaimKind::Row(_) => Outcome::Unproven(vec!["sqpt cannot prove contracts of this form".into()]),
         }
@@ -1051,13 +1083,23 @@ pub fn prove_with(p: &Program, product_scale: Option<u32>, fault: Fault) -> Proo
         ties: vec![],
         facts: vec![],
     };
+    // For each table, the query with LEFT JOINs that always find a match as INNER JOINs
+    let mut inner: Vec<Option<(Query, Deps)>> = vec![];
     for (id, rel) in p.rels.iter().enumerate() {
         let mut numbered = vec![];
         let mut ties = vec![];
+        inner.push(
+            rel.query()
+                .and_then(|q| references::rewrite(p, q, &proof.facts, product_scale, fault)),
+        );
         let (mut facts, outcomes) = match &rel.kind {
             RelKind::Source {
-                grain, not_null, checks, ..
-            } => (source_facts(rel, grain, not_null, checks, fault), vec![]),
+                grain,
+                not_null,
+                checks,
+                references,
+                ..
+            } => (source_facts(rel, grain, not_null, checks, references, fault), vec![]),
             _ => {
                 let claims = |claim: &dyn Fn(&ClaimKind) -> Outcome| {
                     let one = |c: &Claim| {
@@ -1069,14 +1111,19 @@ pub fn prove_with(p: &Program, product_scale: Option<u32>, fault: Fault) -> Proo
                     };
                     rel.claims.iter().map(one).collect::<Vec<_>>()
                 };
-                if let Some(union) = union::Union::new(p, id, &proof.facts, product_scale, fault) {
+                if let Some(union) = union::Union::new(p, id, &proof.facts, &inner, product_scale, fault) {
                     (union.derived(), claims(&|k| union.claim(k)))
                 } else {
                     let query = rel.query().expect("neither a source nor a union");
-                    let prover = Prover::new(p, query, &proof.facts, product_scale, fault);
+                    let written = Prover::new(p, query, &proof.facts, product_scale, fault);
+                    let inner = inner[id]
+                        .as_ref()
+                        .map(|(q, d)| (Prover::new(p, q, &proof.facts, product_scale, fault), d));
+                    // If the rewritten query relies on nothing, its facts replace those of the query as written
+                    let prover = inner.as_ref().filter(|(_, d)| d.is_empty()).map_or(&written, |(x, _)| x);
                     numbered = prover.window_grains();
                     ties = prover.ties(id);
-                    (prover.derived(), claims(&|k| prover.claim(k)))
+                    (prover.derived(), claims(&|k| either(&written, inner.as_ref(), k)))
                 }
             }
         };
@@ -1089,7 +1136,7 @@ pub fn prove_with(p: &Program, product_scale: Option<u32>, fault: Fault) -> Proo
                 Outcome::Unproven(_) if fault == Fault::UsesUnproven => Deps::new(),
                 Outcome::Unproven(_) => continue,
             };
-            assume(rel, &mut facts, &c.kind, deps);
+            assume(rel, &proof.facts, &mut facts, &c.kind, deps);
         }
         // Put the declared grain first, and also allow grains known from row numbers
         facts.grains.extend(numbered);
@@ -1106,14 +1153,25 @@ pub fn prove_with(p: &Program, product_scale: Option<u32>, fault: Fault) -> Proo
     proof
 }
 
-/// A contract on totals calculates the source table again to compare. This does not work for a table whose result changes on each run
+/// Proves a contract with the rewritten query, or else with the query as written
+fn either(written: &Prover, inner: Option<&(Prover, &Deps)>, kind: &ClaimKind) -> Outcome {
+    let first = written.claim(kind);
+    if let (Outcome::Unproven(_), Some((p, deps))) = (&first, inner)
+        && let Outcome::Proven(d) = p.claim(kind)
+    {
+        return Outcome::Proven(&d | deps);
+    }
+    first
+}
+
+/// A contract on totals and `references` calculate the other table again to compare. This does not work for a table whose result changes on each run
 fn repeatable(p: &Program, facts: &[Facts], kind: &ClaimKind, o: Outcome) -> Outcome {
-    match (kind, o) {
-        (ClaimKind::SumEq(_, t, _), Outcome::Proven(d)) => match &facts[*t].stable {
+    match (kind.other(), o) {
+        (Some(t), Outcome::Proven(d)) => match &facts[t].stable {
             Some(s) => Outcome::Proven(&d | s),
             None => Outcome::Unproven(vec![format!(
-                "the result of `{}` can change on each run when the order of its `row_number()` has ties, so totals cannot be compared",
-                p.rels[*t].name
+                "the result of `{}` can change on each run when the order of its `row_number()` has ties, so the two cannot be compared",
+                p.rels[t].name
             )]),
         },
         (_, o) => o,
@@ -1121,7 +1179,7 @@ fn repeatable(p: &Program, facts: &[Facts], kind: &ClaimKind, o: Outcome) -> Out
 }
 
 /// Adds proven and `tested` contracts to the assumptions of later proofs
-fn assume(rel: &Rel, f: &mut Facts, kind: &ClaimKind, deps: Deps) {
+fn assume(rel: &Rel, all: &[Facts], f: &mut Facts, kind: &ClaimKind, deps: Deps) {
     let mut range = |i: usize, op: BinOp, v: Dec| {
         if rel.cols[i].ty != Type::Float {
             let r = Range {
@@ -1134,6 +1192,13 @@ fn assume(rel: &Rel, f: &mut Facts, kind: &ClaimKind, deps: Deps) {
     match kind {
         ClaimKind::Grain(g) => return f.grains.push((g.clone(), deps)),
         ClaimKind::SumEq(i, t, j) => return f.cols[*i].totals.push(((*t, *j), deps)),
+        ClaimKind::References(i, t, j) => {
+            // If the other table changes on each run, a check of one run says nothing about the next
+            if let Some(s) = &all[*t].stable {
+                f.cols[*i].refs.push(((*t, *j), &deps | s));
+            }
+            return;
+        }
         // The range of non-NULL values also holds on the right side of a LEFT JOIN
         ClaimKind::Cmp(i, op, v) | ClaimKind::NullOr(i, op, v) => range(*i, *op, *v),
         ClaimKind::OneOf { col, values, .. } if rel.cols[*col].ty != Type::Float => values::narrow(&mut f.cols[*col].domain, values, &deps),
@@ -1147,18 +1212,28 @@ fn assume(rel: &Rel, f: &mut Facts, kind: &ClaimKind, deps: Deps) {
     }
 }
 
-fn source_facts(rel: &Rel, grain: &Option<Vec<usize>>, not_null: &[bool], checks: &[Expr], fault: Fault) -> Facts {
+fn source_facts(
+    rel: &Rel,
+    grain: &Option<Vec<usize>>,
+    not_null: &[bool],
+    checks: &[Expr],
+    references: &[Option<(RelId, usize)>],
+    fault: Fault,
+) -> Facts {
     let mut f = Facts {
         stable: Some(Deps::new()),
         rows: vec![],
         grains: grain.iter().map(|g| (g.clone(), Deps::new())).collect(),
         cols: not_null
             .iter()
-            .map(|n| ColFacts {
+            .zip(references)
+            .map(|(n, x)| ColFacts {
                 not_null: n.then(Deps::new),
                 domain: None,
                 range: Range::any(),
                 totals: vec![],
+                refs: x.iter().map(|x| (*x, Deps::new())).collect(),
+                covers: vec![],
             })
             .collect(),
     };
@@ -1226,7 +1301,7 @@ fn true_if_not_false(e: &Expr, f: &Facts, fault: Fault) -> Option<Expr> {
 
 /// Grains that can be proven and have no unnecessary column (up to 3 columns)
 pub fn grain_candidates(p: &Program, proof: &Proof, r: RelId) -> Vec<Vec<usize>> {
-    let union = union::Union::new(p, r, &proof.facts, None, Fault::None);
+    let union = union::Union::new(p, r, &proof.facts, &[], None, Fault::None);
     let prover = p.rels[r].query().map(|q| Prover::new(p, q, &proof.facts, None, Fault::None));
     let proven = |cols: &[usize]| match (&union, &prover) {
         (Some(u), _) => u.grain(cols).is_ok(),

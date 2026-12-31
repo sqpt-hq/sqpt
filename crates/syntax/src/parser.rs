@@ -326,7 +326,7 @@ impl Parser<'_> {
     fn column_def(&mut self) -> Result<ColumnDef> {
         let name = self.ident("a column name")?;
         let ty = self.ty("a column type", false)?.0;
-        let (mut not_null, mut check) = (None, None);
+        let (mut not_null, mut check, mut references) = (None, None, None);
         loop {
             if self.at("not") && not_null.is_none() {
                 let s = self.next().span;
@@ -336,11 +336,44 @@ impl Parser<'_> {
                 self.expect_sym("(")?;
                 check = Some(self.expr()?);
                 self.expect_sym(")")?;
+            } else if self.at("references") && references.is_none() {
+                references = self.reference()?;
             } else {
                 break;
             }
         }
-        Ok(ColumnDef { name, ty, not_null, check })
+        Ok(ColumnDef {
+            name,
+            ty,
+            not_null,
+            check,
+            references,
+        })
+    }
+
+    /// `references table [(column)]`, if it is there
+    fn reference(&mut self) -> Result<Option<Reference>> {
+        let start = self.peek().span;
+        if !self.eat("references") {
+            return Ok(None);
+        }
+        let table = self.ident("the name of a source or model")?;
+        let mut column = None;
+        if self.eat_sym("(") {
+            column = Some(self.ident("a column name")?);
+            if self.at_sym(",") {
+                return Err(Diagnostic::new(
+                    self.peek().span,
+                    "`references` with several columns is not supported",
+                ));
+            }
+            self.expect_sym(")")?;
+        }
+        Ok(Some(Reference {
+            table,
+            column,
+            span: start.to(self.prev_span()),
+        }))
     }
 
     fn model(&mut self) -> Result<Model> {
@@ -377,11 +410,14 @@ impl Parser<'_> {
         Ok(s)
     }
 
-    /// `B` or `A implies B`
-    fn claim(&mut self) -> Result<(Option<Expr>, Expr)> {
+    /// `B`, `A implies B` or `column references table`
+    fn claim(&mut self) -> Result<(Option<Expr>, Expr, Option<Reference>)> {
         let e = self.expr()?;
+        if let Some(r) = self.reference()? {
+            return Ok((None, e, Some(r)));
+        }
         if !self.eat("implies") {
-            return Ok((None, e));
+            return Ok((None, e, None));
         }
         let then = self.expr()?;
         if self.at("implies") {
@@ -390,7 +426,13 @@ impl Parser<'_> {
                 "`implies` cannot be chained. Write separate contracts",
             ));
         }
-        Ok((Some(e), then))
+        if self.at("references") {
+            return Err(Diagnostic::new(
+                self.peek().span,
+                "`references` cannot be used with `implies`. Rows where the column is NULL are not checked",
+            ));
+        }
+        Ok((Some(e), then, None))
     }
 
     fn contract(&mut self) -> Result<Contract> {
@@ -416,19 +458,21 @@ impl Parser<'_> {
                     span: start.to(self.prev_span()),
                 });
             } else if self.eat("ensures") {
-                let (when, expr) = self.claim()?;
+                let (when, expr, references) = self.claim()?;
                 claims.push(Claim {
                     when,
                     expr,
+                    references,
                     tested: None,
                     span: start.to(self.prev_span()),
                 });
             } else if self.eat("tested") {
-                let (when, expr) = self.claim()?;
+                let (when, expr, references) = self.claim()?;
                 let reason = self.because()?;
                 claims.push(Claim {
                     when,
                     expr,
+                    references,
                     tested: Some(reason),
                     span: start.to(self.prev_span()),
                 });

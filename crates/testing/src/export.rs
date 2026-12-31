@@ -76,11 +76,7 @@ pub fn postgres(count: u64, seed: u64) -> bool {
                     }
                 }
                 for c in &rel.claims {
-                    let other = if let ClaimKind::SumEq(_, t, _) = c.kind {
-                        proof.stable(t)
-                    } else {
-                        true
-                    };
+                    let other = c.kind.other().is_none_or(|t| proof.stable(t));
                     if other
                         && rng.chance(5)
                         && let Ok(ok) = holds(&db, r, &c.kind)

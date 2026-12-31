@@ -578,9 +578,9 @@ fn target<'a>(s: &'a State, params: &Value) -> Option<(&'a Analysis, usize, Targ
         let Some(n) = rel.claims.iter().position(|c| contains(c.span, file, at)) else {
             continue;
         };
-        // The orders in `sum(orders.amount)`
+        // The orders in `sum(orders.amount)`, and the table after `references`
         let w = word(text, at);
-        if let ClaimKind::SumEq(_, t, _) = rel.claims[n].kind
+        if let Some(t) = rel.claims[n].kind.other()
             && text[w.start..w.end].eq_ignore_ascii_case(&p.rels[t].name)
         {
             return Some((a, file, Target::Rel(t, Span { file, ..w })));
@@ -662,7 +662,11 @@ fn describe(a: &Analysis, r: RelId) -> String {
     let rel = &p.rels[r];
     let mut s = format!("**{}** `{}`\n", report::kind_name(p, r), report::full_name(p, r));
     if let RelKind::Source {
-        table, grain, not_null, ..
+        table,
+        grain,
+        not_null,
+        references,
+        ..
     } = &rel.kind
     {
         let grain = grain
@@ -670,8 +674,10 @@ fn describe(a: &Analysis, r: RelId) -> String {
             .map(|g| g.iter().map(|c| rel.cols[*c].name.as_str()).collect::<Vec<_>>().join(", "));
         s += &format!("\ntable `{}`, grain `{}`\n", table.join("."), grain.unwrap_or("unknown".into()));
         s += "\n| column | type | |\n|---|---|---|\n";
-        for (c, n) in rel.cols.iter().zip(not_null) {
-            s += &format!("| `{}` | {} | {} |\n", c.name, c.ty.name(), if *n { "not null" } else { "" });
+        for ((c, n), x) in rel.cols.iter().zip(not_null).zip(references) {
+            let mut notes: Vec<String> = n.then(|| "not null".into()).into_iter().collect();
+            notes.extend(x.map(|(t, _)| format!("references `{}`", p.rels[t].name)));
+            s += &format!("| `{}` | {} | {} |\n", c.name, c.ty.name(), notes.join(", "));
         }
         return s;
     }

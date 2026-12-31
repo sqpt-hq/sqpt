@@ -1,0 +1,180 @@
+//! Proofs from `references`: every value of a column is in a column of another table.
+//!
+//! If a join only compares such a column with the other one, each row has a match.
+//! An INNER JOIN then removes no rows, and a LEFT JOIN gives the same result as an INNER JOIN.
+
+use super::*;
+
+type Column = (RelId, usize);
+
+impl<'a> Prover<'a> {
+    /// Columns that have all values of the column `c` of table `t`, except NULL
+    fn column_refs(&self, t: usize, c: usize) -> Vec<(Column, Deps)> {
+        let mut v = self.facts[t].cols[c].refs.clone();
+        // Its own table has them too, if it gives the same rows each time it is read
+        if let Some(d) = &self.facts[t].stable {
+            v.push(((self.q.tables[t].rel, c), d.clone()));
+        }
+        v
+    }
+
+    /// Whether the column `to` has all values of the column `from`
+    fn has_all(&self, to: Column, from: Column) -> Option<Deps> {
+        if to == from {
+            return Some(Deps::new());
+        }
+        let covers = self.all[to.0].cols[to.1].covers.iter();
+        covers.filter(|(x, _)| *x == from).map(|(_, d)| d.clone()).min_by_key(Deps::len)
+    }
+
+    /// Whether every value of `e` except NULL is in the column `to`
+    pub(super) fn refers(&self, e: &Expr, to: Column) -> Option<Deps> {
+        let all = |es: Vec<&Expr>| es.into_iter().try_fold(Deps::new(), |d, x| Some(&d | &self.refers(x, to)?));
+        match e {
+            Expr::Null => Some(Deps::new()),
+            Expr::Col(t, c) => {
+                let refs = self.column_refs(*t, *c).into_iter();
+                refs.filter_map(|(x, d)| Some(&d | &self.has_all(to, x)?)).min_by_key(Deps::len)
+            }
+            Expr::Case(w, els) => all(w.iter().map(|(_, v)| v).chain(els.as_deref()).collect()),
+            Expr::Coalesce(l) => all(l.iter().collect()),
+            Expr::Agg(AggFunc::Min | AggFunc::Max, _, Some(a)) => self.refers(a, to),
+            _ => None,
+        }
+    }
+
+    pub(super) fn refs(&self, i: usize) -> Vec<(Column, Deps)> {
+        match &self.q.items[i] {
+            Expr::Col(t, c) => self.column_refs(*t, *c),
+            _ => vec![],
+        }
+    }
+
+    /// Only a column of the first table in FROM, if no row of that table is lost
+    pub(super) fn covers(&self, i: usize) -> Vec<(Column, Deps)> {
+        let q = self.q;
+        let Expr::Col(0, c) = q.items[i] else { return vec![] };
+        if (q.where_.is_some() || q.having.is_some()) && self.fault != Fault::ReferenceIgnoresFilter {
+            return vec![];
+        }
+        let inner = (1..q.tables.len()).filter(|t| !self.is_left(*t));
+        let Some(deps) = inner.map(|t| self.always_matched(t)).try_fold(Deps::new(), |d, x| Some(&d | &x?)) else {
+            return vec![];
+        };
+        let mut v = self.facts[0].cols[c].covers.clone();
+        if let Some(d) = &self.facts[0].stable {
+            v.push(((q.tables[0].rel, c), d.clone()));
+        }
+        v.iter_mut().for_each(|(_, d)| d.extend(deps.iter().copied()));
+        v
+    }
+
+    /// If the ON of table `t` only compares one of its columns with a column of an earlier table: (that table and column, column of `t`)
+    fn link(&self, t: usize) -> Option<((usize, usize), usize)> {
+        let on = self.q.tables[t].on.as_ref()?.conjuncts();
+        if on.len() != 1 && self.fault != Fault::ReferenceIgnoresConditions {
+            return None;
+        }
+        on.into_iter().find_map(|e| {
+            let Expr::Bin(BinOp::Eq, a, b) = e else { return None };
+            let (Expr::Col(s, x), Expr::Col(u, y)) = (&**a, &**b) else {
+                return None;
+            };
+            if !self.exact(a, b) {
+                return None;
+            }
+            match (*s == t, *u == t) {
+                (false, true) => Some(((*s, *x), *y)),
+                (true, false) => Some(((*u, *y), *x)),
+                _ => None,
+            }
+        })
+    }
+
+    /// Whether every value of the compared column except NULL has a match in table `t`
+    fn linked(&self, t: usize) -> Option<((usize, usize), Deps)> {
+        let (from, c) = self.link(t)?;
+        let d = self.refers(&Expr::Col(from.0, from.1), (self.q.tables[t].rel, c))?;
+        Some((from, d))
+    }
+
+    /// Whether the INNER JOIN with table `t` finds a match for every row before it.
+    /// Conditions of the query must not be used, because the join itself removes rows with NULL
+    pub(super) fn always_matched(&self, t: usize) -> Option<Deps> {
+        let ((s, c), d) = self.linked(t)?;
+        if self.fault == Fault::ReferenceIgnoresNull {
+            return Some(d);
+        }
+        if self.is_left(s) {
+            return None;
+        }
+        Some(&d | self.facts[s].cols[c].not_null.as_ref()?)
+    }
+
+    /// The query with each LEFT JOIN that always finds a match as an INNER JOIN, which gives the same result.
+    /// None if there is no such join
+    pub(super) fn with_inner_joins(&self) -> Option<(Query, Deps)> {
+        let mut q = self.q.clone();
+        let mut deps = Deps::new();
+        for t in 1..q.tables.len() {
+            if self.is_left(t)
+                && let Some(((s, c), d)) = self.linked(t)
+            {
+                // Rows removed by the conditions of the query do not matter here
+                let not_null = self.non_null(&Expr::Col(s, c));
+                let Some(n) = not_null.or((self.fault == Fault::ReferenceIgnoresNull).then(Deps::new)) else {
+                    continue;
+                };
+                q.tables[t].join = Some(JoinKind::Inner);
+                deps.extend(&d | &n);
+            }
+        }
+        q.tables
+            .iter()
+            .zip(&self.q.tables)
+            .any(|(a, b)| a.join != b.join)
+            .then_some((q, deps))
+    }
+
+    /// Why `refers` is not known
+    pub(super) fn reference_reason(&self, e: &Expr, to: Column) -> String {
+        let name = |(r, c): Column| format!("{}.{}", self.p.rels[r].name, self.p.rels[r].cols[c].name);
+        if let Expr::Col(t, c) = e
+            && let Some((from, _)) = self.facts[*t].cols[*c].refs.first()
+        {
+            return format!(
+                "the values of `{}` are in `{}`, but `{}` is not known to have all of them",
+                self.p.show(self.q, e),
+                name(*from),
+                name(to)
+            );
+        }
+        format!("`{}` is not known to have only values of `{}`", self.p.show(self.q, e), name(to))
+    }
+
+    /// Suggests a declaration if it is all that is missing for the INNER JOIN with table `t`
+    pub(super) fn reference_hint(&self, t: usize) -> Option<String> {
+        let ((s, c), d) = self.link(t)?;
+        let name = |t: usize, c: usize| {
+            let rel = &self.p.rels[self.q.tables[t].rel];
+            (rel.name.clone(), rel.cols[c].name.clone())
+        };
+        let ((from, column), (to, key)) = (name(s, c), name(t, d));
+        if self.linked(t).is_some() {
+            return Some(format!("`{from}.{column}` can be NULL, and rows with NULL have no match"));
+        }
+        Some(format!(
+            "if every `{from}.{column}` is in `{to}`, declare it with `references {to} ({key})`. Otherwise, use a LEFT JOIN"
+        ))
+    }
+}
+
+/// Repeats `with_inner_joins`, because a match in one table can lead to a match in the next
+pub(super) fn rewrite(p: &Program, q: &Query, all: &[Facts], product_scale: Option<u32>, fault: Fault) -> Option<(Query, Deps)> {
+    let (mut q, mut deps) = Prover::new(p, q, all, product_scale, fault).with_inner_joins()?;
+    while let Some((next, d)) = Prover::new(p, &q, all, product_scale, fault).with_inner_joins() {
+        q = next;
+        deps.extend(d);
+    }
+    Some((q, deps))
+}

@@ -142,11 +142,7 @@ impl Duck {
             }
             for c in &rel.claims {
                 // Compare the total with the source table only if that has no ties either
-                let other = if let ClaimKind::SumEq(_, t, _) = c.kind {
-                    proof.stable(t)
-                } else {
-                    true
-                };
+                let other = c.kind.other().is_none_or(|t| proof.stable(t));
                 if !other || !rng.chance(percent) {
                     continue;
                 }

@@ -1,0 +1,38 @@
+-- A star schema: every order has a customer, so joining the dimension does not lose any sales
+source customers from raw.customers (
+  customer_id int not null,
+  region      text not null
+)
+grain customer_id;
+
+source orders from raw.orders (
+  order_id    int not null,
+  customer_id int not null references customers,
+  amount      int not null check (amount >= 0)
+)
+grain order_id;
+
+model dim_customers
+grain customer_id
+ensures region is not null
+as
+select customer_id, region
+from customers;
+
+model fact_orders
+grain order_id
+ensures customer_id is not null
+ensures customer_id references dim_customers
+ensures sum(amount) = sum(orders.amount)
+as
+select order_id, customer_id, amount
+from orders;
+
+model region_sales
+grain region
+ensures sum(total) = sum(fact_orders.amount)
+as
+select c.region, sum(f.amount) as total
+from fact_orders f
+join dim_customers c on c.customer_id = f.customer_id
+group by c.region;
