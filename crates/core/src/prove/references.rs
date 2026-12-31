@@ -170,9 +170,9 @@ impl<'a> Prover<'a> {
 }
 
 /// Repeats `with_inner_joins`, because a match in one table can lead to a match in the next
-pub(super) fn rewrite(p: &Program, q: &Query, all: &[Facts], product_scale: Option<u32>, fault: Fault) -> Option<(Query, Deps)> {
-    let (mut q, mut deps) = Prover::new(p, q, all, product_scale, fault).with_inner_joins()?;
-    while let Some((next, d)) = Prover::new(p, &q, all, product_scale, fault).with_inner_joins() {
+pub(super) fn rewrite(cx: Context, q: &Query) -> Option<(Query, Deps)> {
+    let (mut q, mut deps) = Prover::new(cx, q).with_inner_joins()?;
+    while let Some((next, d)) = Prover::new(cx, &q).with_inner_joins() {
         q = next;
         deps.extend(d);
     }

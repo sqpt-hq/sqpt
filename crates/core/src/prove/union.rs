@@ -18,32 +18,21 @@ pub(super) struct Union<'a> {
 }
 
 impl<'a> Union<'a> {
-    pub fn new(
-        p: &'a Program,
-        r: RelId,
-        facts: &'a [Facts],
-        inner: &'a [Option<(Query, Deps)>],
-        product_scale: Option<u32>,
-        fault: Fault,
-    ) -> Option<Self> {
+    pub fn new(cx: Context<'a>, r: RelId, inner: &'a [Option<(Query, Deps)>]) -> Option<Self> {
+        let p = cx.p;
         let (parts, all) = p.rels[r].union()?;
-        let prover = |x: &RelId| Prover::new(p, p.rels[*x].query().expect("SELECT"), facts, product_scale, fault);
+        let prover = |x: &RelId| Prover::new(cx, p.rels[*x].query().expect("SELECT"));
         Some(Union {
             p,
             cols: &p.rels[r].cols,
             all,
-            fault,
+            fault: cx.fault,
             provers: parts.iter().map(prover).collect(),
             inner: parts
                 .iter()
-                .map(|x| {
-                    inner
-                        .get(*x)?
-                        .as_ref()
-                        .map(|(q, d)| (Prover::new(p, q, facts, product_scale, fault), d))
-                })
+                .map(|x| inner.get(*x)?.as_ref().map(|(q, d)| (Prover::new(cx, q), d)))
                 .collect(),
-            facts: parts.iter().map(|x| &facts[*x]).collect(),
+            facts: parts.iter().map(|x| &cx.facts[*x]).collect(),
         })
     }
 

@@ -1,0 +1,369 @@
+//! Names and types in expressions.
+
+use super::*;
+
+/// The size limit for expanded calculations. Nested calls can make them grow very quickly
+pub(super) const MAX_SIZE: usize = 2000;
+
+pub(super) const MAX_DEPTH: usize = 100;
+
+pub(super) fn size(e: &Expr) -> (usize, usize) {
+    let (n, d) = e.children().into_iter().map(size).fold((0, 0), |(n, d), (m, e)| (n + m, d.max(e)));
+    (n + 1, d + 1)
+}
+
+pub(super) fn check_size(e: &Expr, span: Span) -> Result<()> {
+    let (n, depth) = size(e);
+    if n > MAX_SIZE || depth > MAX_DEPTH {
+        return Err(
+            Diagnostic::new(span, "the calculation becomes too large when its functions are expanded")
+                .note("split it by moving intermediate results into a WITH"),
+        );
+    }
+    Ok(())
+}
+
+pub(super) const BUILT_IN: [&str; 8] = ["sum", "count", "min", "max", "avg", "coalesce", "cast", "try_cast"];
+
+pub(super) fn null_only(span: Span) -> Diagnostic {
+    Diagnostic::new(span, "an expression that is only NULL has no type, so it cannot be used here")
+        .note("to test for NULL, write `is null`")
+}
+
+/// A failing `cast` stops a query, but a condition about the data must give an answer for every row
+pub(super) fn no_strict_cast(x: &Expr, span: Span, place: &str) -> Result<()> {
+    match x.strict_cast() {
+        Some(_) => Err(
+            Diagnostic::new(span, format!("{place} cannot use `cast` to convert a text. Write `try_cast`"))
+                .note("`try_cast(column as int) is not null` says that every value can be converted"),
+        ),
+        None => Ok(()),
+    }
+}
+
+pub(super) fn find_agg(e: &ast::Expr) -> Option<Span> {
+    match e.kind {
+        ExprKind::Agg { .. } => Some(e.span),
+        _ => e.children().into_iter().find_map(find_agg),
+    }
+}
+
+pub(super) fn has_agg(e: &ast::Expr) -> bool {
+    find_agg(e).is_some()
+}
+
+pub(super) fn no_agg(e: &ast::Expr, place: &str) -> Result<()> {
+    match find_agg(e) {
+        Some(s) => Err(Diagnostic::new(s, format!("aggregate functions cannot be used in {place}"))),
+        None => Ok(()),
+    }
+}
+
+pub(super) struct Scope<'a> {
+    pub(super) tables: Vec<(String, &'a [Col])>,
+    pub(super) fns: &'a Fns<'a>,
+    /// The parameter names and values while expanding a function. Table columns are not visible then
+    pub(super) args: Option<Vec<(&'a str, Expr, Type)>>,
+}
+
+// Lets a reference to Vec<Col> be passed directly
+impl<'a> Scope<'a> {
+    pub(super) fn boolean(&self, e: &ast::Expr, place: &str) -> Result<(Expr, Type)> {
+        let (x, t) = self.typed(e)?;
+        if t != Type::Bool {
+            return Err(Diagnostic::new(
+                e.span,
+                format!("{place} needs a bool condition, but this is {}", t.name()),
+            ));
+        }
+        Ok((x, t))
+    }
+
+    /// An expression with a known type. An expression that is only NULL is an error
+    pub(super) fn typed(&self, e: &ast::Expr) -> Result<(Expr, Type)> {
+        match self.expr(e)? {
+            (x, Some(t)) => Ok((x, t)),
+            _ => Err(null_only(e.span)),
+        }
+    }
+
+    pub(super) fn row_number(&self, partition: &[ast::Expr], order: &[ast::OrderKey]) -> Result<Expr> {
+        let key = |e: &ast::Expr, place: &str| {
+            no_agg(e, place)?;
+            let (x, t) = self.typed(e)?;
+            if x.columns().is_empty() {
+                return Err(Diagnostic::new(e.span, format!("{place} cannot contain a constant")));
+            }
+            Ok((x, t))
+        };
+        let mut parts = vec![];
+        for e in partition {
+            let (x, t) = key(e, "PARTITION BY")?;
+            if t == Type::Float {
+                return Err(Diagnostic::new(e.span, "PARTITION BY cannot contain a floating-point value")
+                    .note("because of rounding errors, results of division and avg that should be equal can differ"));
+            }
+            parts.push(x);
+        }
+        let mut keys = vec![];
+        for o in order {
+            keys.push(Order {
+                expr: key(&o.expr, "ORDER BY")?.0,
+                desc: o.desc,
+                nulls_first: o.nulls_first,
+            });
+        }
+        Ok(Expr::RowNumber {
+            partition: parts,
+            order: keys,
+        })
+    }
+
+    pub(super) fn numeric(&self, e: &ast::Expr) -> Result<(Expr, Type)> {
+        let (x, t) = self.typed(e)?;
+        if !t.is_numeric() {
+            return Err(Diagnostic::new(e.span, format!("expected a number, but this is {}", t.name())));
+        }
+        Ok((x, t))
+    }
+
+    pub(super) fn comparable(&self, a: &ast::Expr, b: &ast::Expr) -> Result<(Expr, Expr)> {
+        let ((x, t), (y, u)) = (self.typed(a)?, self.typed(b)?);
+        if unify(Some(t), Some(u)).is_err() {
+            return Err(Diagnostic::new(
+                a.span.to(b.span),
+                format!("cannot compare different types ({} and {})", t.name(), u.name()),
+            ));
+        }
+        Ok((x, y))
+    }
+
+    pub(super) fn unify_all<'e>(&self, es: impl Iterator<Item = &'e ast::Expr>) -> Result<(Vec<Expr>, Option<Type>)> {
+        let (mut v, mut ty) = (vec![], None);
+        for e in es {
+            let (x, t) = self.expr(e)?;
+            ty = unify(ty, t).map_err(|_| {
+                Diagnostic::new(
+                    e.span,
+                    format!("the types do not match ({} and {})", ty.unwrap().name(), t.unwrap().name()),
+                )
+            })?;
+            v.push(x);
+        }
+        Ok((v, ty))
+    }
+
+    pub(super) fn cast(&self, span: Span, e: &ast::Expr, to: Type, safe: bool) -> Result<(Expr, Option<Type>)> {
+        let (x, from) = self.typed(e)?;
+        if from == to {
+            return Ok((x, Some(to)));
+        }
+        use Type::*;
+        if !matches!((from, to), (Text, Int | Decimal | Date) | (Int, Decimal | Text) | (Date, Text)) {
+            let d = Diagnostic::new(span, format!("converting {} to {} is not supported", from.name(), to.name()));
+            return Err(match (from, to) {
+                (Decimal | Float, Int) => d.note("databases round in different ways, so the result would depend on the database"),
+                (Decimal | Float, Text) => {
+                    d.note("databases write decimal places in different ways, so the result would depend on the database")
+                }
+                _ => d.note("the supported conversions are text to int / decimal / date, int to decimal / text, and date to text"),
+            });
+        }
+        if x.is_const()
+            && let Some(v) = convert_constant(&x, to)
+        {
+            return Ok((v, Some(to)));
+        }
+        let cast = Expr::Cast {
+            x: Box::new(x),
+            from,
+            to,
+            strict: Strict((from == Text && !safe).then_some(span)),
+        };
+        Ok((cast, Some(to)))
+    }
+
+    /// Expands a function call. Separate from `expr` to keep its stack frame small, because the recursion is deep
+    pub(super) fn call(&self, span: Span, name: &ast::Ident, args: &[ast::Expr]) -> Result<(Expr, Option<Type>)> {
+        let key = self.fns.paths.full(name)?;
+        let Some(f) = self.fns.defs.get(&key) else {
+            let mut known: Vec<&str> = self.fns.defs.keys().map(String::as_str).collect();
+            known.sort();
+            let known = BUILT_IN.into_iter().chain(known);
+            return Err(Diagnostic::new(name.span, format!("there is no function `{}`", name.name))
+                .note(format!("available functions: {}", known.collect::<Vec<_>>().join(", "))));
+        };
+        if args.len() != f.params.len() {
+            let params: Vec<_> = f.params.iter().map(|(n, t)| format!("{n} {}", t.name())).collect();
+            return Err(Diagnostic::new(
+                span,
+                format!("`{}` takes {} arguments, but {} were given", name.name, f.params.len(), args.len()),
+            )
+            .note(format!("definition: {}({})", name.name, params.join(", "))));
+        }
+        let mut values = vec![];
+        for (a, (param, want)) in args.iter().zip(&f.params) {
+            let (x, t) = self.typed(a)?;
+            if !assignable(t, *want) {
+                return Err(Diagnostic::new(
+                    a.span,
+                    format!("parameter `{param}` needs {}, but this is {}", want.name(), t.name()),
+                ));
+            }
+            values.push((param.as_str(), x, t));
+        }
+        self.fns.calls.borrow_mut().push((name.span, f.index));
+        // Put in the arguments and go through the calculation again. Types are decided again from the arguments
+        let inner = Scope {
+            tables: vec![],
+            fns: self.fns,
+            args: Some(values),
+        };
+        let (x, t) = inner.typed(&f.body)?;
+        check_size(&x, span)?;
+        Ok((x, Some(t)))
+    }
+
+    pub(super) fn column(&self, table: Option<&ast::Ident>, name: &ast::Ident) -> Result<(Expr, Option<Type>)> {
+        let hits: Vec<(usize, usize)> = self
+            .tables
+            .iter()
+            .enumerate()
+            .filter(|(_, (a, _))| table.is_none_or(|t| t.name == *a))
+            .filter_map(|(i, (_, cols))| cols.iter().position(|c| c.name == name.name).map(|j| (i, j)))
+            .collect();
+        Ok(match hits[..] {
+            [(i, j)] => (Expr::Col(i, j), Some(self.tables[i].1[j].ty)),
+            [] => {
+                if let Some(t) = table
+                    && !self.tables.iter().any(|(a, _)| *a == t.name)
+                {
+                    return Err(Diagnostic::new(t.span, format!("table `{}` cannot be used here", t.name)));
+                }
+                let known: Vec<_> = self
+                    .tables
+                    .iter()
+                    .filter(|(a, _)| table.is_none_or(|t| t.name == *a))
+                    .flat_map(|(_, c)| c.iter().map(|c| c.name.as_str()))
+                    .collect();
+                return Err(Diagnostic::new(name.span, format!("there is no column `{}`", name.name))
+                    .note(format!("available columns: {}", known.join(", "))));
+            }
+            _ => {
+                let c: Vec<_> = hits.iter().map(|(i, _)| format!("{}.{}", self.tables[*i].0, name.name)).collect();
+                return Err(Diagnostic::new(
+                    name.span,
+                    format!("column `{}` is ambiguous, because several tables have it", name.name),
+                )
+                .note(format!("candidates: {}", c.join(", "))));
+            }
+        })
+    }
+
+    pub(super) fn expr(&self, e: &ast::Expr) -> Result<(Expr, Option<Type>)> {
+        let b = Box::new;
+        let bool_ = Some(Type::Bool);
+        Ok(match &e.kind {
+            ExprKind::Call { name, args } => self.call(e.span, name, args)?,
+            ExprKind::Column { table: None, name } if self.args.is_some() => {
+                let args = self.args.as_ref().unwrap();
+                let (_, x, t) = args.iter().find(|(n, ..)| *n == name.name).expect("checked at the definition");
+                (x.clone(), Some(*t))
+            }
+            ExprKind::Column { table, name } => self.column(table.as_ref(), name)?,
+            ExprKind::Number { value, decimal } => (
+                Expr::Num {
+                    value: *value,
+                    decimal: *decimal,
+                },
+                Some(if *decimal { Type::Decimal } else { Type::Int }),
+            ),
+            ExprKind::Str(s) => (Expr::Str(s.clone()), Some(Type::Text)),
+            ExprKind::Date(s) => (Expr::Date(s.clone()), Some(Type::Date)),
+            ExprKind::Bool(v) => (Expr::Bool(*v), bool_),
+            ExprKind::Null => (Expr::Null, None),
+            ExprKind::Neg(a) => {
+                let (x, t) = self.numeric(a)?;
+                (Expr::Neg(b(x)), Some(t))
+            }
+            ExprKind::Not(a) => (Expr::Not(b(self.boolean(a, "not")?.0)), bool_),
+            ExprKind::Binary(op, l, r) if op.is_arith() => {
+                let ((x, t), (y, u)) = (self.numeric(l)?, self.numeric(r)?);
+                let ty = if *op == BinOp::Div {
+                    Some(Type::Float)
+                } else {
+                    unify(Some(t), Some(u)).unwrap()
+                };
+                (Expr::Bin(*op, b(x), b(y)), ty)
+            }
+            ExprKind::Binary(op, l, r) if op.is_comparison() => {
+                let (x, y) = self.comparable(l, r)?;
+                (Expr::Bin(*op, b(x), b(y)), bool_)
+            }
+            ExprKind::Binary(op, l, r) => (
+                Expr::Bin(*op, b(self.boolean(l, op.sql())?.0), b(self.boolean(r, op.sql())?.0)),
+                bool_,
+            ),
+            ExprKind::IsNull { expr, negated } => (Expr::IsNull(b(self.typed(expr)?.0), *negated), bool_),
+            ExprKind::In { expr, list, negated } => {
+                let mut l = vec![];
+                for i in list {
+                    l.push(self.comparable(expr, i)?.1);
+                }
+                (Expr::In(b(self.typed(expr)?.0), l, *negated), bool_)
+            }
+            ExprKind::Between { expr, lo, hi, negated } => {
+                let (x, l) = self.comparable(expr, lo)?;
+                let (_, h) = self.comparable(expr, hi)?;
+                (Expr::Between(b(x), b(l), b(h), *negated), bool_)
+            }
+            ExprKind::Coalesce(l) => {
+                let (v, t) = self.unify_all(l.iter())?;
+                (Expr::Coalesce(v), t)
+            }
+            ExprKind::Cast { expr, ty, safe } => self.cast(e.span, expr, *ty, *safe)?,
+            ExprKind::Case { whens, else_ } => {
+                let conds = whens
+                    .iter()
+                    .map(|(c, _)| Ok(self.boolean(c, "when")?.0))
+                    .collect::<Result<Vec<_>>>()?;
+                let (mut v, t) = self.unify_all(whens.iter().map(|(_, x)| x).chain(else_.as_deref()))?;
+                let last = if else_.is_some() {
+                    v.pop().map(b)
+                } else if self.args.is_some() {
+                    // The warning about gaps is given only once, at the definition of the function
+                    Some(b(Expr::Null))
+                } else {
+                    None
+                };
+                (Expr::Case(conds.into_iter().zip(v).collect(), last), t)
+            }
+            ExprKind::RowNumber { .. } => {
+                return Err(Diagnostic::new(
+                    e.span,
+                    "`row_number()` can only be a column of a SELECT, in the form `row_number() over (...) as name`",
+                )
+                .note("to filter by the number, add it in a WITH and then use `where name = 1` in the next SELECT"));
+            }
+            ExprKind::Agg { func, distinct, arg } => {
+                let Some(a) = arg else {
+                    return Ok((Expr::Agg(*func, false, None), Some(Type::Int)));
+                };
+                if let Some(s) = find_agg(a) {
+                    return Err(Diagnostic::new(s, "aggregate functions cannot be nested"));
+                }
+                use ast::AggFunc::*;
+                let (x, t) = match func {
+                    Sum | Avg => self.numeric(a)?,
+                    _ => self.typed(a)?,
+                };
+                let ty = match func {
+                    Count => Type::Int,
+                    Avg => Type::Float,
+                    _ => t,
+                };
+                (Expr::Agg(*func, *distinct, Some(b(x))), Some(ty))
+            }
+        })
+    }
+}

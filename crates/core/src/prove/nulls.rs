@@ -1,0 +1,90 @@
+//! Which expressions are never NULL.
+
+use super::*;
+
+/// Subexpressions that cannot be NULL when the condition is true
+pub(super) fn non_null_if_true(e: &Expr) -> HashSet<Expr> {
+    match e {
+        Expr::Bin(BinOp::And, a, b) => &non_null_if_true(a) | &non_null_if_true(b),
+        Expr::Bin(BinOp::Or, a, b) => &non_null_if_true(a) & &non_null_if_true(b),
+        Expr::Bin(op, a, b) if op.is_comparison() => &strict(a) | &strict(b),
+        Expr::IsNull(x, true) => strict(x),
+        Expr::In(x, ..) => strict(x),
+        Expr::Between(x, a, b, false) => &(&strict(x) | &strict(a)) | &strict(b),
+        Expr::Between(x, _, _, true) => strict(x),
+        Expr::Not(x) => match &**x {
+            Expr::Bin(op, a, b) if op.is_comparison() => &strict(a) | &strict(b),
+            Expr::In(x, ..) | Expr::Between(x, ..) => strict(x),
+            Expr::IsNull(x, false) => strict(x),
+            x @ Expr::Col(..) => strict(x),
+            _ => HashSet::new(),
+        },
+        Expr::Col(..) => strict(e),
+        _ => HashSet::new(),
+    }
+}
+
+/// Subexpressions that are not NULL if `e` is not NULL (including `e` itself)
+pub(super) fn strict(e: &Expr) -> HashSet<Expr> {
+    let mut s = match e {
+        Expr::Neg(x) | Expr::Cast { x, .. } => strict(x),
+        Expr::Bin(op, a, b) if op.is_arith() => &strict(a) | &strict(b),
+        _ => HashSet::new(),
+    };
+    s.insert(e.clone());
+    s
+}
+
+impl Prover<'_> {
+    /// 4.2: whether it cannot be NULL
+    pub(super) fn non_null(&self, e: &Expr) -> Option<Deps> {
+        match self.not_null.get(e) {
+            Some(d) if d.is_empty() => Some(d.clone()),
+            // A `tested` contract may say it, but a reason that needs no test is better
+            d => better(self.never_null(e), d.cloned()),
+        }
+    }
+
+    /// The same, from how the value is calculated
+    pub(super) fn never_null(&self, e: &Expr) -> Option<Deps> {
+        let all = |es: Vec<&Expr>| es.into_iter().try_fold(Deps::new(), |d, x| Some(&d | &self.non_null(x)?));
+        match e {
+            Expr::Col(t, _) if self.is_left(*t) && self.fault != Fault::LeftKeepsNotNull => None,
+            Expr::Col(t, c) => self.facts[*t].cols[*c].not_null.clone(),
+            Expr::Num { .. } | Expr::Str(_) | Expr::Date(_) | Expr::Bool(_) | Expr::IsNull(..) => Some(Deps::new()),
+            Expr::Null | Expr::Bin(BinOp::Div, ..) => None,
+            Expr::Neg(_) | Expr::Not(_) | Expr::Bin(..) | Expr::In(..) | Expr::Between(..) => all(e.children()),
+            Expr::Cast { x, from, to, .. } => {
+                let d = self.non_null(x)?;
+                if *from == Type::Text && self.fault != Fault::CastIgnoresFailures {
+                    return Some(&d | &self.convertible(x, *to)?);
+                }
+                Some(d)
+            }
+            Expr::Coalesce(l) => l.iter().fold(None, |d, x| better(d, self.non_null(x))),
+            Expr::Case(w, els) => {
+                let (values, deps) = self.reachable(w, els);
+                values.into_iter().try_fold(deps, |d, (v, p)| match v {
+                    Some(v) => Some(&d | &p.non_null(v)?),
+                    None if self.fault == Fault::CaseIgnoresMissingElse => Some(d),
+                    None => None,
+                })
+            }
+            Expr::Agg(AggFunc::Count, ..) | Expr::RowNumber { .. } => Some(Deps::new()),
+            // Without GROUP BY, it is NULL when there are 0 rows
+            Expr::Agg(..) if self.q.group_by.is_empty() && self.fault != Fault::GlobalAggregateNotNull => None,
+            Expr::Agg(_, _, a) => self.non_null(a.as_ref()?),
+        }
+    }
+
+    pub(super) fn null_hint(&self, e: &Expr) -> String {
+        match e {
+            Expr::Col(t, _) if self.is_left(*t) => format!(" (when the LEFT JOIN finds no row in {})", self.label(*t)),
+            Expr::Agg(..) if self.q.group_by.is_empty() => " (when there are 0 rows, because there is no GROUP BY)".into(),
+            Expr::Bin(BinOp::Div, ..) => " (sqpt does not treat a division as NOT NULL)".into(),
+            Expr::Cast { x, from: Type::Text, .. } if self.non_null(x).is_some() => " (when the text cannot be converted)".into(),
+            Expr::Case(_, None) => " (when no condition matches, because there is no else)".into(),
+            _ => String::new(),
+        }
+    }
+}

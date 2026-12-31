@@ -126,6 +126,11 @@ pub trait Dialect: Sync {
 /// The available dialects. The first one is the default
 pub const ALL: [&dyn Dialect; 4] = [&DuckDb, &Postgres, &BigQuery, &Snowflake];
 
+/// The names of the dialects, to show to people
+pub fn names() -> String {
+    ALL.map(|d| d.name()).join(" / ")
+}
+
 pub fn find(name: &str) -> Option<&'static dyn Dialect> {
     ALL.into_iter().find(|d| d.name() == name)
 }

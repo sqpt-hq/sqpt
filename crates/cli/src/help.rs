@@ -1,5 +1,6 @@
 //! The text of `--help`: a short list of the commands, and the options of each command
 
+use crate::exec;
 use crate::project::CONFIG;
 use sqpt_core::{EXTENSION, NAME, dialect};
 
@@ -58,7 +59,7 @@ Needs the `duckdb` or `psql` command.",
     },
 ];
 
-/// Each option with the commands that accept it
+/// Each option with the commands that accept it. `args` uses it too, so that the help is always complete
 const OPTIONS: [(&str, &[&str], &str); 10] = [
     (
         "--database DB",
@@ -106,6 +107,12 @@ so that the table is read fewer times",
     ),
 ];
 
+/// Whether a command has an option
+pub fn accepts(command: &str, option: &str) -> bool {
+    let mut options = OPTIONS.iter().filter(|o| o.1.contains(&command));
+    options.any(|o| o.0.split([' ', ',']).next() == Some(option))
+}
+
 /// The list of the commands
 pub fn short() -> String {
     let mut s = format!("Writes SQL only if its contracts are proven\n\nUsage: {NAME} COMMAND [options]\n\nCommands:\n");
@@ -127,7 +134,7 @@ pub fn command(name: &str) -> Option<String> {
     s += format!("\nUsage: {NAME} {name} {}", c.usage).trim_end();
     s += "\n";
     let supported: &[&str] = match name {
-        "run" | "show" => &["duckdb", "postgres"],
+        "run" | "show" => &exec::supported(),
         _ => &[],
     };
     if c.usage.contains("[path...]") {

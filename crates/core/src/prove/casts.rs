@@ -170,15 +170,7 @@ fn non_null_columns(x: &Expr) -> Vec<(usize, usize)> {
 
 /// The `cast`s in a query that could fail for a row that reaches them.
 /// `inner` is the query with LEFT JOINs that always find a match as INNER JOINs
-pub(super) fn find(
-    p: &Program,
-    id: RelId,
-    q: &Query,
-    inner: Option<&Query>,
-    facts: &[Facts],
-    scale: Option<u32>,
-    fault: Fault,
-) -> Vec<BadCast> {
+pub(super) fn find(cx: Context, id: RelId, q: &Query, inner: Option<&Query>) -> Vec<BadCast> {
     let mut out: Vec<BadCast> = vec![];
     let mut add = |found: Vec<BadCast>, column: Option<usize>| {
         for b in found {
@@ -190,7 +182,7 @@ pub(super) fn find(
     };
     let look = |q: &Query, e: &Expr| {
         let mut found = vec![];
-        Prover::new(p, q, facts, scale, fault).bad_casts(e, &mut found);
+        Prover::new(cx, q).bad_casts(e, &mut found);
         found
     };
     let has = |e: &&Expr| e.strict_cast().is_some();
@@ -200,7 +192,7 @@ pub(super) fn find(
         let mut q = q.clone();
         q.tables.truncate(t + 1);
         q.tables[t].join = Some(JoinKind::Inner);
-        let mut prover = Prover::unfiltered(p, &q, facts);
+        let mut prover = Prover::unfiltered(cx.p, &q, cx.facts);
         prover.apply_upstream();
         prover.apply_upstream();
         let mut found = vec![];
@@ -209,7 +201,7 @@ pub(super) fn find(
     }
     if let Some(e) = q.where_.as_ref().filter(has) {
         let mut before = q.clone();
-        if fault != Fault::CastAssumesFilter {
+        if cx.fault != Fault::CastAssumesFilter {
             before.where_ = None;
         }
         (before.having, before.group_by) = (None, vec![]);

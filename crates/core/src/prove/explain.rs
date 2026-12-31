@@ -201,7 +201,7 @@ impl Prover<'_> {
 /// Explains an unproven contract. None except for contracts on the grain and on totals
 pub fn explain(p: &Program, proof: &Proof, r: RelId, kind: &ClaimKind) -> Option<Explanation> {
     let q = p.rels[r].query()?;
-    let prover = Prover::new(p, q, &proof.facts, None, Fault::None);
+    let prover = Prover::new(Context::exact(p, &proof.facts), q);
     match kind {
         ClaimKind::Grain(cols) => {
             let unit = prover.unit();

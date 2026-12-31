@@ -338,7 +338,7 @@ impl Settings {
         };
         let schema = |v: &Spanned<DeValue>| {
             let name = string(v, "the name of a schema in quotes")?;
-            if crate::valid_schema(&name) {
+            if valid_schema(&name) {
                 Ok(name)
             } else {
                 Err(Diagnostic::new(at(v.span()), format!("`{name}` cannot be used as a schema name")))
@@ -362,7 +362,7 @@ impl Settings {
                     let name = string(value, "the name of a dialect in quotes")?;
                     s.output.dialect = Some(dialect::find(&name).ok_or_else(|| {
                         Diagnostic::new(at(value.span()), format!("there is no dialect `{name}`"))
-                            .note(format!("available dialects: {}", crate::dialect_names()))
+                            .note(format!("available dialects: {}", dialect::names()))
                     })?);
                 }
                 "schema" => s.output.schema = Some(schema(value)?),
@@ -482,4 +482,10 @@ pub fn init(dir: &Path) -> Result<(), String> {
         dir.join(SQLS).display()
     );
     Ok(())
+}
+
+pub fn valid_schema(s: &str) -> bool {
+    s.split('.').count() <= 2
+        && s.split('.')
+            .all(|p| !p.is_empty() && p.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-'))
 }
