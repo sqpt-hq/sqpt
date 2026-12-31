@@ -59,7 +59,12 @@ pub(super) fn assume(rel: &Rel, all: &[Facts], f: &mut Facts, kind: &ClaimKind, 
             f.cols[i].range.meet(&r);
         }
     };
+    // A table keeps what `today` was when it was created
+    if rel.is_materialized() && kind.conditions().iter().any(Expr::has_today) {
+        return;
+    }
     match kind {
+        ClaimKind::All(..) => return,
         ClaimKind::Grain(g) => return f.grains.push((g.clone(), deps)),
         ClaimKind::SumEq(i, t, j) => return f.cols[*i].totals.push(((*t, *j), deps)),
         ClaimKind::References(i, t, j) => {
@@ -137,7 +142,11 @@ pub(super) fn source_facts(rel: &Rel, fault: Fault) -> Facts {
         }
     }
     // A condition on a conversion says something about the texts, so keep it as it is
-    for e in checks.iter().flat_map(|c| c.conjuncts()).filter(|e| has_cast(e)) {
+    for e in checks
+        .iter()
+        .flat_map(|c| c.conjuncts())
+        .filter(|e| has_cast(e) || is_about_time(rel, e))
+    {
         if let Some(e) = true_if_not_false(e, &f, fault) {
             f.rows.push((None, e, Deps::new()));
         }
@@ -153,6 +162,11 @@ pub(super) fn source_facts(rel: &Rel, fault: Fault) -> Facts {
         }
     }
     f
+}
+
+fn is_about_time(rel: &Rel, e: &Expr) -> bool {
+    let time = |e: &Expr| matches!(e.ty(&|_, c| rel.cols[c].ty), Some(Type::Date | Type::Timestamp | Type::TimestampTz));
+    e.children().into_iter().any(time)
 }
 
 pub(super) fn has_cast(e: &Expr) -> bool {

@@ -23,7 +23,22 @@ pub(super) fn check_size(e: &Expr, span: Span) -> Result<()> {
     Ok(())
 }
 
-pub(super) const BUILT_IN: [&str; 9] = ["sum", "count", "min", "max", "avg", "coalesce", "cast", "try_cast", "date_trunc"];
+/// The most days that can be added to a date
+const MAX_DAYS: i64 = 36_500;
+
+pub(super) const BUILT_IN: [&str; 11] = [
+    "today",
+    "start_of_day",
+    "sum",
+    "count",
+    "min",
+    "max",
+    "avg",
+    "coalesce",
+    "cast",
+    "try_cast",
+    "date_trunc",
+];
 
 pub(super) fn null_only(span: Span) -> Diagnostic {
     Diagnostic::new(span, "an expression that is only NULL has no type, so it cannot be used here")
@@ -119,8 +134,61 @@ impl<'a> Scope<'a> {
         })
     }
 
+    /// A date plus or minus a whole number of days
+    fn add_days(&self, x: Expr, op: BinOp, l: &ast::Expr, r: &ast::Expr) -> Result<(Expr, Option<Type>)> {
+        let ExprKind::Number { value, decimal: false } = &r.kind else {
+            return Err(
+                Diagnostic::new(r.span, "only a whole number of days can be added to or subtracted from a date")
+                    .note("write the number itself, such as `today('Asia/Tokyo') - 1`"),
+            );
+        };
+        let n = value.to_string().parse::<i64>().ok().filter(|n| n.abs() <= MAX_DAYS);
+        let n = match (op, n) {
+            (BinOp::Add, Some(n)) => n,
+            (BinOp::Sub, Some(n)) => -n,
+            (_, None) => return Err(Diagnostic::new(r.span, format!("the number of days can be at most {MAX_DAYS}"))),
+            _ => return Err(Diagnostic::new(l.span, "a date can only be used with `+` and `-`")),
+        };
+        // Put `+ 1 + 1` into one number, so that equal dates are written in the same way
+        let (x, n) = match x {
+            Expr::AddDays(x, m) => (*x, n + m),
+            x => (x, n),
+        };
+        let e = match (&x, n) {
+            (_, 0) => x,
+            (Expr::Date(s), _) => {
+                let t = start_of_date(s).expect("checked by the parser") + n * DAY;
+                if !in_range(t) {
+                    return Err(Diagnostic::new(l.span.to(r.span), "dates are from year 1 to 9999"));
+                }
+                Expr::Date(date_of(t))
+            }
+            _ => Expr::AddDays(Box::new(x), n),
+        };
+        Ok((e, Some(Type::Date)))
+    }
+
+    fn start_of_day(&self, e: &ast::Expr, zone: &str, span: Span) -> Result<(Expr, Option<Type>)> {
+        let (x, t) = self.typed(e)?;
+        if t != Type::Date {
+            return Err(Diagnostic::new(
+                e.span,
+                format!("`start_of_day` needs a date, but this is {}", t.name()),
+            ));
+        }
+        if clear_days_since(zone).is_none() {
+            return Err(Diagnostic::new(span, format!("`start_of_day` is not supported for '{zone}'"))
+                .note("when clocks are set back there, midnight happens twice"));
+        }
+        Ok((Expr::StartOfDay(Box::new(x), zone.into()), Some(Type::TimestampTz)))
+    }
+
     pub(super) fn numeric(&self, e: &ast::Expr) -> Result<(Expr, Type)> {
         let (x, t) = self.typed(e)?;
+        self.number(e, x, t)
+    }
+
+    fn number(&self, e: &ast::Expr, x: Expr, t: Type) -> Result<(Expr, Type)> {
         if !t.is_numeric() {
             return Err(Diagnostic::new(e.span, format!("expected a number, but this is {}", t.name())));
         }
@@ -338,6 +406,8 @@ impl<'a> Scope<'a> {
             ExprKind::Timestamp(t) => (Expr::Timestamp(*t), Some(Type::Timestamp)),
             ExprKind::TimestampTz(t) => (Expr::TimestampTz(*t), Some(Type::TimestampTz)),
             ExprKind::AtZone { expr, zone } => self.at_zone(expr, zone)?,
+            ExprKind::Today(zone) => (Expr::Today(zone.clone()), Some(Type::Date)),
+            ExprKind::StartOfDay { expr, zone } => self.start_of_day(expr, zone, e.span)?,
             ExprKind::Trunc { unit, expr } => self.trunc(expr, *unit)?,
             ExprKind::Bool(v) => (Expr::Bool(*v), bool_),
             ExprKind::Null => (Expr::Null, None),
@@ -347,7 +417,11 @@ impl<'a> Scope<'a> {
             }
             ExprKind::Not(a) => (Expr::Not(b(self.boolean(a, "not")?.0)), bool_),
             ExprKind::Binary(op, l, r) if op.is_arith() => {
-                let ((x, t), (y, u)) = (self.numeric(l)?, self.numeric(r)?);
+                let (x, t) = self.typed(l)?;
+                if t == Type::Date {
+                    return self.add_days(x, *op, l, r);
+                }
+                let ((x, t), (y, u)) = (self.number(l, x, t)?, self.numeric(r)?);
                 let ty = if *op == BinOp::Div {
                     Some(Type::Float)
                 } else {

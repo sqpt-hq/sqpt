@@ -1,6 +1,6 @@
 //! Writes SQL and expected results to compare on PostgreSQL, as one JSON object per line.
 
-use crate::sql::{create_tables, insert_rows, owners, shown};
+use crate::sql::{at_fixed_time, create_tables, insert_rows, owners, shown};
 use crate::{case, dataset};
 use sqpt_core::dialect::{self, Postgres};
 use sqpt_core::emit::Emitter;
@@ -87,7 +87,7 @@ pub fn postgres(count: u64, seed: u64) -> bool {
                     let other = c.kind.other().is_none_or(|t| proof.stable(t));
                     if other
                         && rng.chance(5)
-                        && let Ok(ok) = holds(&db, r, &c.kind)
+                        && let Ok(ok) = holds(&p, &db, r, &c.kind)
                     {
                         let sql = e.claim_test_sql(owner[r], r, &c.kind);
                         queries.push(format!("[{},{}]", json(&sql), if ok { "[]" } else { "true" }));
@@ -106,7 +106,7 @@ pub fn postgres(count: u64, seed: u64) -> bool {
             json(&create_tables(&e)),
             data.join(",")
         );
-        if writeln!(out, "{line}").is_err() {
+        if writeln!(out, "{}", at_fixed_time(&line)).is_err() {
             return false;
         }
     }

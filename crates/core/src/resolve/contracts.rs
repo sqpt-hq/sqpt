@@ -18,6 +18,24 @@ impl Builder<'_> {
             });
         }
         for cl in &c.claims {
+            if let Some(table) = &cl.all {
+                let t = self.lookup(table, ctes)?;
+                no_agg(&cl.expr, "`all`")?;
+                let rel = &self.program.rels[t];
+                let scope = Scope {
+                    tables: vec![(rel.short_name().to_string(), &rel.cols)],
+                    fns: &self.fns,
+                    args: None,
+                };
+                let cond = scope.boolean(&cl.expr, "`where`")?.0;
+                no_strict_cast(&cond, cl.expr.span, "a contract")?;
+                out.push(Claim {
+                    kind: ClaimKind::All(t, Some(cond).filter(|c| *c != Expr::Bool(true))),
+                    tested: cl.tested.clone(),
+                    span: cl.span,
+                });
+                continue;
+            }
             if let Some(x) = &cl.references {
                 let ExprKind::Column { table: None, name } = &cl.expr.kind else {
                     return Err(Some(Diagnostic::new(
@@ -62,6 +80,33 @@ impl Builder<'_> {
             }
         }
         Ok(out)
+    }
+
+    /// `all table` says something about the first table in FROM
+    pub(super) fn check_all(&self, claims: &[Claim], body: &Body) -> Result<()> {
+        for c in claims {
+            let ClaimKind::All(t, _) = c.kind else { continue };
+            let name = &self.program.rels[t].name;
+            let Body::Select(q) = body else {
+                return Err(Diagnostic::new(c.span, "`all` cannot be used with a union")
+                    .note("write the contract on each SELECT, by giving it a name with WITH"));
+            };
+            if q.tables[0].rel != t {
+                return Err(Diagnostic::new(
+                    c.span,
+                    format!(
+                        "`all {name}` needs `{name}` to be the first table in FROM, but this query starts with `{}`",
+                        self.program.rels[q.tables[0].rel].name
+                    ),
+                )
+                .note("write the contract on the query that reads the table"));
+            }
+            if q.having.is_some() {
+                return Err(Diagnostic::new(c.span, "`all` cannot be used with HAVING, which removes groups")
+                    .note("group in a WITH that has this contract, and filter in the next SELECT"));
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn claim(
@@ -114,7 +159,7 @@ impl Builder<'_> {
         no_strict_cast(&x, e.span, "a contract")?;
         Ok(match classify(&x, cols) {
             Some(k) => k,
-            None if tested => ClaimKind::Row(x),
+            None if tested || about_time(&x, cols) => ClaimKind::Row(x),
             None => {
                 return Err(Some(
                     Diagnostic::new(e.span, "sqpt cannot prove contracts of this form")
@@ -123,6 +168,16 @@ impl Builder<'_> {
                 ));
             }
         })
+    }
+}
+
+/// Whether it compares dates or times
+fn about_time(x: &Expr, cols: &[Col]) -> bool {
+    let time = |e: &Expr| matches!(e.ty(&|_, c| cols[c].ty), Some(Type::Date | Type::Timestamp | Type::TimestampTz));
+    match x {
+        Expr::Bin(op, a, _) if op.is_comparison() && *op != BinOp::Ne => time(a),
+        Expr::Between(a, _, _, false) => time(a),
+        _ => false,
     }
 }
 

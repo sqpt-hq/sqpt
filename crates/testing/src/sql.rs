@@ -6,6 +6,12 @@ use sqpt_core::ir::*;
 use sqpt_syntax::ast::Type;
 use sqpt_syntax::time::format_timestamp;
 
+/// Uses the time of the evaluator as the current time
+pub fn at_fixed_time(sql: &str) -> String {
+    let now = format_timestamp(sqpt_core::eval::NOW);
+    sql.replace("now()", &format!("timestamptz '{now}+00:00'"))
+}
+
 /// A column as text. The text of a point in time depends on the connection, so show it in UTC
 pub fn shown(e: &Emitter, c: &Col) -> String {
     let name = e.d.ident(&c.name);

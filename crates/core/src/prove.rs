@@ -12,6 +12,7 @@ mod nulls;
 mod range;
 mod references;
 mod rows;
+mod time;
 mod union;
 mod values;
 mod window;
@@ -272,6 +273,39 @@ impl<'a> Prover<'a> {
         r
     }
 
+    /// Whether the joins keep each row of the first table exactly once, and otherwise the reasons
+    fn keeps_rows(&self, effect: &str) -> (Deps, Vec<String>) {
+        let q = self.q;
+        let head = self.label(0);
+        let (mut deps, mut why) = (Deps::new(), vec![]);
+        let from_head = closure([Attr::Row(0)], &self.fds);
+        for t in 1..q.tables.len() {
+            let name = self.label(t);
+            if !self.is_left(t) {
+                if self.fault == Fault::SumIgnoresInnerJoin {
+                    continue;
+                }
+                let Some(d) = self.always_matched(t) else {
+                    why.push(format!("the INNER / CROSS JOIN with {name} can remove or repeat rows of {head}"));
+                    if let Some(hint) = self.reference_hint(t) {
+                        why.push(hint);
+                    }
+                    continue;
+                };
+                deps.extend(d);
+            }
+            if let Some(d) = from_head.get(&Attr::Row(t)) {
+                deps.extend(d.iter().copied());
+            } else if self.fault != Fault::SumIgnoresFanout {
+                why.push(format!(
+                    "one row of {head} can match several rows of {name}, {effect} ({})",
+                    self.grain_text(t)
+                ));
+            }
+        }
+        (deps, why)
+    }
+
     /// 4.4: source columns whose total equals the total of an output column
     fn totals(&self, i: usize) -> (Totals, Vec<String>) {
         let q = self.q;
@@ -301,31 +335,9 @@ impl<'a> Prover<'a> {
         if q.distinct && self.fault != Fault::SumIgnoresDistinct {
             why.push("DISTINCT can merge equal rows, which changes the total".into());
         }
-        let from_head = closure([Attr::Row(0)], &self.fds);
-        for t in 1..q.tables.len() {
-            let name = self.label(t);
-            if !self.is_left(t) {
-                if self.fault == Fault::SumIgnoresInnerJoin {
-                    continue;
-                }
-                let Some(d) = self.always_matched(t) else {
-                    why.push(format!("the INNER / CROSS JOIN with {name} can remove or repeat rows of {head}"));
-                    if let Some(hint) = self.reference_hint(t) {
-                        why.push(hint);
-                    }
-                    continue;
-                };
-                deps.extend(d);
-            }
-            if let Some(d) = from_head.get(&Attr::Row(t)) {
-                deps.extend(d.iter().copied());
-            } else if self.fault != Fault::SumIgnoresFanout {
-                why.push(format!(
-                    "one row of {head} can match several rows of {name}, so its amount is counted more than once ({})",
-                    self.grain_text(t)
-                ));
-            }
-        }
+        let (d, more) = self.keeps_rows("so its amount is counted more than once");
+        deps.extend(d);
+        why.extend(more);
         let Some(c) = column.filter(|_| why.is_empty()) else {
             return (vec![], why);
         };
@@ -364,7 +376,11 @@ impl<'a> Prover<'a> {
             ClaimKind::NotNull(_) | ClaimKind::IsNull(_) | ClaimKind::Cmp(..) | ClaimKind::NullOr(..) | ClaimKind::OneOf { .. } => {
                 row(None, kind)
             }
-            ClaimKind::Implies(a, k) => row(Some(a), k),
+            ClaimKind::Implies(a, k) => match &**k {
+                ClaimKind::Row(e) => self.time_claim(Some(a), e),
+                k => row(Some(a), k),
+            },
+            ClaimKind::All(_, cond) => self.uses_all(cond.as_ref()),
             ClaimKind::SumEq(i, t, j) => {
                 let (v, mut why) = self.totals(*i);
                 let d = v
@@ -384,7 +400,7 @@ impl<'a> Prover<'a> {
                 let why = self.reference_reason(&self.q.items[*i], (*t, *j));
                 proven(self.refers(&self.q.items[*i], (*t, *j)), vec![why])
             }
-            ClaimKind::Row(_) => Outcome::Unproven(vec!["sqpt cannot prove contracts of this form".into()]),
+            ClaimKind::Row(e) => self.time_claim(None, e),
         }
     }
 }
@@ -427,6 +443,8 @@ pub fn prove_with(p: &Program, product_scale: Option<u32>, fault: Fault) -> Proo
     };
     // For each table, the query with LEFT JOINs that always find a match as INNER JOINs
     let mut inner: Vec<Option<(Query, Deps)>> = vec![];
+    // Whether the rows of each table depend on the day on which it is read
+    let mut dated: Vec<bool> = vec![];
     for (id, rel) in p.rels.iter().enumerate() {
         let cx = Context {
             p,
@@ -450,6 +468,16 @@ pub fn prove_with(p: &Program, product_scale: Option<u32>, fault: Fault) -> Proo
                 Outcome::Unproven(_) => continue,
             };
             assume(rel, cx.facts, &mut facts, &c.kind, deps);
+        }
+        let own = rel.query().is_some_and(|q| q.exprs().any(Expr::has_today));
+        dated.push(own || p.deps(id).iter().any(|t| *t < id && dated[*t]));
+        if rel.is_materialized() {
+            // The other table is calculated again later, but this one is not
+            for c in &mut facts.cols {
+                c.totals.retain(|((t, _), _)| !dated[*t]);
+                c.refs.retain(|((t, _), _)| !dated[*t]);
+                c.covers.retain(|((t, _), _)| !dated[*t]);
+            }
         }
         // Put the declared grain first, and also allow grains known from row numbers
         facts.grains.extend(numbered);

@@ -12,7 +12,7 @@ use scope::*;
 use crate::eval::convert_constant;
 use crate::ir::*;
 use sqpt_syntax::ast::{self, BinOp, ExprKind, Item, Type};
-use sqpt_syntax::time::Unit;
+use sqpt_syntax::time::{DAY, Unit, clear_days_since, date_of, in_range, start_of_date};
 use sqpt_syntax::{Diagnostic, Result, Span};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -372,6 +372,7 @@ impl Builder<'_> {
             }
             let (body, cols) = self.body(&c.name.name, &c.body, &ctes)?;
             let claims = self.contract(&c.contract, &cols, &ctes)?;
+            self.check_all(&claims, &body)?;
             let docs = docs(&c.contract.descriptions, &cols)?;
             let id = self.push(Rel {
                 name: c.name.name.clone(),
@@ -385,6 +386,7 @@ impl Builder<'_> {
         }
         let (body, cols) = self.body(key, &m.query.body, &ctes)?;
         let claims = self.contract(&m.contract, &cols, &ctes)?;
+        self.check_all(&claims, &body)?;
         let docs = docs(&m.contract.descriptions, &cols)?;
         Ok(self.push(Rel {
             name: key.into(),

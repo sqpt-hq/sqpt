@@ -50,6 +50,8 @@ impl Program {
                 )
             }
             ClaimKind::References(i, t, j) => self.reference_text(&cols[*i].name, *t, *j),
+            ClaimKind::All(t, None) => format!("all {}", self.rels[*t].name),
+            ClaimKind::All(t, Some(e)) => format!("all {} where {}", self.rels[*t].name, self.condition_text(*t, e)),
             ClaimKind::Implies(a, k) => format!("{} implies {}", show(a), self.kind_text(r, k)),
             k => show(&k.row_condition().expect("a contract on single rows")),
         }

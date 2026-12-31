@@ -3,7 +3,7 @@
 
 use crate::ir::*;
 use sqpt_syntax::ast::{AggFunc, BinOp, JoinKind, Type};
-use sqpt_syntax::time::{date_of, format_timestamp, local_time, start_of_date, truncate};
+use sqpt_syntax::time::{DAY, date_of, format_timestamp, from_local_time, in_range, local_time, start_of_date, truncate};
 use sqpt_syntax::{Dec, Round, valid_date};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -95,6 +95,9 @@ pub type Db = Vec<Option<Vec<Row>>>;
 
 /// The limit on rows during joins. Many joins can multiply the rows and take too long
 const MAX_ROWS: usize = 2000;
+
+/// The point in time that `today` is calculated from here. It is on different dates in UTC and in Tokyo
+pub const NOW: i64 = 1_704_139_200_000_000;
 
 /// Overflow, division by zero, a time zone with unknown rules or too many rows. Gives up on this data
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -278,6 +281,18 @@ fn eval(e: &Expr, env: &Env) -> R<Value> {
             truth(r.map(|b| b != *n))
         }
         Expr::Cast { x, to, .. } => convert(ev(x)?, *to),
+        Expr::Today(zone) => Value::Date(date_of(local_time(NOW, zone).ok_or(GiveUp)?)),
+        Expr::AddDays(x, n) => match ev(x)? {
+            Value::Date(s) => {
+                let t = start_of_date(&s).ok_or(GiveUp)? + n * DAY;
+                Value::Date(in_range(t).then(|| date_of(t)).ok_or(GiveUp)?)
+            }
+            v => v,
+        },
+        Expr::StartOfDay(x, zone) => match ev(x)? {
+            Value::Date(s) => Value::TimestampTz(start_of_date(&s).and_then(|t| from_local_time(t, zone)).ok_or(GiveUp)?),
+            v => v,
+        },
         Expr::FromUtc(x) => match ev(x)? {
             Value::Timestamp(t) => Value::TimestampTz(t),
             v => v,
@@ -583,6 +598,10 @@ pub fn check_holds(db: &Db, r: RelId, check: &Expr) -> R<bool> {
 
 /// The value of a condition that has only constants. The outer None means it cannot be calculated
 pub fn constant_truth(e: &Expr) -> Option<Option<bool>> {
+    // `today` is constant in one statement, but its value here means nothing
+    if e.has_today() {
+        return None;
+    }
     let env = Env {
         rounding: None,
         row: &[],
@@ -593,6 +612,9 @@ pub fn constant_truth(e: &Expr) -> Option<Option<bool>> {
 
 /// Compares two constants
 pub fn compare_constants(op: BinOp, a: &Expr, b: &Expr) -> Option<bool> {
+    if a.has_today() || b.has_today() {
+        return None;
+    }
     let env = Env {
         rounding: None,
         row: &[],
@@ -602,7 +624,7 @@ pub fn compare_constants(op: BinOp, a: &Expr, b: &Expr) -> Option<bool> {
 }
 
 /// Whether a contract holds on this data
-pub fn holds(db: &Db, r: RelId, kind: &ClaimKind) -> R<bool> {
+pub fn holds(p: &Program, db: &Db, r: RelId, kind: &ClaimKind) -> R<bool> {
     let rows = db[r].as_ref().expect("already calculated");
     Ok(match kind {
         ClaimKind::Grain(g) => {
@@ -610,6 +632,24 @@ pub fn holds(db: &Db, r: RelId, kind: &ClaimKind) -> R<bool> {
             rows.iter().all(|r| seen.insert(g.iter().map(|c| &r[*c]).collect::<Vec<_>>()))
         }
         ClaimKind::SumEq(c, t, j) => total(db, r, *c)? == total(db, *t, *j)?,
+        ClaimKind::All(t, cond) => {
+            let q = p.rels[r].query().expect("not a union").used_rows(p.rels[*t].cols.len());
+            let mut count: HashMap<Row, i64> = HashMap::new();
+            for row in run(p, db, &q, None)? {
+                *count.entry(row).or_default() += 1;
+            }
+            for row in db[*t].as_ref().expect("already calculated") {
+                let env = Env {
+                    rounding: None,
+                    row: &[row],
+                    group: None,
+                };
+                if cond.as_ref().map_or(Ok(Some(true)), |c| eval(c, &env).map(as_bool))? == Some(true) {
+                    *count.entry(row.clone()).or_default() -= 1;
+                }
+            }
+            count.values().all(|n| *n == 0)
+        }
         ClaimKind::References(c, t, j) => {
             let other: HashSet<_> = db[*t].as_ref().expect("already calculated").iter().map(|r| &r[*j]).collect();
             rows.iter().all(|r| r[*c] == Value::Null || other.contains(&r[*c]))

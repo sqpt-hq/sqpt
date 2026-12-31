@@ -133,6 +133,9 @@ impl<'a> Prover<'a> {
             let r = self.range(e);
             out = r.integers(MAX_INTEGERS).map(|v| (v, r.deps));
         }
+        if out.is_none() && ty == Some(Type::Date) {
+            out = self.dates(e, MAX_INTEGERS as i64);
+        }
         for (cond, is_true, deps) in &self.truths {
             if *is_true
                 && let Some((x, values)) = listed(cond)

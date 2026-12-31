@@ -458,6 +458,30 @@ fn times_do_not_depend_on_the_connection() {
     assert!(code == 1 && out.contains("`at timestamptz`") && out.contains("TIMESTAMP"), "{out}");
 }
 
+/// Yesterday in Tokyo is the same in every time zone of the connection
+#[test]
+fn yesterday() {
+    let db = Db::new("yesterday");
+    db.sql(&day_table("raw"));
+    db.write(&day_model("raw", "", &format!("ensures {YESTERDAY}")));
+    let (code, out) = db.run();
+    assert_eq!(code, 0, "{out}");
+    for zone in ["UTC", "Asia/Tokyo", "America/New_York"] {
+        assert_eq!(
+            db.sql(&format!("set timezone = '{zone}'; select id from yesterday where id not in (2, 3)")),
+            ""
+        );
+    }
+    // The SQL that checks the contract on real data finds the missing row
+    let tested = format!("tested {YESTERDAY} because 'a test'");
+    db.write(&day_model("raw", "", &tested));
+    let (code, out) = db.run();
+    assert_eq!(code, 0, "{out}");
+    db.write(&day_model("raw", "and id <> 3", &tested));
+    let (code, out) = db.run();
+    assert!(code == 1 && out.contains("missing"), "{out}");
+}
+
 /// A value that breaks the `check` is found before a view is created
 #[test]
 fn checks_on_conversions_are_tested() {

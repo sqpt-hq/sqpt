@@ -320,3 +320,23 @@ fn times_do_not_depend_on_the_connection() {
         assert_eq!(db.sql(&format!("set timezone = '{zone}'; {TIME_DIFFERENCES}")), "");
     }
 }
+
+#[test]
+fn yesterday() {
+    let Some(db) = Db::new("yesterday") else { return };
+    let raw = db.raw();
+    db.sql(&day_table(&raw));
+    db.write(&day_model(&raw, "", &format!("ensures {YESTERDAY}")));
+    db.run(0);
+    for zone in ["UTC", "Asia/Tokyo", "America/New_York"] {
+        assert_eq!(
+            db.sql(&format!("set timezone = '{zone}'; select id from yesterday where id not in (2, 3)")),
+            ""
+        );
+    }
+    let tested = format!("tested {YESTERDAY} because 'a test'");
+    db.write(&day_model(&raw, "", &tested));
+    db.run(0);
+    db.write(&day_model(&raw, "and id <> 3", &tested));
+    db.run(1);
+}

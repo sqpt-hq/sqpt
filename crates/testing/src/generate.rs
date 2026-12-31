@@ -121,13 +121,13 @@ fn cast_chance(t: Type, often: usize, rarely: usize) -> usize {
 
 impl Gen<'_> {
     fn ty(&mut self) -> Type {
-        match self.rng.below(22) {
+        match self.rng.below(25) {
             0..13 => Type::Int,
             13 | 14 => Type::Decimal,
             15..18 => Type::Text,
-            18 => Type::Date,
-            19 => Type::Timestamp,
-            20 => Type::TimestampTz,
+            18 | 19 => Type::Date,
+            20 => Type::Timestamp,
+            21..24 => Type::TimestampTz,
             _ => Type::Bool,
         }
     }
@@ -155,6 +155,84 @@ impl Gen<'_> {
                 .to_string(),
             Type::Bool => self.rng.pick(&["true", "false"]).to_string(),
         }
+    }
+
+    /// Like `constant`, but also values that depend on today
+    fn fixed(&mut self, ty: Type) -> String {
+        match ty {
+            Type::Date if self.rng.chance(40) => self.day(),
+            Type::TimestampTz if self.rng.chance(40) => format!("start_of_day({}, '{}')", self.day(), self.zone()),
+            _ => self.constant(ty),
+        }
+    }
+
+    fn zone(&mut self) -> &'static str {
+        self.rng.pick(&["UTC", "Asia/Tokyo", "Asia/Tokyo"])
+    }
+
+    /// It is January 1 in UTC and January 2 in Tokyo
+    fn day(&mut self) -> String {
+        match self.rng.below(5) {
+            0 => "date '2024-01-01'".into(),
+            1 => "date '2024-01-02'".into(),
+            2 => format!("today('{}')", self.zone()),
+            _ => format!("today('{}') - 1", self.zone()),
+        }
+    }
+
+    /// One of many ways to say that a column is on a day. Some of them are slightly wrong
+    fn on_day(&mut self, c: &str, t: Type, zone: &str, day: &str) -> String {
+        let local = format!("{c} at time zone '{zone}'");
+        let (date, start, end) = match t {
+            Type::Date => (c.to_string(), day.to_string(), format!("{day} + 1")),
+            Type::Timestamp => {
+                return self
+                    .rng
+                    .pick(&[
+                        "cast(C as date) = date '2024-01-01'",
+                        "cast(C as date) < date '2024-01-02' and cast(C as date) >= date '2024-01-01'",
+                        "date_trunc('day', C) = timestamp '2024-01-01 00:00:00'",
+                        "C >= timestamp '2024-01-01 00:00:00' and C < timestamp '2024-01-02 00:00:00'",
+                        "C between timestamp '2024-01-01 00:00:00' and timestamp '2024-01-01 23:59:59'",
+                        "date_trunc('month', cast(C as date)) = date '2024-01-01'",
+                    ])
+                    .replace('C', c);
+            }
+            _ => (
+                format!("cast({local} as date)"),
+                format!("start_of_day({day}, '{zone}')"),
+                format!("start_of_day({day} + 1, '{zone}')"),
+            ),
+        };
+        match self.rng.below(8) {
+            0 | 1 => format!("{date} = {day}"),
+            2 => format!("{date} >= {day} and {date} < {day} + 1"),
+            3 => format!("{date} > {day} - 1 and {date} <= {day}"),
+            4 if t != Type::Date => format!("{local} between timestamp '2024-01-01 00:00:00' and timestamp '2024-01-01 23:59:59'"),
+            5 => format!("{c} >= {start} and {c} <= {end}"),
+            _ => format!("{c} >= {start} and {c} < {end}"),
+        }
+    }
+
+    /// The conditions of a period for WHERE and for a contract. Usually they mean the same
+    fn period(&mut self, cols: &[Column]) -> Option<(String, String)> {
+        let times: Vec<Column> = cols
+            .iter()
+            .filter(|c| matches!(c.1, Type::Date | Type::Timestamp | Type::TimestampTz))
+            .cloned()
+            .collect();
+        if times.is_empty() {
+            return None;
+        }
+        let (c, t) = self.rng.pick(&times).clone();
+        let (zone, day) = (self.zone(), self.day());
+        let one = self.on_day(&c, t, zone, &day);
+        let (zone, day) = if self.rng.chance(85) {
+            (zone, day)
+        } else {
+            (self.zone(), self.day())
+        };
+        Some((one, self.on_day(&c, t, zone, &day)))
     }
 
     fn cmp(&mut self) -> &'static str {
@@ -414,10 +492,10 @@ impl Gen<'_> {
             4 => format!("{c} in ({}, {})", self.constant(t), self.constant(t)),
             5 if t.is_numeric() => format!("{c} between {} and {}", self.constant(t), self.constant(t)),
             6 | 7 => {
-                let d = self.column(cols, Some(t)).map_or_else(|| self.constant(t), |x| x.0);
+                let d = self.column(cols, Some(t)).map_or_else(|| self.fixed(t), |x| x.0);
                 format!("{c} {} {d}", self.cmp())
             }
-            _ => format!("{c} {} {}", self.cmp(), self.constant(t)),
+            _ => format!("{c} {} {}", self.cmp(), self.fixed(t)),
         }
     }
 
@@ -435,12 +513,14 @@ impl Gen<'_> {
                 // Places where the conditions before the cast matter
                 0 => (format!("case when {} then {x} else null end", self.condition(cols)), ty),
                 1 => (format!("case when {c} is null then null else {x} end"), ty),
-                2 => (format!("coalesce({x}, {})", self.constant(ty)), ty),
+                2 => (format!("coalesce({x}, {})", self.fixed(ty)), ty),
                 _ => (x, ty),
             };
         }
         match self.rng.below(13) {
-            0 => (format!("coalesce({c}, {})", self.constant(t)), t),
+            0 => (format!("coalesce({c}, {})", self.fixed(t)), t),
+            1 if t == Type::Date => (format!("{c} {} 1", self.rng.pick(&["+", "-"])), t),
+            2 if t == Type::Date => (format!("start_of_day({c}, '{}')", self.zone()), Type::TimestampTz),
             1 if t == Type::Int => (format!("{c} + {}", self.num()), t),
             2 if t == Type::Int => {
                 let (d, _) = self.column(cols, Some(t)).unwrap();
@@ -653,8 +733,18 @@ impl Gen<'_> {
         }
         let head = head.unwrap();
         let mut filter = " where";
+        // Contracts that the query uses exactly some rows of the first table
+        let mut all = vec![];
+        let own: Vec<Column> = cols.iter().filter(|c| c.0.starts_with("t0.")).cloned().collect();
+        if self.rng.chance(50)
+            && let Some((condition, wanted)) = self.period(&own)
+        {
+            all.push(wanted);
+            from += &format!("{filter} {condition}");
+            filter = " and";
+        }
         if !first.is_empty() && self.rng.chance(70) {
-            from += &format!(" where {}", first.join(" and "));
+            from += &format!("{filter} {}", first.join(" and "));
             filter = " and";
         }
         if self.rng.chance(35) {
@@ -663,6 +753,12 @@ impl Gen<'_> {
                 condition = condition.replace("try_cast(", "cast(");
             }
             from += &format!("{filter} {condition}");
+            let condition = condition.replace(" cast(", " try_cast(").replace("(cast(", "(try_cast(");
+            all.push(if condition.starts_with("cast(") {
+                format!("try_{condition}")
+            } else {
+                condition
+            });
             if self.rng.chance(40) {
                 from += &format!(" and {}", self.condition(&cols));
             }
@@ -787,7 +883,29 @@ impl Gen<'_> {
                 .map(|c| (head.name.clone(), c.0.clone())),
         );
         let targets = self.targets(scope);
-        let contract = self.contract(&out, &bases, &targets);
+        let mut contract = self.contract(&out, &bases, &targets);
+        if !tail.contains(" having ") {
+            let mut wanted = vec![String::new()];
+            // A contract can only use columns of the first table
+            wanted.extend(
+                all.iter()
+                    .filter(|c| !["t1.", "t2."].iter().any(|t| c.contains(t)))
+                    .map(|c| format!(" where {c}")),
+            );
+            wanted.extend(
+                (all.len() == 2)
+                    .then(|| format!(" where {} and {}", all[0], all[1]))
+                    .filter(|c| !c.contains("t1.") && !c.contains("t2.")),
+            );
+            for w in wanted {
+                let claim = format!("all {}{}", head.name, w.replace("t0.", ""));
+                contract += &if self.rng.chance(6) {
+                    format!(" tested {claim} because 'random'")
+                } else {
+                    format!(" ensures {claim}")
+                };
+            }
+        }
         let ranks = items
             .iter()
             .zip(&out)
@@ -819,6 +937,9 @@ impl Gen<'_> {
             0 | 1 => format!("{c} is not null"),
             2 if t == Type::Text => format!("{c} = {}", self.constant(t)),
             _ if t == Type::Text => format!("{c} in ({}, {})", self.constant(t), self.constant(t)),
+            3 | 4 if matches!(t, Type::Date | Type::Timestamp | Type::TimestampTz) => {
+                format!("{c} {} {}", self.rng.pick(&[">=", "<", "="]), self.fixed(t))
+            }
             _ if !t.is_numeric() => format!("{c} is not null"),
             2 => format!("({c} is null or {c} >= {})", self.num()),
             _ => format!("{c} {} {}", self.rng.pick(&["=", ">=", ">=", "<=", ">"]), self.num()),
@@ -869,6 +990,11 @@ impl Gen<'_> {
                     self.rng.pick(&[">=", ">=", ">", "<="]),
                     self.num()
                 ));
+            }
+            if matches!(t, Type::Date | Type::Timestamp | Type::TimestampTz) {
+                for _ in 0..3 {
+                    claims.push(format!("{c} {} {}", self.rng.pick(&[">=", "<", "<=", "=", ">"]), self.fixed(*t)));
+                }
             }
             for _ in 0..3 {
                 claims.push(self.implication(out, c, *t));

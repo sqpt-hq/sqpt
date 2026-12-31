@@ -85,6 +85,14 @@ pub enum Fault {
     TruncKeepsDates,
     /// Assumes that WHERE has already removed rows when it calculates a `cast` in WHERE
     CastAssumesFilter,
+    /// Takes the days of every time zone as days in UTC
+    DayIgnoresZone,
+    /// Assumes that `x <= end` leaves out the end
+    PeriodIncludesEnd,
+    /// Does not notice that a query leaves out rows of `all table where ...`
+    AllIgnoresMissing,
+    /// Does not notice that a query uses other rows than `all table where ...`
+    AllIgnoresExtra,
     /// Uses unproven contracts as assumptions in later proofs
     UsesUnproven,
 }
@@ -131,6 +139,10 @@ impl Fault {
         Fault::CastKeepsTimes,
         Fault::TruncKeepsDates,
         Fault::CastAssumesFilter,
+        Fault::DayIgnoresZone,
+        Fault::PeriodIncludesEnd,
+        Fault::AllIgnoresMissing,
+        Fault::AllIgnoresExtra,
         Fault::UsesUnproven,
     ];
 }

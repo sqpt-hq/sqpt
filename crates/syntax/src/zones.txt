@@ -1,490 +1,490 @@
-Africa/Abidjan
-Africa/Accra
-Africa/Addis_Ababa
-Africa/Algiers
-Africa/Asmara
-Africa/Asmera
-Africa/Bamako
-Africa/Bangui
-Africa/Banjul
-Africa/Bissau
-Africa/Blantyre
-Africa/Brazzaville
-Africa/Bujumbura
-Africa/Cairo
-Africa/Casablanca
-Africa/Ceuta
-Africa/Conakry
-Africa/Dakar
-Africa/Dar_es_Salaam
-Africa/Djibouti
-Africa/Douala
-Africa/El_Aaiun
-Africa/Freetown
-Africa/Gaborone
-Africa/Harare
-Africa/Johannesburg
-Africa/Juba
-Africa/Kampala
-Africa/Khartoum
-Africa/Kigali
-Africa/Kinshasa
-Africa/Lagos
-Africa/Libreville
-Africa/Lome
-Africa/Luanda
-Africa/Lubumbashi
-Africa/Lusaka
-Africa/Malabo
-Africa/Maputo
-Africa/Maseru
-Africa/Mbabane
-Africa/Mogadishu
-Africa/Monrovia
-Africa/Nairobi
-Africa/Ndjamena
-Africa/Niamey
-Africa/Nouakchott
-Africa/Ouagadougou
-Africa/Porto-Novo
-Africa/Sao_Tome
-Africa/Timbuktu
-Africa/Tripoli
-Africa/Tunis
-Africa/Windhoek
-America/Adak
-America/Anchorage
-America/Anguilla
-America/Antigua
-America/Araguaina
-America/Argentina/Buenos_Aires
-America/Argentina/Catamarca
-America/Argentina/ComodRivadavia
-America/Argentina/Cordoba
-America/Argentina/Jujuy
-America/Argentina/La_Rioja
-America/Argentina/Mendoza
-America/Argentina/Rio_Gallegos
-America/Argentina/Salta
-America/Argentina/San_Juan
-America/Argentina/San_Luis
-America/Argentina/Tucuman
-America/Argentina/Ushuaia
-America/Aruba
-America/Asuncion
-America/Atikokan
-America/Atka
-America/Bahia
-America/Bahia_Banderas
-America/Barbados
-America/Belem
-America/Belize
-America/Blanc-Sablon
-America/Boa_Vista
-America/Bogota
-America/Boise
-America/Buenos_Aires
-America/Cambridge_Bay
-America/Campo_Grande
-America/Cancun
-America/Caracas
-America/Catamarca
-America/Cayenne
-America/Cayman
-America/Chicago
-America/Chihuahua
-America/Ciudad_Juarez
-America/Coral_Harbour
-America/Cordoba
-America/Costa_Rica
-America/Coyhaique
-America/Creston
-America/Cuiaba
-America/Curacao
-America/Danmarkshavn
-America/Dawson
-America/Dawson_Creek
-America/Denver
-America/Detroit
-America/Dominica
-America/Edmonton
-America/Eirunepe
-America/El_Salvador
-America/Ensenada
-America/Fort_Nelson
-America/Fort_Wayne
-America/Fortaleza
-America/Glace_Bay
-America/Godthab
-America/Goose_Bay
-America/Grand_Turk
-America/Grenada
-America/Guadeloupe
-America/Guatemala
-America/Guayaquil
-America/Guyana
-America/Halifax
-America/Havana
-America/Hermosillo
-America/Indiana/Indianapolis
-America/Indiana/Knox
-America/Indiana/Marengo
-America/Indiana/Petersburg
-America/Indiana/Tell_City
-America/Indiana/Vevay
-America/Indiana/Vincennes
-America/Indiana/Winamac
-America/Indianapolis
-America/Inuvik
-America/Iqaluit
-America/Jamaica
-America/Jujuy
-America/Juneau
-America/Kentucky/Louisville
-America/Kentucky/Monticello
-America/Knox_IN
-America/Kralendijk
-America/La_Paz
-America/Lima
-America/Los_Angeles
-America/Louisville
-America/Lower_Princes
-America/Maceio
-America/Managua
-America/Manaus
-America/Marigot
-America/Martinique
-America/Matamoros
-America/Mazatlan
-America/Mendoza
-America/Menominee
-America/Merida
-America/Metlakatla
-America/Mexico_City
-America/Miquelon
-America/Moncton
-America/Monterrey
-America/Montevideo
-America/Montreal
-America/Montserrat
-America/Nassau
-America/New_York
-America/Nipigon
-America/Nome
-America/Noronha
-America/North_Dakota/Beulah
-America/North_Dakota/Center
-America/North_Dakota/New_Salem
-America/Nuuk
-America/Ojinaga
-America/Panama
-America/Pangnirtung
-America/Paramaribo
-America/Phoenix
-America/Port-au-Prince
-America/Port_of_Spain
-America/Porto_Acre
-America/Porto_Velho
-America/Puerto_Rico
-America/Punta_Arenas
-America/Rainy_River
-America/Rankin_Inlet
-America/Recife
-America/Regina
-America/Resolute
-America/Rio_Branco
-America/Rosario
-America/Santa_Isabel
-America/Santarem
-America/Santiago
-America/Santo_Domingo
-America/Sao_Paulo
-America/Scoresbysund
-America/Shiprock
-America/Sitka
-America/St_Barthelemy
-America/St_Johns
-America/St_Kitts
-America/St_Lucia
-America/St_Thomas
-America/St_Vincent
-America/Swift_Current
-America/Tegucigalpa
-America/Thule
-America/Thunder_Bay
-America/Tijuana
-America/Toronto
-America/Tortola
-America/Vancouver
-America/Virgin
-America/Whitehorse
-America/Winnipeg
-America/Yakutat
-America/Yellowknife
-Antarctica/Casey
-Antarctica/Davis
-Antarctica/DumontDUrville
-Antarctica/Macquarie
-Antarctica/Mawson
-Antarctica/McMurdo
-Antarctica/Palmer
-Antarctica/Rothera
-Antarctica/South_Pole
-Antarctica/Syowa
-Antarctica/Troll
-Antarctica/Vostok
-Arctic/Longyearbyen
-Asia/Aden
-Asia/Almaty
-Asia/Amman
-Asia/Anadyr
-Asia/Aqtau
-Asia/Aqtobe
-Asia/Ashgabat
-Asia/Ashkhabad
-Asia/Atyrau
-Asia/Baghdad
-Asia/Bahrain
-Asia/Baku
-Asia/Bangkok
-Asia/Barnaul
-Asia/Beirut
-Asia/Bishkek
-Asia/Brunei
-Asia/Calcutta
-Asia/Chita
-Asia/Choibalsan
-Asia/Chongqing
-Asia/Chungking
-Asia/Colombo
-Asia/Dacca
-Asia/Damascus
-Asia/Dhaka
-Asia/Dili
-Asia/Dubai
-Asia/Dushanbe
-Asia/Famagusta
-Asia/Gaza
-Asia/Harbin
-Asia/Hebron
-Asia/Ho_Chi_Minh
-Asia/Hong_Kong
-Asia/Hovd
-Asia/Irkutsk
-Asia/Istanbul
-Asia/Jakarta
-Asia/Jayapura
-Asia/Jerusalem
-Asia/Kabul
-Asia/Kamchatka
-Asia/Karachi
-Asia/Kashgar
-Asia/Kathmandu
-Asia/Katmandu
-Asia/Khandyga
-Asia/Kolkata
-Asia/Krasnoyarsk
-Asia/Kuala_Lumpur
-Asia/Kuching
-Asia/Kuwait
-Asia/Macao
-Asia/Macau
-Asia/Magadan
-Asia/Makassar
-Asia/Manila
-Asia/Muscat
-Asia/Nicosia
-Asia/Novokuznetsk
-Asia/Novosibirsk
-Asia/Omsk
-Asia/Oral
-Asia/Phnom_Penh
-Asia/Pontianak
-Asia/Pyongyang
-Asia/Qatar
-Asia/Qostanay
-Asia/Qyzylorda
-Asia/Rangoon
-Asia/Riyadh
-Asia/Saigon
-Asia/Sakhalin
-Asia/Samarkand
-Asia/Seoul
-Asia/Shanghai
-Asia/Singapore
-Asia/Srednekolymsk
-Asia/Taipei
-Asia/Tashkent
-Asia/Tbilisi
-Asia/Tehran
-Asia/Tel_Aviv
-Asia/Thimbu
-Asia/Thimphu
-Asia/Tokyo
-Asia/Tomsk
-Asia/Ujung_Pandang
-Asia/Ulaanbaatar
-Asia/Ulan_Bator
-Asia/Urumqi
-Asia/Ust-Nera
-Asia/Vientiane
-Asia/Vladivostok
-Asia/Yakutsk
-Asia/Yangon
-Asia/Yekaterinburg
-Asia/Yerevan
-Atlantic/Azores
-Atlantic/Bermuda
-Atlantic/Canary
-Atlantic/Cape_Verde
-Atlantic/Faeroe
-Atlantic/Faroe
-Atlantic/Jan_Mayen
-Atlantic/Madeira
-Atlantic/Reykjavik
-Atlantic/South_Georgia
-Atlantic/St_Helena
-Atlantic/Stanley
-Australia/ACT
-Australia/Adelaide
-Australia/Brisbane
-Australia/Broken_Hill
-Australia/Canberra
-Australia/Currie
-Australia/Darwin
-Australia/Eucla
-Australia/Hobart
-Australia/LHI
-Australia/Lindeman
-Australia/Lord_Howe
-Australia/Melbourne
-Australia/NSW
-Australia/North
-Australia/Perth
-Australia/Queensland
-Australia/South
-Australia/Sydney
-Australia/Tasmania
-Australia/Victoria
-Australia/West
-Australia/Yancowinna
-Europe/Amsterdam
-Europe/Andorra
-Europe/Astrakhan
-Europe/Athens
-Europe/Belfast
-Europe/Belgrade
-Europe/Berlin
-Europe/Bratislava
-Europe/Brussels
-Europe/Bucharest
-Europe/Budapest
-Europe/Busingen
-Europe/Chisinau
-Europe/Copenhagen
-Europe/Dublin
-Europe/Gibraltar
-Europe/Guernsey
-Europe/Helsinki
-Europe/Isle_of_Man
-Europe/Istanbul
-Europe/Jersey
-Europe/Kaliningrad
-Europe/Kiev
-Europe/Kirov
-Europe/Kyiv
-Europe/Lisbon
-Europe/Ljubljana
-Europe/London
-Europe/Luxembourg
-Europe/Madrid
-Europe/Malta
-Europe/Mariehamn
-Europe/Minsk
-Europe/Monaco
-Europe/Moscow
-Europe/Nicosia
-Europe/Oslo
-Europe/Paris
-Europe/Podgorica
-Europe/Prague
-Europe/Riga
-Europe/Rome
-Europe/Samara
-Europe/San_Marino
-Europe/Sarajevo
-Europe/Saratov
-Europe/Simferopol
-Europe/Skopje
-Europe/Sofia
-Europe/Stockholm
-Europe/Tallinn
-Europe/Tirane
-Europe/Tiraspol
-Europe/Ulyanovsk
-Europe/Uzhgorod
-Europe/Vaduz
-Europe/Vatican
-Europe/Vienna
-Europe/Vilnius
-Europe/Volgograd
-Europe/Warsaw
-Europe/Zagreb
-Europe/Zaporozhye
-Europe/Zurich
-Indian/Antananarivo
-Indian/Chagos
-Indian/Christmas
-Indian/Cocos
-Indian/Comoro
-Indian/Kerguelen
-Indian/Mahe
-Indian/Maldives
-Indian/Mauritius
-Indian/Mayotte
-Indian/Reunion
-Pacific/Apia
-Pacific/Auckland
-Pacific/Bougainville
-Pacific/Chatham
-Pacific/Chuuk
-Pacific/Easter
-Pacific/Efate
-Pacific/Enderbury
-Pacific/Fakaofo
-Pacific/Fiji
-Pacific/Funafuti
-Pacific/Galapagos
-Pacific/Gambier
-Pacific/Guadalcanal
-Pacific/Guam
-Pacific/Honolulu
-Pacific/Johnston
-Pacific/Kanton
-Pacific/Kiritimati
-Pacific/Kosrae
-Pacific/Kwajalein
-Pacific/Majuro
-Pacific/Marquesas
-Pacific/Midway
-Pacific/Nauru
-Pacific/Niue
-Pacific/Norfolk
-Pacific/Noumea
-Pacific/Pago_Pago
-Pacific/Palau
-Pacific/Pitcairn
-Pacific/Pohnpei
-Pacific/Ponape
-Pacific/Port_Moresby
-Pacific/Rarotonga
-Pacific/Saipan
-Pacific/Samoa
-Pacific/Tahiti
-Pacific/Tarawa
-Pacific/Tongatapu
-Pacific/Truk
-Pacific/Wake
-Pacific/Wallis
-Pacific/Yap
-UTC
+Africa/Abidjan	1
+Africa/Accra	1
+Africa/Addis_Ababa	1
+Africa/Algiers	1946
+Africa/Asmara	1
+Africa/Asmera	1
+Africa/Bamako	1
+Africa/Bangui	1
+Africa/Banjul	1
+Africa/Bissau	1
+Africa/Blantyre	1
+Africa/Brazzaville	1
+Africa/Bujumbura	1
+Africa/Cairo	1
+Africa/Casablanca	1
+Africa/Ceuta	1929
+Africa/Conakry	1
+Africa/Dakar	1
+Africa/Dar_es_Salaam	1
+Africa/Djibouti	1
+Africa/Douala	1
+Africa/El_Aaiun	1
+Africa/Freetown	1
+Africa/Gaborone	1
+Africa/Harare	1
+Africa/Johannesburg	1
+Africa/Juba	1
+Africa/Kampala	1
+Africa/Khartoum	1
+Africa/Kigali	1
+Africa/Kinshasa	1
+Africa/Lagos	1
+Africa/Libreville	1
+Africa/Lome	1
+Africa/Luanda	1
+Africa/Lubumbashi	1
+Africa/Lusaka	1
+Africa/Malabo	1
+Africa/Maputo	1
+Africa/Maseru	1
+Africa/Mbabane	1
+Africa/Mogadishu	1
+Africa/Monrovia	1
+Africa/Nairobi	1
+Africa/Ndjamena	1
+Africa/Niamey	1
+Africa/Nouakchott	1
+Africa/Ouagadougou	1
+Africa/Porto-Novo	1
+Africa/Sao_Tome	1
+Africa/Timbuktu	1
+Africa/Tripoli	1
+Africa/Tunis	1991
+Africa/Windhoek	1
+America/Adak	1868
+America/Anchorage	1868
+America/Anguilla	1
+America/Antigua	1
+America/Araguaina	1967
+America/Argentina/Buenos_Aires	1
+America/Argentina/Catamarca	1
+America/Argentina/ComodRivadavia	1
+America/Argentina/Cordoba	1
+America/Argentina/Jujuy	1
+America/Argentina/La_Rioja	1
+America/Argentina/Mendoza	1
+America/Argentina/Rio_Gallegos	1
+America/Argentina/Salta	1
+America/Argentina/San_Juan	1
+America/Argentina/San_Luis	1
+America/Argentina/Tucuman	1
+America/Argentina/Ushuaia	1
+America/Aruba	1
+America/Asuncion	1
+America/Atikokan	1
+America/Atka	1868
+America/Bahia	1967
+America/Bahia_Banderas	1
+America/Barbados	1
+America/Belem	1967
+America/Belize	1
+America/Blanc-Sablon	1
+America/Boa_Vista	1967
+America/Bogota	1
+America/Boise	1
+America/Buenos_Aires	1
+America/Cambridge_Bay	1
+America/Campo_Grande	1967
+America/Cancun	1923
+America/Caracas	1
+America/Catamarca	1
+America/Cayenne	1
+America/Cayman	1
+America/Chicago	1
+America/Chihuahua	1
+America/Ciudad_Juarez	1
+America/Coral_Harbour	1
+America/Cordoba	1
+America/Costa_Rica	1
+America/Coyhaique	1
+America/Creston	1945
+America/Cuiaba	1967
+America/Curacao	1
+America/Danmarkshavn	1
+America/Dawson	1966
+America/Dawson_Creek	1
+America/Denver	1
+America/Detroit	1
+America/Dominica	1
+America/Edmonton	1
+America/Eirunepe	1967
+America/El_Salvador	1
+America/Ensenada	1
+America/Fort_Nelson	1
+America/Fort_Wayne	1
+America/Fortaleza	1967
+America/Glace_Bay	1
+America/Godthab	1
+America/Goose_Bay	2011
+America/Grand_Turk	1
+America/Grenada	1
+America/Guadeloupe	1
+America/Guatemala	1
+America/Guayaquil	1
+America/Guyana	1993
+America/Halifax	1
+America/Havana	-
+America/Hermosillo	1
+America/Indiana/Indianapolis	1
+America/Indiana/Knox	1
+America/Indiana/Marengo	1
+America/Indiana/Petersburg	1
+America/Indiana/Tell_City	1
+America/Indiana/Vevay	1
+America/Indiana/Vincennes	1
+America/Indiana/Winamac	1
+America/Indianapolis	1
+America/Inuvik	1
+America/Iqaluit	2000
+America/Jamaica	1
+America/Jujuy	1
+America/Juneau	1984
+America/Kentucky/Louisville	1
+America/Kentucky/Monticello	1
+America/Knox_IN	1
+America/Kralendijk	1
+America/La_Paz	1
+America/Lima	1
+America/Los_Angeles	1
+America/Louisville	1
+America/Lower_Princes	1
+America/Maceio	1967
+America/Managua	2007
+America/Manaus	1967
+America/Marigot	1
+America/Martinique	1
+America/Matamoros	1
+America/Mazatlan	1
+America/Mendoza	1
+America/Menominee	1
+America/Merida	1923
+America/Metlakatla	1868
+America/Mexico_City	1923
+America/Miquelon	1
+America/Moncton	2007
+America/Monterrey	1
+America/Montevideo	1
+America/Montreal	1920
+America/Montserrat	1
+America/Nassau	1920
+America/New_York	1
+America/Nipigon	1920
+America/Nome	1868
+America/Noronha	1967
+America/North_Dakota/Beulah	1
+America/North_Dakota/Center	1
+America/North_Dakota/New_Salem	1
+America/Nuuk	1
+America/Ojinaga	1923
+America/Panama	1
+America/Pangnirtung	2000
+America/Paramaribo	1
+America/Phoenix	1945
+America/Port-au-Prince	1
+America/Port_of_Spain	1
+America/Porto_Acre	1967
+America/Porto_Velho	1967
+America/Puerto_Rico	1
+America/Punta_Arenas	1
+America/Rainy_River	1
+America/Rankin_Inlet	1
+America/Recife	1967
+America/Regina	1
+America/Resolute	1
+America/Rio_Branco	1967
+America/Rosario	1
+America/Santa_Isabel	1
+America/Santarem	1967
+America/Santiago	1
+America/Santo_Domingo	1
+America/Sao_Paulo	1967
+America/Scoresbysund	2024
+America/Shiprock	1
+America/Sitka	1984
+America/St_Barthelemy	1
+America/St_Johns	2011
+America/St_Kitts	1
+America/St_Lucia	1
+America/St_Thomas	1
+America/St_Vincent	1
+America/Swift_Current	1
+America/Tegucigalpa	1
+America/Thule	1
+America/Thunder_Bay	1920
+America/Tijuana	1
+America/Toronto	1920
+America/Tortola	1
+America/Vancouver	1
+America/Virgin	1
+America/Whitehorse	1966
+America/Winnipeg	1
+America/Yakutat	1868
+America/Yellowknife	1
+Antarctica/Casey	2024
+Antarctica/Davis	2012
+Antarctica/DumontDUrville	1
+Antarctica/Macquarie	1
+Antarctica/Mawson	1
+Antarctica/McMurdo	1
+Antarctica/Palmer	1
+Antarctica/Rothera	1
+Antarctica/South_Pole	1
+Antarctica/Syowa	1
+Antarctica/Troll	1
+Antarctica/Vostok	2024
+Arctic/Longyearbyen	1917
+Asia/Aden	1
+Asia/Almaty	1
+Asia/Amman	2022
+Asia/Anadyr	1
+Asia/Aqtau	1
+Asia/Aqtobe	1
+Asia/Ashgabat	1
+Asia/Ashkhabad	1
+Asia/Atyrau	1
+Asia/Baghdad	1
+Asia/Bahrain	1
+Asia/Baku	1
+Asia/Bangkok	1
+Asia/Barnaul	1
+Asia/Beirut	1
+Asia/Bishkek	1
+Asia/Brunei	1
+Asia/Calcutta	1
+Asia/Chita	2015
+Asia/Choibalsan	1
+Asia/Chongqing	1
+Asia/Chungking	1
+Asia/Colombo	2007
+Asia/Dacca	1
+Asia/Damascus	1
+Asia/Dhaka	1
+Asia/Dili	1913
+Asia/Dubai	1
+Asia/Dushanbe	1
+Asia/Famagusta	1
+Asia/Gaza	2022
+Asia/Harbin	1
+Asia/Hebron	2022
+Asia/Ho_Chi_Minh	1956
+Asia/Hong_Kong	1
+Asia/Hovd	1
+Asia/Irkutsk	1
+Asia/Istanbul	1
+Asia/Jakarta	1
+Asia/Jayapura	1
+Asia/Jerusalem	2005
+Asia/Kabul	1
+Asia/Kamchatka	1
+Asia/Karachi	1
+Asia/Kashgar	1
+Asia/Kathmandu	1
+Asia/Katmandu	1
+Asia/Khandyga	1
+Asia/Kolkata	1
+Asia/Krasnoyarsk	1
+Asia/Kuala_Lumpur	1
+Asia/Kuching	1
+Asia/Kuwait	1
+Asia/Macao	1
+Asia/Macau	1
+Asia/Magadan	2015
+Asia/Makassar	1
+Asia/Manila	1
+Asia/Muscat	1
+Asia/Nicosia	1
+Asia/Novokuznetsk	1
+Asia/Novosibirsk	1
+Asia/Omsk	1
+Asia/Oral	1
+Asia/Phnom_Penh	1
+Asia/Pontianak	1
+Asia/Pyongyang	1
+Asia/Qatar	1
+Asia/Qostanay	1
+Asia/Qyzylorda	1
+Asia/Rangoon	1
+Asia/Riyadh	1
+Asia/Saigon	1956
+Asia/Sakhalin	1
+Asia/Samarkand	1
+Asia/Seoul	1
+Asia/Shanghai	1
+Asia/Singapore	1
+Asia/Srednekolymsk	1
+Asia/Taipei	1946
+Asia/Tashkent	1
+Asia/Tbilisi	1
+Asia/Tehran	1979
+Asia/Tel_Aviv	2005
+Asia/Thimbu	1
+Asia/Thimphu	1
+Asia/Tokyo	1952
+Asia/Tomsk	1
+Asia/Ujung_Pandang	1
+Asia/Ulaanbaatar	1
+Asia/Ulan_Bator	1
+Asia/Urumqi	1
+Asia/Ust-Nera	1
+Asia/Vientiane	1
+Asia/Vladivostok	1
+Asia/Yakutsk	1
+Asia/Yangon	1
+Asia/Yekaterinburg	1
+Asia/Yerevan	1
+Atlantic/Azores	-
+Atlantic/Bermuda	1
+Atlantic/Canary	1
+Atlantic/Cape_Verde	1913
+Atlantic/Faeroe	1
+Atlantic/Faroe	1
+Atlantic/Jan_Mayen	1917
+Atlantic/Madeira	1986
+Atlantic/Reykjavik	1
+Atlantic/South_Georgia	1
+Atlantic/St_Helena	1
+Atlantic/Stanley	1
+Australia/ACT	1
+Australia/Adelaide	1
+Australia/Brisbane	1
+Australia/Broken_Hill	1
+Australia/Canberra	1
+Australia/Currie	1
+Australia/Darwin	1
+Australia/Eucla	1
+Australia/Hobart	1
+Australia/LHI	1
+Australia/Lindeman	1
+Australia/Lord_Howe	1
+Australia/Melbourne	1
+Australia/NSW	1
+Australia/North	1
+Australia/Perth	1
+Australia/Queensland	1
+Australia/South	1
+Australia/Sydney	1
+Australia/Tasmania	1
+Australia/Victoria	1
+Australia/West	1
+Australia/Yancowinna	1
+Europe/Amsterdam	1917
+Europe/Andorra	1
+Europe/Astrakhan	1
+Europe/Athens	1976
+Europe/Belfast	1
+Europe/Belgrade	1
+Europe/Berlin	1917
+Europe/Bratislava	1917
+Europe/Brussels	1917
+Europe/Bucharest	1994
+Europe/Budapest	1984
+Europe/Busingen	1
+Europe/Chisinau	1940
+Europe/Copenhagen	1917
+Europe/Dublin	1
+Europe/Gibraltar	1
+Europe/Guernsey	1
+Europe/Helsinki	1943
+Europe/Isle_of_Man	1
+Europe/Istanbul	1
+Europe/Jersey	1
+Europe/Kaliningrad	1917
+Europe/Kiev	1
+Europe/Kirov	1
+Europe/Kyiv	1
+Europe/Lisbon	1986
+Europe/Ljubljana	1
+Europe/London	1
+Europe/Luxembourg	1917
+Europe/Madrid	1978
+Europe/Malta	1975
+Europe/Mariehamn	1943
+Europe/Minsk	1
+Europe/Monaco	1977
+Europe/Moscow	1919
+Europe/Nicosia	1
+Europe/Oslo	1917
+Europe/Paris	1977
+Europe/Podgorica	1
+Europe/Prague	1917
+Europe/Riga	1
+Europe/Rome	1980
+Europe/Samara	1
+Europe/San_Marino	1980
+Europe/Sarajevo	1
+Europe/Saratov	1
+Europe/Simferopol	1
+Europe/Skopje	1
+Europe/Sofia	1981
+Europe/Stockholm	1917
+Europe/Tallinn	1
+Europe/Tirane	1
+Europe/Tiraspol	1940
+Europe/Ulyanovsk	1
+Europe/Uzhgorod	1
+Europe/Vaduz	1
+Europe/Vatican	1980
+Europe/Vienna	1917
+Europe/Vilnius	1
+Europe/Volgograd	1
+Europe/Warsaw	1917
+Europe/Zagreb	1
+Europe/Zaporozhye	1
+Europe/Zurich	1
+Indian/Antananarivo	1
+Indian/Chagos	1
+Indian/Christmas	1
+Indian/Cocos	1
+Indian/Comoro	1
+Indian/Kerguelen	1
+Indian/Mahe	1
+Indian/Maldives	1
+Indian/Mauritius	1
+Indian/Mayotte	1
+Indian/Reunion	1
+Pacific/Apia	1893
+Pacific/Auckland	1
+Pacific/Bougainville	1
+Pacific/Chatham	1
+Pacific/Chuuk	1
+Pacific/Easter	1
+Pacific/Efate	1
+Pacific/Enderbury	1
+Pacific/Fakaofo	1
+Pacific/Fiji	1
+Pacific/Funafuti	1
+Pacific/Galapagos	1
+Pacific/Gambier	1
+Pacific/Guadalcanal	1
+Pacific/Guam	1970
+Pacific/Honolulu	1
+Pacific/Johnston	1
+Pacific/Kanton	1
+Pacific/Kiritimati	1
+Pacific/Kosrae	1
+Pacific/Kwajalein	1
+Pacific/Majuro	1
+Pacific/Marquesas	1
+Pacific/Midway	1893
+Pacific/Nauru	1
+Pacific/Niue	1
+Pacific/Norfolk	1
+Pacific/Noumea	1
+Pacific/Pago_Pago	1893
+Pacific/Palau	1
+Pacific/Pitcairn	1
+Pacific/Pohnpei	1
+Pacific/Ponape	1
+Pacific/Port_Moresby	1
+Pacific/Rarotonga	1900
+Pacific/Saipan	1970
+Pacific/Samoa	1893
+Pacific/Tahiti	1
+Pacific/Tarawa	1
+Pacific/Tongatapu	1
+Pacific/Truk	1
+Pacific/Wake	1
+Pacific/Wallis	1
+Pacific/Yap	1
+UTC	1

@@ -178,21 +178,26 @@ impl Parser<'_> {
             for _ in 0..3 {
                 self.next();
             }
-            let start = self.peek().span;
-            let zone = self.string("a time zone, such as 'Asia/Tokyo'")?;
-            if let Err(near) = check_zone(&zone) {
-                let e = Diagnostic::new(start, format!("there is no time zone '{zone}'"));
-                return Err(match near {
-                    Some(z) => e.note(format!("did you mean '{z}'?")),
-                    None => e.note("write an area and a city, such as 'Asia/Tokyo', or 'UTC'. Abbreviations and offsets are not supported"),
-                });
-            }
+            let zone = self.zone()?;
             e = Expr {
                 span: e.span.to(self.prev_span()),
                 kind: ExprKind::AtZone { expr: Box::new(e), zone },
             };
         }
         Ok(e)
+    }
+
+    fn zone(&mut self) -> Result<String> {
+        let start = self.peek().span;
+        let zone = self.string("a time zone, such as 'Asia/Tokyo'")?;
+        if let Err(near) = check_zone(&zone) {
+            let e = Diagnostic::new(start, format!("there is no time zone '{zone}'"));
+            return Err(match near {
+                Some(z) => e.note(format!("did you mean '{z}'?")),
+                None => e.note("write an area and a city, such as 'Asia/Tokyo', or 'UTC'. Abbreviations and offsets are not supported"),
+            });
+        }
+        Ok(zone)
     }
 
     /// `timestamp '...'` or `timestamptz '...'`
@@ -269,6 +274,10 @@ impl Parser<'_> {
                         ));
                     }
                     ExprKind::Date(s)
+                }
+                "current_date" | "current_timestamp" => {
+                    return Err(Diagnostic::new(start, format!("`{w}` is not supported"))
+                        .note("the date depends on the time zone, so write `today('Asia/Tokyo')`"));
                 }
                 "timestamp" | "timestamptz" if matches!(self.peek_at(1), Tok::Str(_)) => {
                     self.next();
@@ -436,6 +445,18 @@ impl Parser<'_> {
                 return Ok(ExprKind::Coalesce(v));
             }
             "date_trunc" => return self.trunc(),
+            "today" => {
+                let zone = self.zone()?;
+                self.expect_sym(")")?;
+                return Ok(ExprKind::Today(zone));
+            }
+            "start_of_day" => {
+                let expr = Box::new(self.expr()?);
+                self.expect_sym(",")?;
+                let zone = self.zone()?;
+                self.expect_sym(")")?;
+                return Ok(ExprKind::StartOfDay { expr, zone });
+            }
             "cast" | "try_cast" => {
                 let expr = Box::new(self.expr()?);
                 self.expect("as")?;

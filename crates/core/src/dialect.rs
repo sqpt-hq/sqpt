@@ -484,7 +484,7 @@ pub fn check(p: &Program, d: &dyn Dialect, schema: Option<&str>) -> Vec<Diagnost
     for rel in &p.rels {
         let mut exprs: Vec<&Expr> = vec![];
         for c in &rel.claims {
-            for e in c.kind.row_condition().iter().chain(c.kind.when()) {
+            for e in &c.kind.conditions() {
                 errors.extend(problems(e, d).into_iter().map(|m| Diagnostic::new(c.span, m)));
             }
         }
@@ -566,7 +566,15 @@ fn problems(e: &Expr, d: &dyn Dialect) -> Vec<String> {
     let mut v: Vec<String> = e.children().into_iter().flat_map(|c| problems(c, d)).collect();
     match e {
         Expr::Num { value, .. } if value.scale() > d.max_scale() => v.push(scale_error(d)),
-        Expr::Trunc(..) if !d.supports(Type::Timestamp) => v.push(format!("`date_trunc` is not supported for {} yet", d.name())),
+        Expr::Trunc(..) | Expr::Today(_) | Expr::AddDays(..) | Expr::StartOfDay(..) if !d.supports(Type::Timestamp) => {
+            let what = match e {
+                Expr::Trunc(..) => "`date_trunc`",
+                Expr::Today(_) => "`today`",
+                Expr::StartOfDay(..) => "`start_of_day`",
+                _ => "adding days to a date",
+            };
+            v.push(format!("{what} is not supported for {} yet", d.name()));
+        }
         Expr::Timestamp(_) if !d.supports(Type::Timestamp) => v.push(type_error(d, Type::Timestamp)),
         Expr::TimestampTz(_) if !d.supports(Type::TimestampTz) => v.push(type_error(d, Type::TimestampTz)),
         _ => {}

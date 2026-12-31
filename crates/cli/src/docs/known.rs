@@ -68,6 +68,12 @@ pub(super) fn words(p: &Program, r: RelId, k: &ClaimKind) -> String {
         ClaimKind::Implies(a, k) => format!("Where {}: {}", p.condition_text(r, a), words(p, r, k)),
         ClaimKind::SumEq(c, t, j) => format!("The total of {} is the same as the total of {}", name(*c), column_name(p, (*t, *j))),
         ClaimKind::References(c, t, j) => format!("Every value of {} exists in {}", name(*c), column_name(p, (*t, *j))),
+        ClaimKind::All(t, None) => format!("Uses every row of {}, each once", p.rels[*t].name),
+        ClaimKind::All(t, Some(e)) => format!(
+            "Uses every row of {} where {}, each once, and no others",
+            p.rels[*t].name,
+            p.condition_text(*t, e)
+        ),
         ClaimKind::Row(e) => format!("In every row: {}", p.condition_text(r, e)),
     }
 }

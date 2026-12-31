@@ -38,6 +38,8 @@ impl Printer<'_> {
             Expr::Num { value, .. } => !value.is_negative(),
             Expr::Bin(BinOp::Div, ..) | Expr::Neg(_) | Expr::Not(_) | Expr::Bin(..) => false,
             Expr::IsNull(..) | Expr::In(..) | Expr::Between(..) | Expr::AtZone(..) | Expr::FromUtc(_) => false,
+            Expr::AddDays(..) => false,
+            Expr::StartOfDay(..) => self.language,
             _ => true,
         };
         if bare { self.expr(x) } else { format!("({})", self.expr(x)) }
@@ -56,6 +58,11 @@ impl Printer<'_> {
             Expr::Date(d) => format!("date '{d}'"),
             Expr::Timestamp(t) => format!("timestamp '{}'", format_timestamp(*t)),
             Expr::TimestampTz(t) => format!("timestamptz '{}+00:00'", format_timestamp(*t)),
+            Expr::Today(zone) if self.language => format!("today('{zone}')"),
+            Expr::Today(zone) => format!("cast((now() at time zone '{zone}') as date)"),
+            Expr::AddDays(x, n) => format!("{} {} {}", self.sub(x), if *n < 0 { "-" } else { "+" }, n.abs()),
+            Expr::StartOfDay(x, zone) if self.language => format!("start_of_day({}, '{zone}')", self.expr(x)),
+            Expr::StartOfDay(x, zone) => format!("cast({} as timestamp) at time zone '{zone}'", self.expr(x)),
             Expr::FromUtc(x) => format!("{} at time zone 'UTC'", self.sub(x)),
             // DuckDB turns a date into a timestamp, and PostgreSQL into a timestamptz that depends on the connection
             Expr::Trunc(unit, x) if !self.language && x.ty(&self.ty) == Some(Type::Date) => {
@@ -212,11 +219,14 @@ impl Emitter<'_> {
             let parts: Vec<_> = parts.iter().map(|x| self.select_sql(*x)).collect();
             return parts.join(&format!("\n{word}\n"));
         }
-        let q = rel.query().expect("a source has no SELECT");
+        self.query_sql(rel.query().expect("a source has no SELECT"), &rel.cols)
+    }
+
+    fn query_sql(&self, q: &Query, cols: &[Col]) -> String {
         let items: Vec<_> = q
             .items
             .iter()
-            .zip(&rel.cols)
+            .zip(cols)
             .map(|(e, c)| {
                 let value = if *e == Expr::Null {
                     self.d.null(c.ty)
