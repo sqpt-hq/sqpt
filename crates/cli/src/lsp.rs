@@ -664,7 +664,12 @@ fn describe_function(f: &Function, proof: &Proof) -> String {
 fn describe(a: &Analysis, r: RelId) -> String {
     let p = &a.program;
     let rel = &p.rels[r];
-    let mut s = format!("**{}** `{}`\n", report::kind_name(p, r), report::full_name(p, r));
+    let mut s = format!(
+        "**{}** `{}`{}\n",
+        report::kind_name(p, r),
+        report::full_name(p, r),
+        report::storage(p, r)
+    );
     if let RelKind::Source {
         table,
         grain,

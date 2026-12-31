@@ -63,6 +63,8 @@ pub enum RelKind {
         body: Body,
         /// Save as a table instead of a view
         materialized: bool,
+        /// Whether the model itself says so, not the settings of the project
+        explicit: bool,
     },
     Cte {
         body: Body,

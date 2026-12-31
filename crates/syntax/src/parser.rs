@@ -432,12 +432,18 @@ impl Parser<'_> {
 
     fn model(&mut self) -> Result<Model> {
         let name = self.ident("a model name")?;
-        let materialized = self.eat("materialized");
+        let mut table = None;
+        if self.eat("materialization") {
+            table = Some(self.at("table"));
+            if !self.eat("table") && !self.eat("view") {
+                return self.unexpected("`view` or `table`");
+            }
+        }
         let contract = self.contract()?;
-        if self.at("materialized") {
+        if self.at("materialization") {
             return Err(Diagnostic::new(
                 self.peek().span,
-                "write `materialized` only once, right after the model name",
+                "write `materialization` only once, right after the model name",
             ));
         }
         self.expect("as")?;
@@ -445,7 +451,7 @@ impl Parser<'_> {
         self.expect_sym(";")?;
         Ok(Model {
             name,
-            materialized,
+            table,
             contract,
             query,
         })

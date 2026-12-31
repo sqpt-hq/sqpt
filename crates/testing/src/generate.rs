@@ -313,7 +313,7 @@ impl Gen<'_> {
         } else {
             format!("with {} ", ctes.join(", "))
         };
-        let stored = if self.rng.chance(25) { "materialized " } else { "" };
+        let stored = if self.rng.chance(25) { "materialization table " } else { "" };
         let text = format!("model {} {stored}{contract} as {with}{sql};\n", t.name);
         (t, text)
     }

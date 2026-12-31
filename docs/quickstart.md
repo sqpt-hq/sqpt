@@ -51,7 +51,7 @@ sqpt run --database shop.duckdb sales.sqpt
 ```
 
 ```text
-model customer_sales
+model customer_sales (view)
   proven       grain customer_id
   proven       ensures sum(total) = sum(orders.amount)
 

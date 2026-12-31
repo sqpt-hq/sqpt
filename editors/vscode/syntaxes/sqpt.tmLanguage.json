@@ -20,7 +20,7 @@
         "2": { "name": "entity.name.type.sqpt" }
       }
     },
-    { "name": "keyword.control.contract.sqpt", "match": "(?i)\\b(grain|materialized|ensures|tested|because|implies|check|references|unknown|returns)\\b" },
+    { "name": "keyword.control.contract.sqpt", "match": "(?i)\\b(grain|materialization|ensures|tested|because|implies|check|references|unknown|returns)\\b" },
     { "name": "storage.type.sqpt", "match": "(?i)\\b(int|decimal|text|date|bool|float)\\b" },
     { "name": "constant.language.sqpt", "match": "(?i)\\b(null|true|false)\\b" },
     { "name": "support.function.sqpt", "match": "(?i)\\b(sum|count|min|max|avg|coalesce|row_number)\\b(?=\\s*\\()" },
