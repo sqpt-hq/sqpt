@@ -2,6 +2,7 @@ mod catalog;
 mod docs;
 mod duckdb;
 mod exec;
+mod help;
 mod lsp;
 mod postgres;
 mod project;
@@ -59,51 +60,6 @@ struct Args {
     paths: Vec<PathBuf>,
 }
 
-fn usage() -> String {
-    format!(
-        "Usage:
-  {NAME} init [directory]             create the files of a new project
-  {NAME} check [options] [path...]  prove the contracts
-  {NAME} build [options] [path...]  write SQL if every contract is proven
-  {NAME} docs [options] [path...]   write a website about the tables and columns
-                                    if every contract is proven
-  {NAME} run --database DB [options] [path...]
-                                    if every contract is proven, check that the data matches
-                                    the source declarations, and create the views and tables
-  {NAME} show --database DB [options] MODEL [path...]
-                                    do the same checks and show the result of a model
-                                    (does not change the database)
-  {NAME} lsp                          run the editor server on standard input and output
-  {NAME} --version                    show the version
-
-Each path is a .{EXTENSION} file or a directory (default: the current directory)
-In a project (a directory with {}), all of its files are used together. Run the command
-anywhere inside it without a path, or give the directory of the project
-  --database DB   database to use (run and show only, required)
-                  duckdb: a file. postgres: a database name or a connection, as in `psql -d`
-  --strict        fail if there is any `tested` contract
-  --verify        also check the proven contracts on the real data (run only, slower)
-  --combine-checks
-                  check `not null` and `check` of each source in one query, so that the table
-                  is read fewer times (not with check or docs)
-  --dialect NAME  SQL dialect: {} (default: {})
-                  check also accepts `all`, which compares the dialects
-  --schema NAME   schema for the views and tables (a dataset on BigQuery, where build requires it)
-  --env NAME      environment in {}, which gives the schemas
-  --out DIR       output directory (default: {NAME}-out for build, {NAME}-out/docs for docs)
-  --title TEXT    title of the website (docs only, default: the name of the project directory)
-
-`run` and `show` support duckdb and postgres, and need the `duckdb` or `psql` command
-
-Exit codes: 0 success / 1 a contract is unproven, or the data does not match a declaration or contract /
-            2 an error in syntax, types, the database and so on",
-        project::CONFIG,
-        dialect_names(),
-        dialect::ALL[0].name(),
-        project::CONFIG
-    )
-}
-
 fn dialect_names() -> String {
     dialect::ALL.map(|d| d.name()).join(" / ")
 }
@@ -118,15 +74,9 @@ fn parse_args() -> Result<Args, String> {
     let mut it = std::env::args_os().skip(1);
     let command = match it.next().as_ref().and_then(|s| s.to_str()) {
         Some(c @ ("check" | "build" | "docs" | "run" | "show")) => c.to_string(),
-        Some("--help" | "-h" | "help") => {
-            println!("{}", usage());
-            std::process::exit(0);
-        }
-        Some("--version" | "-V") => {
-            println!("{NAME} {}", env!("CARGO_PKG_VERSION"));
-            std::process::exit(0);
-        }
-        _ => return Err(usage()),
+        Some(o) if o.starts_with('-') => return Err(format!("there is no option `{o}`\n\n{}", help::short())),
+        Some(c) => return Err(format!("there is no command `{c}`\n\n{}", help::short())),
+        None => return Err(help::short()),
     };
     let (writes, executes) = (
         matches!(command.as_str(), "build" | "docs"),
@@ -176,7 +126,7 @@ fn parse_args() -> Result<Args, String> {
                 a.title = Some(it.next().and_then(|s| s.into_string().ok()).ok_or("--title needs a text")?);
             }
             Some("--database") if executes => database = Some(it.next().ok_or("--database needs a file or a connection")?),
-            Some(o) if o.starts_with('-') => return Err(format!("there is no option `{o}`\n\n{}", usage())),
+            Some(o) if o.starts_with('-') => return Err(no_option(&command, o)),
             _ => a.paths.push(s.into()),
         }
     }
@@ -275,18 +225,21 @@ fn output<'a>(args: &'a Args, settings: &'a Output) -> Result<(Vec<&'static dyn 
     Ok((dialects, schema, env))
 }
 
+fn no_option(command: &str, option: &str) -> String {
+    format!("{command} has no option `{option}`. For its options, run `{NAME} {command} --help`")
+}
+
 fn init() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(2).collect();
     let dir = match &args[..] {
         [] => Path::new(""),
         [d] if !d.to_string_lossy().starts_with('-') => Path::new(d),
         _ => {
-            eprintln!("{}", usage());
-            return ExitCode::from(if args.iter().any(|a| a == "--help" || a == "-h") {
-                0
-            } else {
-                ERROR
-            });
+            match args.iter().find(|a| a.to_string_lossy().starts_with('-')) {
+                Some(o) => eprintln!("{}", no_option("init", &o.to_string_lossy())),
+                None => eprintln!("init needs only one directory"),
+            }
+            return ExitCode::from(ERROR);
         }
     };
     match project::init(dir) {
@@ -299,6 +252,12 @@ fn init() -> ExitCode {
 }
 
 fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
+    if let Some(text) = help::answer(&args) {
+        // The reader may close the output early, as `head` does
+        let _ = std::io::Write::write_all(&mut std::io::stdout(), format!("{text}\n").as_bytes());
+        return ExitCode::SUCCESS;
+    }
     if std::env::args_os().nth(1).is_some_and(|a| a == "lsp") {
         return lsp::main();
     }

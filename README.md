@@ -76,6 +76,8 @@ sqpt build examples/ok       # if they are proven, write SQL to sqpt-out
 sqpt check examples/fanout   # a failing example: shows the cause and data that breaks the contract
 ```
 
+`sqpt --help` lists the commands, `sqpt check --help` shows the options of one command, and `sqpt --version` shows the version.
+
 The output of `build` has two kinds of SQL.
 
 - `models/`: SQL that creates views and tables. Run the files in numeric order
