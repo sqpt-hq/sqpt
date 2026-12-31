@@ -68,6 +68,11 @@ impl Pool {
                 dates.push(s.clone());
                 times.extend(start_of_date(s).iter().flat_map(|t| [*t, t - 9 * HOUR, t + 24 * HOUR]));
             }
+            // In the same year, but in another month
+            Expr::Trunc(..) => {
+                dates.push("2024-02-01".into());
+                times.extend(start_of_date("2024-02-01"));
+            }
             Expr::Timestamp(t) => times.extend([*t, t - 9 * HOUR, t + 1]),
             Expr::TimestampTz(t) => times.extend([*t, t + 1]),
             Expr::Cast { from: Type::Text, to, .. } => {

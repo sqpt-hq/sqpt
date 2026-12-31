@@ -112,7 +112,7 @@ pub fn program(rng: &mut Rng) -> (String, Program) {
 
 /// How often to convert a value of this type
 fn cast_chance(t: Type, often: usize, rarely: usize) -> usize {
-    if matches!(t, Type::Text | Type::Timestamp | Type::TimestampTz) {
+    if matches!(t, Type::Text | Type::Date | Type::Timestamp | Type::TimestampTz) {
         often
     } else {
         rarely
@@ -141,7 +141,10 @@ impl Gen<'_> {
             Type::Int => self.num(),
             Type::Decimal | Type::Float => self.rng.pick(&["-1.5", "-1", "0", "0.5", "1.0", "2"]).to_string(),
             Type::Text => self.rng.pick(&["'a'", "'a'", "'b'", "'b'", "''", "'1'"]).to_string(),
-            Type::Date => self.rng.pick(&["date '2024-01-01'", "date '2024-01-02'"]).to_string(),
+            Type::Date => self
+                .rng
+                .pick(&["date '2024-01-01'", "date '2024-01-02'", "date '2024-02-01'"])
+                .to_string(),
             Type::Timestamp => self
                 .rng
                 .pick(&["timestamp '2024-01-01 00:00:00'", "timestamp '2024-01-01 15:00:00'"])
@@ -366,6 +369,17 @@ impl Gen<'_> {
             } else {
                 (format!("({local})"), Type::Timestamp)
             });
+        }
+        if t == Type::Timestamp && self.rng.chance(30) {
+            return Some((format!("({c} at time zone 'UTC')"), Type::TimestampTz));
+        }
+        if matches!(t, Type::Date | Type::Timestamp) && self.rng.chance(50) {
+            let units: &[&str] = if t == Type::Date {
+                &["year", "month"]
+            } else {
+                &["month", "day", "hour"]
+            };
+            return Some((format!("date_trunc('{}', {c})", self.rng.pick(units)), t));
         }
         let (to, ty) = match t {
             Type::Text => match self.target() {

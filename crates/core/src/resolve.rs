@@ -12,6 +12,7 @@ use scope::*;
 use crate::eval::convert_constant;
 use crate::ir::*;
 use sqpt_syntax::ast::{self, BinOp, ExprKind, Item, Type};
+use sqpt_syntax::time::Unit;
 use sqpt_syntax::{Diagnostic, Result, Span};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};

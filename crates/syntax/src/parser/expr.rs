@@ -345,6 +345,20 @@ impl Parser<'_> {
         Ok(ExprKind::Case { whens, else_ })
     }
 
+    /// The rest after `date_trunc(`
+    fn trunc(&mut self) -> Result<ExprKind> {
+        let start = self.peek().span;
+        let name = self.string("a unit, such as 'month'")?;
+        let Some(unit) = Unit::ALL.into_iter().find(|u| u.name() == name) else {
+            let units = Unit::ALL.map(|u| format!("'{}'", u.name())).join(", ");
+            return Err(Diagnostic::new(start, format!("`date_trunc` does not support '{name}'")).note(format!("the units are {units}")));
+        };
+        self.expect_sym(",")?;
+        let expr = Box::new(self.expr()?);
+        self.expect_sym(")")?;
+        Ok(ExprKind::Trunc { unit, expr })
+    }
+
     /// The rest after `row_number(`
     pub(super) fn row_number(&mut self) -> Result<ExprKind> {
         self.expect_sym(")")?;
@@ -421,6 +435,7 @@ impl Parser<'_> {
                 self.expect_sym(")")?;
                 return Ok(ExprKind::Coalesce(v));
             }
+            "date_trunc" => return self.trunc(),
             "cast" | "try_cast" => {
                 let expr = Box::new(self.expr()?);
                 self.expect("as")?;

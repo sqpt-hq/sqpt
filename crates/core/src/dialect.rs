@@ -566,6 +566,7 @@ fn problems(e: &Expr, d: &dyn Dialect) -> Vec<String> {
     let mut v: Vec<String> = e.children().into_iter().flat_map(|c| problems(c, d)).collect();
     match e {
         Expr::Num { value, .. } if value.scale() > d.max_scale() => v.push(scale_error(d)),
+        Expr::Trunc(..) if !d.supports(Type::Timestamp) => v.push(format!("`date_trunc` is not supported for {} yet", d.name())),
         Expr::Timestamp(_) if !d.supports(Type::Timestamp) => v.push(type_error(d, Type::Timestamp)),
         Expr::TimestampTz(_) if !d.supports(Type::TimestampTz) => v.push(type_error(d, Type::TimestampTz)),
         _ => {}

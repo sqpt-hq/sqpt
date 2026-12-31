@@ -2,7 +2,7 @@ mod expr;
 
 use crate::ast::*;
 use crate::lexer::{Tok, Token, lex};
-use crate::time::{check_zone, parse_timestamp, parse_timestamptz};
+use crate::time::{Unit, check_zone, parse_timestamp, parse_timestamptz};
 use crate::{Dec, Diagnostic, Result, Span};
 
 /// Words that cannot be used as names.

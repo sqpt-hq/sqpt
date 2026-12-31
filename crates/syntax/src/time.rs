@@ -74,6 +74,57 @@ pub fn date_of(t: i64) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
+/// What `date_trunc` keeps. The order is from the largest to the smallest
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Unit {
+    Year,
+    Quarter,
+    Month,
+    Week,
+    Day,
+    Hour,
+    Minute,
+}
+
+impl Unit {
+    pub const ALL: [Unit; 7] = [
+        Unit::Year,
+        Unit::Quarter,
+        Unit::Month,
+        Unit::Week,
+        Unit::Day,
+        Unit::Hour,
+        Unit::Minute,
+    ];
+    pub fn name(self) -> &'static str {
+        match self {
+            Unit::Year => "year",
+            Unit::Quarter => "quarter",
+            Unit::Month => "month",
+            Unit::Week => "week",
+            Unit::Day => "day",
+            Unit::Hour => "hour",
+            Unit::Minute => "minute",
+        }
+    }
+}
+
+/// The start of the year, month and so on that contains a time. Weeks start on Monday
+pub fn truncate(t: i64, unit: Unit) -> i64 {
+    let day = t.div_euclid(DAY);
+    let (y, m, _) = civil(day);
+    match unit {
+        Unit::Year => days(y, 1, 1) * DAY,
+        Unit::Quarter => days(y, (m - 1) / 3 * 3 + 1, 1) * DAY,
+        Unit::Month => days(y, m, 1) * DAY,
+        // 1970-01-01 is a Thursday
+        Unit::Week => (day - (day + 3).rem_euclid(7)) * DAY,
+        Unit::Day => day * DAY,
+        Unit::Hour => t - t.rem_euclid(HOUR),
+        Unit::Minute => t - t.rem_euclid(60 * SECOND),
+    }
+}
+
 /// `YYYY-MM-DD hh:mm:ss`, with decimal places only if they are not 0
 pub fn format_timestamp(t: i64) -> String {
     let (secs, micros) = (t.rem_euclid(DAY) / SECOND, t.rem_euclid(SECOND));
@@ -194,6 +245,30 @@ mod tests {
             "",
         ] {
             assert_eq!(parse_timestamptz(s), None, "{s}");
+        }
+    }
+
+    #[test]
+    fn truncated() {
+        let t = parse_timestamp("2026-05-17 10:20:30.5").unwrap();
+        let want = [
+            "2026-01-01 00:00:00",
+            "2026-04-01 00:00:00",
+            "2026-05-01 00:00:00",
+            "2026-05-11 00:00:00",
+            "2026-05-17 00:00:00",
+            "2026-05-17 10:00:00",
+            "2026-05-17 10:20:00",
+        ];
+        for (unit, want) in Unit::ALL.into_iter().zip(want) {
+            assert_eq!(format_timestamp(truncate(t, unit)), want);
+        }
+        for (date, monday) in [
+            ("2026-01-04", "2025-12-29"),
+            ("2026-01-05", "2026-01-05"),
+            ("0001-01-01", "0001-01-01"),
+        ] {
+            assert_eq!(date_of(truncate(start_of_date(date).unwrap(), Unit::Week)), monday);
         }
     }
 

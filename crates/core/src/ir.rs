@@ -1,6 +1,7 @@
 //! The program after names and types are resolved. Only contracts keep their positions.
 
 use sqpt_syntax::ast::{AggFunc, BinOp, JoinKind, Type};
+use sqpt_syntax::time::Unit;
 use sqpt_syntax::{Dec, Span};
 
 /// An index into `Program::rels`. Using indexes instead of names keeps CTEs with the same name in different models apart.
@@ -254,6 +255,10 @@ pub enum Expr {
     },
     /// The time that a clock in the time zone shows
     AtZone(Box<Expr>, String),
+    /// The point in time at which a clock in UTC shows this time
+    FromUtc(Box<Expr>),
+    /// The start of the month and so on. Has the type of its operand
+    Trunc(Unit, Box<Expr>),
     Case(Vec<(Expr, Expr)>, Option<Box<Expr>>),
     Agg(AggFunc, bool, Option<Box<Expr>>),
     /// Appears only at the top of an output column
@@ -349,6 +354,8 @@ impl Expr {
             Expr::Num { .. } | Expr::Str(_) | Expr::Date(_) | Expr::Timestamp(_) | Expr::TimestampTz(_) | Expr::Bool(_) => self.clone(),
             Expr::Neg(e) => Expr::Neg(go(e)),
             Expr::AtZone(e, zone) => Expr::AtZone(go(e), zone.clone()),
+            Expr::FromUtc(e) => Expr::FromUtc(go(e)),
+            Expr::Trunc(unit, e) => Expr::Trunc(*unit, go(e)),
             Expr::Not(e) => Expr::Not(go(e)),
             Expr::Bin(op, a, b) => Expr::Bin(*op, go(a), go(b)),
             Expr::IsNull(e, n) => Expr::IsNull(go(e), *n),
@@ -379,7 +386,8 @@ impl Expr {
         match self {
             Expr::Col(..) | Expr::Null => vec![],
             Expr::Num { .. } | Expr::Str(_) | Expr::Date(_) | Expr::Timestamp(_) | Expr::TimestampTz(_) | Expr::Bool(_) => vec![],
-            Expr::Neg(e) | Expr::Not(e) | Expr::IsNull(e, _) | Expr::Cast { x: e, .. } | Expr::AtZone(e, _) => vec![e],
+            Expr::Neg(e) | Expr::Not(e) | Expr::IsNull(e, _) | Expr::Cast { x: e, .. } => vec![e],
+            Expr::AtZone(e, _) | Expr::FromUtc(e) | Expr::Trunc(_, e) => vec![e],
             Expr::Bin(_, a, b) => vec![a, b],
             Expr::In(e, l, _) => std::iter::once(&**e).chain(l).collect(),
             Expr::Between(a, b, c, _) => vec![a, b, c],
@@ -428,10 +436,10 @@ impl Expr {
             Expr::Str(_) => Some(Type::Text),
             Expr::Date(_) => Some(Type::Date),
             Expr::Timestamp(_) | Expr::AtZone(..) => Some(Type::Timestamp),
-            Expr::TimestampTz(_) => Some(Type::TimestampTz),
+            Expr::TimestampTz(_) | Expr::FromUtc(_) => Some(Type::TimestampTz),
             Expr::Null => None,
             Expr::Cast { to, .. } => Some(*to),
-            Expr::Neg(e) => e.ty(col),
+            Expr::Neg(e) | Expr::Trunc(_, e) => e.ty(col),
             Expr::Bin(BinOp::Div, ..) | Expr::Agg(AggFunc::Avg, ..) => Some(Type::Float),
             Expr::Bin(op, a, b) if op.is_arith() => unify(a.ty(col), b.ty(col)).ok().flatten(),
             Expr::Bool(_) | Expr::Not(_) | Expr::Bin(..) | Expr::IsNull(..) | Expr::In(..) | Expr::Between(..) => Some(Type::Bool),
