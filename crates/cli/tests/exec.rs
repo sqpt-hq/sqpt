@@ -113,6 +113,45 @@ fn failed_tested_contracts_undo_the_views() {
 }
 
 #[test]
+fn verify_checks_proven_contracts() {
+    let db = Db::new("verify");
+    let verify = || db.sqpt(&["run", "--database", "t.db", "--verify"]);
+    db.write(MODELS);
+    let (code, out) = verify();
+    assert_eq!(code, 0, "{out}");
+    // Three grains, including the one of the CTE, and one ensures
+    assert!(out.contains("proven contracts that also hold on the real data: 4"), "{out}");
+    assert!(!db.run().1.contains("also hold"));
+
+    // The data changes once the model exists, so a proven contract does not hold
+    db.sql("drop view n; drop view big; create view raw.v as select case when exists (from duckdb_views() where view_name = 'm') then -1 else 1 end as id");
+    let write = |claims: &str| {
+        let text =
+            format!("source v from raw.v (id int not null check (id >= 0)) grain id; model m grain id {claims} as select id from v;");
+        fs::write(db.0.join("a.sqpt"), text).unwrap();
+    };
+    write("ensures id >= 0");
+    let (code, out) = verify();
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("does not satisfy the proven contract `ensures id >= 0`"), "{out}");
+    assert!(
+        out.contains("a proven contract should always hold") && out.contains("the database was not changed"),
+        "{out}"
+    );
+    assert_eq!(db.views(), "raw.v");
+    // If a tested contract fails, the proven ones that may rely on it are not blamed
+    write("tested id >= 0 because 'reason' ensures id >= 0");
+    let (code, out) = verify();
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("does not satisfy the contract `tested id >= 0") && !out.contains("proven contract"),
+        "{out}"
+    );
+    let (code, out) = db.sqpt(&["show", "--database", "t.db", "--verify", "m"]);
+    assert_eq!(code, 2, "{out}");
+}
+
+#[test]
 fn other_objects_are_not_replaced() {
     let db = Db::new("others");
     db.write(MODELS);

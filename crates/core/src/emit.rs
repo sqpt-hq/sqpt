@@ -355,8 +355,8 @@ impl Emitter<'_> {
         format!("{with}{body}")
     }
 
-    /// SQL that checks the `tested` contracts of a model, including its CTEs
-    pub fn claim_tests(&self, r: RelId) -> Vec<ClaimTest> {
+    /// SQL that checks the contracts of a model, including its CTEs: the `tested` ones, or all others
+    pub fn claim_tests(&self, r: RelId, tested: bool) -> Vec<ClaimTest> {
         let rel = &self.p.rels[r];
         let RelKind::Model { ctes, .. } = &rel.kind else {
             return vec![];
@@ -368,7 +368,12 @@ impl Emitter<'_> {
             } else {
                 format!("{}__{}", rel.name, self.p.rels[x].name)
             };
-            for (n, c) in self.p.rels[x].claims.iter().enumerate().filter(|(_, c)| c.tested.is_some()) {
+            for (n, c) in self.p.rels[x]
+                .claims
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| c.tested.is_some() == tested)
+            {
                 out.push(ClaimTest {
                     owner: owner.clone(),
                     number: n + 1,
@@ -455,7 +460,7 @@ pub struct SourceTest {
     pub is_type: bool,
 }
 
-/// SQL that checks one `tested` contract (0 rows means it passes)
+/// SQL that checks one contract (0 rows means it passes)
 pub struct ClaimTest {
     /// The name of the model, or `model__cte` for a contract of a CTE
     pub owner: String,
