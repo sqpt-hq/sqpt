@@ -83,9 +83,12 @@ impl<'a> Prover<'a> {
                     (Type::Text, Type::Date) => Some((column, &deps | &self.convertible(x, *to)?)),
                     // '7' and '007' give the same number
                     (Type::Text, _) => (self.fault == Fault::CastKeepsTexts).then_some((column, deps)),
+                    // All times of a day give the same date
+                    (Type::Timestamp, _) => (self.fault == Fault::CastKeepsTimes).then_some((column, deps)),
                     _ => Some((column, deps)),
                 }
             }
+            // When clocks are set back, two points in time show the same time
             _ => None,
         }
     }

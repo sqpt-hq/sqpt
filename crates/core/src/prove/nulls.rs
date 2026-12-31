@@ -27,7 +27,7 @@ pub(super) fn non_null_if_true(e: &Expr) -> HashSet<Expr> {
 /// Subexpressions that are not NULL if `e` is not NULL (including `e` itself)
 pub(super) fn strict(e: &Expr) -> HashSet<Expr> {
     let mut s = match e {
-        Expr::Neg(x) | Expr::Cast { x, .. } => strict(x),
+        Expr::Neg(x) | Expr::Cast { x, .. } | Expr::AtZone(x, _) => strict(x),
         Expr::Bin(op, a, b) if op.is_arith() => &strict(a) | &strict(b),
         _ => HashSet::new(),
     };
@@ -51,9 +51,12 @@ impl Prover<'_> {
         match e {
             Expr::Col(t, _) if self.is_left(*t) && self.fault != Fault::LeftKeepsNotNull => None,
             Expr::Col(t, c) => self.facts[*t].cols[*c].not_null.clone(),
-            Expr::Num { .. } | Expr::Str(_) | Expr::Date(_) | Expr::Bool(_) | Expr::IsNull(..) => Some(Deps::new()),
+            Expr::Num { .. } | Expr::Str(_) | Expr::Date(_) | Expr::Timestamp(_) | Expr::TimestampTz(_) | Expr::Bool(_) => {
+                Some(Deps::new())
+            }
+            Expr::IsNull(..) => Some(Deps::new()),
             Expr::Null | Expr::Bin(BinOp::Div, ..) => None,
-            Expr::Neg(_) | Expr::Not(_) | Expr::Bin(..) | Expr::In(..) | Expr::Between(..) => all(e.children()),
+            Expr::Neg(_) | Expr::Not(_) | Expr::AtZone(..) | Expr::Bin(..) | Expr::In(..) | Expr::Between(..) => all(e.children()),
             Expr::Cast { x, from, to, .. } => {
                 let d = self.non_null(x)?;
                 if *from == Type::Text && self.fault != Fault::CastIgnoresFailures {

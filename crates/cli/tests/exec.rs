@@ -441,6 +441,23 @@ fn casts_accept_the_same_texts_everywhere() {
     assert_eq!(db.sql(&cast_differences("raw")), "");
 }
 
+/// The same dates and clock times in every time zone of the connection
+#[test]
+fn times_do_not_depend_on_the_connection() {
+    let db = Db::new("times");
+    db.sql(&time_table("raw"));
+    db.write(&time_model("raw"));
+    let (code, out) = db.run();
+    assert_eq!(code, 0, "{out}");
+    for zone in ["UTC", "Asia/Tokyo", "America/New_York"] {
+        assert_eq!(db.sql(&format!("set timezone = '{zone}'; {TIME_DIFFERENCES}")), "");
+    }
+    // Not the type that is declared
+    db.sql("create or replace table raw.times as select 1 as id, timestamp '2026-01-01 00:00:00' as \"at\"");
+    let (code, out) = db.run();
+    assert!(code == 1 && out.contains("`at timestamptz`") && out.contains("TIMESTAMP"), "{out}");
+}
+
 /// A value that breaks the `check` is found before a view is created
 #[test]
 fn checks_on_conversions_are_tested() {

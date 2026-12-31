@@ -79,6 +79,8 @@ pub enum Fault {
     CastKeepsTexts,
     /// Assumes that different texts give different dates, although every text that cannot be converted gives NULL
     CastForgetsFailures,
+    /// Assumes that different times give different dates
+    CastKeepsTimes,
     /// Assumes that WHERE has already removed rows when it calculates a `cast` in WHERE
     CastAssumesFilter,
     /// Uses unproven contracts as assumptions in later proofs
@@ -124,6 +126,7 @@ impl Fault {
         Fault::CastIgnoresFailures,
         Fault::CastKeepsTexts,
         Fault::CastForgetsFailures,
+        Fault::CastKeepsTimes,
         Fault::CastAssumesFilter,
         Fault::UsesUnproven,
     ];

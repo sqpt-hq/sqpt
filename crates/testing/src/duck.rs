@@ -1,6 +1,6 @@
 //! Runs the generated SQL on DuckDB and compares it with the evaluator.
 
-use crate::sql::{create_tables, insert_rows, owners};
+use crate::sql::{create_tables, insert_rows, owners, shown};
 use duckdb::Connection;
 use sqpt_core::dialect::DuckDb;
 use sqpt_core::emit::Emitter;
@@ -8,6 +8,7 @@ use sqpt_core::eval::{Db, Row, Value, holds};
 use sqpt_core::ir::*;
 use sqpt_core::prove::Proof;
 use sqpt_core::search::Rng;
+use sqpt_syntax::time::format_timestamp;
 
 pub struct Duck {
     c: Connection,
@@ -32,6 +33,7 @@ fn same(v: &Value, s: &Option<String>) -> bool {
             (x.0 - y).abs() <= 1e-9 * x.0.abs().max(1.0)
         }
         (Value::Text(a) | Value::Date(a), Some(s)) => a == s,
+        (Value::Timestamp(t) | Value::TimestampTz(t), Some(s)) => format_timestamp(*t) == *s,
         (Value::Bool(b), Some(s)) => b.to_string() == *s,
     }
 }
@@ -56,7 +58,7 @@ impl Duck {
         // In DuckDB 2.0.1, this optimizer can wrongly remove rows when HAVING and the like filter on a sum after a join.
         // common_subplan can change the value of an aggregate when the same table is joined twice.
         // Small examples are in docs/duckdb-sum-statistics.sql and docs/duckdb-common-subplan.sql. Remove this setting after updating to a fixed version
-        c.execute_batch("set threads = 1; set disabled_optimizers = 'statistics_propagation,common_subplan'; create schema raw;")
+        c.execute_batch("set threads = 1; set timezone = 'America/New_York'; set disabled_optimizers = 'statistics_propagation,common_subplan'; create schema raw;")
             .unwrap();
         if !optimize {
             c.execute_batch("pragma disable_optimizer;").unwrap();
@@ -120,7 +122,7 @@ impl Duck {
                 continue;
             }
             if matches!(rel.kind, RelKind::Model { .. }) {
-                let cols: Vec<_> = rel.cols.iter().map(|c| format!("{}::varchar", e.d.ident(&c.name))).collect();
+                let cols: Vec<_> = rel.cols.iter().map(|c| shown(&e, c)).collect();
                 let mut from = vec![e.physical(r)];
                 // The calculation without views that `sqpt show` uses
                 if rng.chance(percent) {

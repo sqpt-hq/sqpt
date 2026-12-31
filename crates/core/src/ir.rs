@@ -232,6 +232,10 @@ pub enum Expr {
     },
     Str(String),
     Date(String),
+    /// Microseconds. See `sqpt_syntax::time`
+    Timestamp(i64),
+    /// In UTC
+    TimestampTz(i64),
     Bool(bool),
     Null,
     Neg(Box<Expr>),
@@ -248,6 +252,8 @@ pub enum Expr {
         to: Type,
         strict: Strict,
     },
+    /// The time that a clock in the time zone shows
+    AtZone(Box<Expr>, String),
     Case(Vec<(Expr, Expr)>, Option<Box<Expr>>),
     Agg(AggFunc, bool, Option<Box<Expr>>),
     /// Appears only at the top of an output column
@@ -339,8 +345,10 @@ impl Expr {
         let go = |e: &Expr| Box::new(e.replace(f));
         let list = |l: &[Expr]| l.iter().map(|e| e.replace(f)).collect();
         match self {
-            Expr::Col(..) | Expr::Num { .. } | Expr::Str(_) | Expr::Date(_) | Expr::Bool(_) | Expr::Null => self.clone(),
+            Expr::Col(..) | Expr::Null => self.clone(),
+            Expr::Num { .. } | Expr::Str(_) | Expr::Date(_) | Expr::Timestamp(_) | Expr::TimestampTz(_) | Expr::Bool(_) => self.clone(),
             Expr::Neg(e) => Expr::Neg(go(e)),
+            Expr::AtZone(e, zone) => Expr::AtZone(go(e), zone.clone()),
             Expr::Not(e) => Expr::Not(go(e)),
             Expr::Bin(op, a, b) => Expr::Bin(*op, go(a), go(b)),
             Expr::IsNull(e, n) => Expr::IsNull(go(e), *n),
@@ -369,8 +377,9 @@ impl Expr {
     }
     pub fn children(&self) -> Vec<&Expr> {
         match self {
-            Expr::Col(..) | Expr::Num { .. } | Expr::Str(_) | Expr::Date(_) | Expr::Bool(_) | Expr::Null => vec![],
-            Expr::Neg(e) | Expr::Not(e) | Expr::IsNull(e, _) | Expr::Cast { x: e, .. } => vec![e],
+            Expr::Col(..) | Expr::Null => vec![],
+            Expr::Num { .. } | Expr::Str(_) | Expr::Date(_) | Expr::Timestamp(_) | Expr::TimestampTz(_) | Expr::Bool(_) => vec![],
+            Expr::Neg(e) | Expr::Not(e) | Expr::IsNull(e, _) | Expr::Cast { x: e, .. } | Expr::AtZone(e, _) => vec![e],
             Expr::Bin(_, a, b) => vec![a, b],
             Expr::In(e, l, _) => std::iter::once(&**e).chain(l).collect(),
             Expr::Between(a, b, c, _) => vec![a, b, c],
@@ -399,7 +408,10 @@ impl Expr {
         }
     }
     pub fn is_const(&self) -> bool {
-        matches!(self, Expr::Num { .. } | Expr::Str(_) | Expr::Date(_) | Expr::Bool(_))
+        matches!(
+            self,
+            Expr::Num { .. } | Expr::Str(_) | Expr::Date(_) | Expr::Timestamp(_) | Expr::TimestampTz(_) | Expr::Bool(_)
+        )
     }
     /// The conditions separated by `and`
     pub fn conjuncts(&self) -> Vec<&Expr> {
@@ -415,6 +427,8 @@ impl Expr {
             Expr::Num { decimal, .. } => Some(if *decimal { Type::Decimal } else { Type::Int }),
             Expr::Str(_) => Some(Type::Text),
             Expr::Date(_) => Some(Type::Date),
+            Expr::Timestamp(_) | Expr::AtZone(..) => Some(Type::Timestamp),
+            Expr::TimestampTz(_) => Some(Type::TimestampTz),
             Expr::Null => None,
             Expr::Cast { to, .. } => Some(*to),
             Expr::Neg(e) => e.ty(col),

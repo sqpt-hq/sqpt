@@ -16,6 +16,7 @@ A `.sqpt` file is SQL with a few additions. This page describes the additions. T
 | [`function`](#function) | Name a calculation, with its own contracts |
 | [`description`](#description) | Explain a table or column to people. Shown by [`sqpt docs`](documentation.md) |
 | [`cast`, `try_cast`](#converting-types-cast) | Convert a type, with proof that no value is lost |
+| [`at time zone`](#dates-and-times) | Say which time zone decides the date |
 
 In the patterns below, `[ ]` marks an optional part and `...` marks a part that can be repeated.
 
@@ -53,7 +54,7 @@ grain order_id;
 
 - The proofs assume that these declarations are true. `sqpt run` checks them on the real data, and so do the files that `sqpt build` writes to `tests/`
 - List only the columns that you use
-- The types are `int`, `decimal`, `text`, `date` and `bool`. Write `decimal` without precision or scale
+- The types are `int`, `decimal`, `text`, `date`, `timestamp`, `timestamptz` and `bool`. Write `decimal` without precision or scale. See [Dates and times](#dates-and-times) for the difference between the two timestamps
 - `check` has the same meaning as in a database: NULL passes. Add `not null` if NULL is not allowed. The condition can use other columns of the same row, and functions
 - `check` can also state a rule across columns. For "A implies B", write `not A or B`, such as `check (status <> 'cancelled' or amount is null)`. The proofs use both parts
 - `grain` is required. If you do not know what one row represents, write `grain unknown`. Many contracts then cannot be proven
@@ -466,10 +467,48 @@ These conversions are supported. The accepted texts are the same in every dialec
 | `text` | `date` | A date that exists, in the form `2026-01-05` |
 | `int` | `decimal`, `text` | Everything |
 | `date` | `text` | Everything, in the form `2026-01-05` |
+| `timestamp` | `date` | Everything. For `timestamptz`, see [Dates and times](#dates-and-times) |
 
 - Spaces, `+5`, `1e3`, `1,000` and `2026/01/05` are not accepted
-- `'7'` and `'007'` become the same number, so the grain of a text column cannot be proven after converting it to a number. Use `tested`, as above. The other conversions keep different values different, so their grain can be proven
+- `'7'` and `'007'` become the same number, so the grain of a text column cannot be proven after converting it to a number. Use `tested`, as above. In the same way, all times of a day become the same date. The other conversions keep different values different, so their grain can be proven
 - `decimal` to `int` or `text`, and conversions to or from `bool`, are not supported. Databases do them in different ways
+
+### Dates and times
+
+| Type | Meaning | Constant |
+|---|---|---|
+| `timestamptz` | A point in time, the same everywhere in the world | `timestamptz '2026-01-05 09:00:00+09:00'` |
+| `timestamp` | What a clock shows, without saying where | `timestamp '2026-01-05 09:00:00'` |
+| `date` | A date | `date '2026-01-05'` |
+
+These are the types of the same name in DuckDB and PostgreSQL. BigQuery and Snowflake are [not supported yet](https://github.com/okoshi-f/sqpt/issues/32) for the two timestamps.
+
+An order at 20:00 on January 1 in UTC is an order on January 2 in Tokyo. If you convert a `timestamptz` to a date directly, databases use the time zone of the connection, so daily sales would depend on who runs the query. sqpt therefore requires the time zone. A function keeps the rule of your business in one place:
+
+```sql
+function business_date(t timestamptz) returns date
+as cast(t at time zone 'Asia/Tokyo' as date);
+
+source visits from raw.visits (
+  visit_id   int not null,
+  visited_at timestamptz not null
+)
+grain visit_id;
+
+model daily_visits
+grain day
+as
+select business_date(visited_at) as day, count(*) as visits, max(visited_at) as last_visit
+from visits
+group by business_date(visited_at);
+```
+
+- `cast(visited_at as date)` is an error for a `timestamptz`. For a `timestamp`, it is allowed
+- `at time zone` gives a `timestamp`. The time zone is `'UTC'`, or an area and a city such as `'America/New_York'`
+- A `timestamptz` cannot be compared with a `timestamp` or a `date`. Convert it first
+- Constants have up to 6 decimal places in the seconds. The offset, such as `+09:00`, is required for `timestamptz`
+- sqpt shows example data that breaks a contract only for `UTC` and a few zones in Asia that have no daylight saving time. The proofs work for all zones
+- Not supported: converting to or from text, `timestamp` to `timestamptz`, adding or subtracting time, and the current time
 
 ### Keeping only the latest row
 

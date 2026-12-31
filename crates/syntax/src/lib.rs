@@ -6,6 +6,7 @@ pub mod ast;
 mod dec;
 mod lexer;
 mod parser;
+pub mod time;
 
 pub use dec::{Dec, Round};
 pub use parser::{parse, valid_date};

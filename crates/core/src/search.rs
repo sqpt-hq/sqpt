@@ -4,6 +4,7 @@ use crate::eval::{Db, GiveUp, Row, Value, check_holds, compute, holds, total};
 use crate::ir::*;
 use sqpt_syntax::Dec;
 use sqpt_syntax::ast::Type;
+use sqpt_syntax::time::{HOUR, format_timestamp, parse_timestamp, start_of_date};
 
 /// Reproducible random numbers (splitmix64)
 #[derive(Debug, Clone)]
@@ -37,6 +38,9 @@ pub struct Pool {
     decimals: Vec<Value>,
     texts: Vec<Value>,
     dates: Vec<Value>,
+    timestamps: Vec<Value>,
+    /// The values of timestamptz
+    points: Vec<Value>,
 }
 
 impl Pool {
@@ -45,6 +49,9 @@ impl Pool {
         nums.push(Dec::new(5, 1).unwrap());
         let mut texts = vec!["a".to_string(), "b".into()];
         let mut dates = vec!["2024-01-01".to_string(), "2024-01-02".into()];
+        // Times on the same day in UTC but on different days in Tokyo, so that a wrong time zone is found
+        let start = start_of_date("2024-01-01").expect("a date");
+        let mut times = vec![start, start + 15 * HOUR, start + 24 * HOUR];
         // Texts that can be converted come first, so that data that satisfies a `check` on a conversion is found
         let mut converted: Vec<&str> = vec![];
         let mut numeric = false;
@@ -57,7 +64,12 @@ impl Pool {
                 nums.extend([Some(*value), value.add(Dec::ONE), value.sub(Dec::ONE)].into_iter().flatten());
             }
             Expr::Str(s) => texts.push(s.clone()),
-            Expr::Date(s) => dates.push(s.clone()),
+            Expr::Date(s) => {
+                dates.push(s.clone());
+                times.extend(start_of_date(s).iter().flat_map(|t| [*t, t - 9 * HOUR, t + 24 * HOUR]));
+            }
+            Expr::Timestamp(t) => times.extend([*t, t - 9 * HOUR, t + 1]),
+            Expr::TimestampTz(t) => times.extend([*t, t + 1]),
             Expr::Cast { from: Type::Text, to, .. } => {
                 numeric |= *to != Type::Date;
                 converted.extend(match to {
@@ -96,6 +108,11 @@ impl Pool {
             })
         }
         let nums = uniq(nums);
+        // Not the times before year 1 or after 9999 that the hours above can lead to
+        let times: Vec<i64> = uniq(times)
+            .into_iter()
+            .filter(|t| parse_timestamp(&format_timestamp(*t)) == Some(*t))
+            .collect();
         // The numbers in the queries and contracts can be written as text too
         let written = nums.iter().filter(|_| numeric).map(Dec::to_string);
         let texts = converted.into_iter().map(String::from).chain(texts).chain(written).collect();
@@ -104,6 +121,8 @@ impl Pool {
             decimals: nums.iter().map(|d| Value::Num(*d)).collect(),
             texts: uniq(texts).into_iter().map(Value::Text).collect(),
             dates: uniq(dates).into_iter().map(Value::Date).collect(),
+            timestamps: times.iter().map(|t| Value::Timestamp(*t)).collect(),
+            points: times.iter().map(|t| Value::TimestampTz(*t)).collect(),
         }
     }
 
@@ -113,6 +132,8 @@ impl Pool {
             Type::Decimal | Type::Float => &self.decimals,
             Type::Text => &self.texts,
             Type::Date => &self.dates,
+            Type::Timestamp => &self.timestamps,
+            Type::TimestampTz => &self.points,
             Type::Bool => return Value::Bool(rng.chance(50)),
         };
         // Use the first few values more often, so that joins find matches
@@ -295,6 +316,8 @@ fn shrink(mut src: Db, pool: &Pool, p: &Program, breaks: &dyn Fn(&Db) -> Option<
                         Type::Int | Type::Decimal | Type::Float => &pool.ints[..2],
                         Type::Text => &pool.texts[..2],
                         Type::Date => &pool.dates[..2],
+                        Type::Timestamp => &pool.timestamps[..2],
+                        Type::TimestampTz => &pool.points[..2],
                         Type::Bool => &[],
                     };
                     let now = &src[r].as_ref().unwrap()[i][c];

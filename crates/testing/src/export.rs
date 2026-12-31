@@ -1,6 +1,6 @@
 //! Writes SQL and expected results to compare on PostgreSQL, as one JSON object per line.
 
-use crate::sql::{create_tables, insert_rows, owners};
+use crate::sql::{create_tables, insert_rows, owners, shown};
 use crate::{case, dataset};
 use sqpt_core::dialect::{self, Postgres};
 use sqpt_core::emit::Emitter;
@@ -8,6 +8,7 @@ use sqpt_core::eval::{Value, holds};
 use sqpt_core::ir::*;
 use sqpt_core::prove::prove;
 use sqpt_core::search::Pool;
+use sqpt_syntax::time::format_timestamp;
 use std::io::Write;
 
 fn json(s: &str) -> String {
@@ -28,6 +29,7 @@ fn value(v: &Value) -> String {
         Value::Num(d) => format!("[\"n\",{}]", json(&d.to_string())),
         Value::Float(f) => format!("[\"f\",{}]", json(&f.0.to_string())),
         Value::Text(s) | Value::Date(s) => format!("[\"s\",{}]", json(s)),
+        Value::Timestamp(t) | Value::TimestampTz(t) => format!("[\"s\",{}]", json(&format_timestamp(*t))),
         Value::Bool(b) => format!("[\"s\",\"{b}\"]"),
     }
 }
@@ -62,7 +64,11 @@ pub fn postgres(count: u64, seed: u64) -> bool {
                     continue;
                 }
                 if matches!(rel.kind, RelKind::Model { .. }) {
-                    let cols: Vec<_> = rel.cols.iter().map(|c| format!("{0}::text as {0}", e.d.ident(&c.name))).collect();
+                    let cols: Vec<_> = rel
+                        .cols
+                        .iter()
+                        .map(|c| format!("{} as {}", shown(&e, c), e.d.ident(&c.name)))
+                        .collect();
                     let select = |from: &str| json(&format!("select {} from {from}", cols.join(", ")));
                     let rows: Vec<_> = db[r]
                         .as_ref()

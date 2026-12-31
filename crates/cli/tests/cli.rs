@@ -178,6 +178,65 @@ fn compare_dialects() {
     assert_eq!(d.run(&["build", "--dialect", "all"]).0, 2);
 }
 
+/// Anything that would depend on the time zone of the connection is an error
+#[test]
+fn time_zones_are_required() {
+    let d = Dir::new("times");
+    let check = |expr: &str, args: &[&str]| {
+        d.write(
+            "a.sqpt",
+            &format!(
+                "source o from raw.o (id int not null, t timestamptz not null, l timestamp not null, d date not null) grain id;
+                 model m grain id, x as select id, {expr} as x from o;"
+            ),
+        );
+        d.run(&[&["check"], args].concat())
+    };
+    for ok in [
+        "cast(l as date)",
+        "cast(t at time zone 'Asia/Tokyo' as date)",
+        "t at time zone 'America/New_York' < l",
+        "t >= timestamptz '2026-01-05 09:00:00+09:00'",
+        "coalesce(l, timestamp '2026-01-05 09:00:00.123456')",
+    ] {
+        let (code, out) = check(ok, &[]);
+        assert_eq!(code, 0, "{ok}: {out}");
+    }
+    for (expr, message) in [
+        ("cast(t as date)", "write the time zone, such as"),
+        ("t < l", "cannot compare different types (timestamptz and timestamp)"),
+        ("d < t", "the result would depend on the time zone of the connection"),
+        ("l at time zone 'UTC'", "`at time zone` needs timestamptz, but this is timestamp"),
+        ("t at time zone 'Asia/Tokio'", "did you mean 'Asia/Tokyo'?"),
+        ("t at time zone 'JST'", "Abbreviations and offsets are not supported"),
+        ("t < timestamptz '2026-01-05 09:00:00'", "the offset from UTC is required"),
+        ("l < timestamp '2026-02-29 09:00:00'", "write a time that exists"),
+    ] {
+        let (code, out) = check(expr, &[]);
+        assert_eq!(code, 2, "{expr}: {out}");
+        assert!(out.contains(message), "{expr}: {out}");
+    }
+    for dialect in ["bigquery", "snowflake"] {
+        let (code, out) = check("cast(l as date)", &["--dialect", dialect]);
+        assert_eq!(code, 2, "{out}");
+        assert!(
+            out.contains(&format!("the type timestamp is not supported for {dialect} yet")),
+            "{out}"
+        );
+    }
+    // Two times on the same day
+    d.write(
+        "a.sqpt",
+        "source o from raw.o (t timestamptz not null) grain t; model m grain x as select cast(t at time zone 'Asia/Tokyo' as date) as x from o;",
+    );
+    let (code, out) = d.run(&["check"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("turns all times of a day into the same date") && out.contains("counterexample found"),
+        "{out}"
+    );
+}
+
 #[test]
 fn warn_about_case_gaps() {
     let d = Dir::new("gaps");
@@ -375,7 +434,7 @@ fn syntax_reference_examples_pass() {
         .step_by(2)
         .filter_map(|b| b.strip_prefix("sql\n"))
         .collect();
-    assert_eq!(blocks.len(), 14);
+    assert_eq!(blocks.len(), 15);
     let d = Dir::new("syntax_reference");
     d.write("a.sqpt", &blocks.concat());
     let (code, out) = d.run(&["check"]);

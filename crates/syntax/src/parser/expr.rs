@@ -149,7 +149,7 @@ impl Parser<'_> {
         while self.at_sym("-") {
             negs.push(self.next().span);
         }
-        let mut e = self.primary()?;
+        let mut e = self.operand()?;
         for s in negs.into_iter().rev() {
             let span = s.to(e.span);
             e = match e.kind {
@@ -168,6 +168,53 @@ impl Parser<'_> {
             };
         }
         Ok(e)
+    }
+
+    /// A value, and any number of `at time zone 'zone'`
+    fn operand(&mut self) -> Result<Expr> {
+        let mut e = self.primary()?;
+        let word = |p: &Self, n: usize, w: &str| matches!(p.peek_at(n), Tok::Word(x) if x == w);
+        while self.at("at") && word(self, 1, "time") && word(self, 2, "zone") {
+            for _ in 0..3 {
+                self.next();
+            }
+            let start = self.peek().span;
+            let zone = self.string("a time zone, such as 'Asia/Tokyo'")?;
+            if let Err(near) = check_zone(&zone) {
+                let e = Diagnostic::new(start, format!("there is no time zone '{zone}'"));
+                return Err(match near {
+                    Some(z) => e.note(format!("did you mean '{z}'?")),
+                    None => e.note("write an area and a city, such as 'Asia/Tokyo', or 'UTC'. Abbreviations and offsets are not supported"),
+                });
+            }
+            e = Expr {
+                span: e.span.to(self.prev_span()),
+                kind: ExprKind::AtZone { expr: Box::new(e), zone },
+            };
+        }
+        Ok(e)
+    }
+
+    /// `timestamp '...'` or `timestamptz '...'`
+    fn timestamp(&mut self, name: &str, start: Span) -> Result<ExprKind> {
+        let s = self.string("a timestamp")?;
+        let (value, form) = if name == "timestamp" {
+            (parse_timestamp(&s).map(ExprKind::Timestamp), "YYYY-MM-DD hh:mm:ss")
+        } else {
+            (parse_timestamptz(&s).map(ExprKind::TimestampTz), "YYYY-MM-DD hh:mm:ss+09:00")
+        };
+        value.ok_or_else(|| {
+            let e = Diagnostic::new(
+                start.to(self.prev_span()),
+                format!("write a time that exists, in the form `{name} '{form}'`"),
+            );
+            let e = e.note("the seconds can have up to 6 decimal places");
+            if name == "timestamptz" {
+                e.note("the offset from UTC is required, because the time would otherwise depend on the settings of the connection")
+            } else {
+                e
+            }
+        })
     }
 
     pub(super) fn primary(&mut self) -> Result<Expr> {
@@ -222,6 +269,10 @@ impl Parser<'_> {
                         ));
                     }
                     ExprKind::Date(s)
+                }
+                "timestamp" | "timestamptz" if matches!(self.peek_at(1), Tok::Str(_)) => {
+                    self.next();
+                    self.timestamp(&w, start)?
                 }
                 _ if *self.peek_at(1) == Tok::Sym("(") && unsupported(&w).is_none() => {
                     self.next();
