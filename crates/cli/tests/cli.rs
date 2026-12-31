@@ -430,7 +430,7 @@ fn project(name: &str) -> Dir {
             n += 1;
         }
     }
-    assert_eq!(n, 3);
+    assert_eq!(n, 4);
     d
 }
 
@@ -441,7 +441,7 @@ fn init_creates_a_project() {
     let (code, out) = d.run(&["init", "p"]);
     assert_eq!(code, 0, "{out}");
     assert_eq!(fs::read_to_string(d.0.join("p/README.md")).unwrap(), "mine");
-    for f in ["sources", "facts", "dimensions"] {
+    for f in ["raw", "facts", "dimensions"] {
         assert!(d.0.join("p/sqls").join(f).join(".gitkeep").is_file());
     }
     // The settings can be read, and there is nothing to check yet
@@ -460,14 +460,22 @@ fn directories_are_namespaces() {
     let d = project("namespaces");
     let (code, out) = d.run(&["build"]);
     assert_eq!(code, 0, "{out}");
-    assert_eq!(d.files("models"), ["001_dimensions__customers.sql", "002_facts__orders.sql"]);
-    let sql = fs::read_to_string(d.0.join("sqpt-out/models/002_facts__orders.sql")).unwrap();
+    assert_eq!(
+        d.files("models"),
+        [
+            "001_raw__customers.sql",
+            "002_dimensions__customers.sql",
+            "003_raw__orders.sql",
+            "004_facts__orders.sql"
+        ]
+    );
+    let sql = fs::read_to_string(d.0.join("sqpt-out/models/004_facts__orders.sql")).unwrap();
     assert!(
-        sql.contains("view facts__orders as\n-- sqpt: sqls/facts/orders.sqpt\nselect") && sql.contains("from raw.orders as orders"),
+        sql.contains("view facts__orders as\n-- sqpt: sqls/facts/orders.sqpt\nselect") && sql.contains("from raw__orders as orders"),
         "{sql}"
     );
-    let test = fs::read_to_string(d.0.join("sqpt-out/tests/source_sources__orders__grain.sql")).unwrap();
-    assert!(test.contains("-- sqpt: sqls/sources/shop.sqpt\nselect"), "{test}");
+    let test = fs::read_to_string(d.0.join("sqpt-out/tests/source_raw__src_orders__grain.sql")).unwrap();
+    assert!(test.contains("-- sqpt: sqls/raw/orders.sqpt\nselect"), "{test}");
 
     // The whole project is used from any directory inside it, but a part of it cannot be checked alone
     let inner = Dir(d.0.join("sqls/facts"));
@@ -493,7 +501,7 @@ fn names_in_projects() {
         (
             "facts/x",
             "model x grain order_id as select order_id from ../orders;",
-            "the same name exists in another directory: `/facts/orders`, `/sources/orders`",
+            "the same name exists in another directory: `/facts/orders`, `/raw/orders`",
         ),
         (
             "facts/x",
@@ -502,38 +510,38 @@ fn names_in_projects() {
         ),
         (
             "facts/x",
-            "model x grain order_id as select order_id from sources/orders;",
+            "model x grain order_id as select order_id from raw/orders;",
             "a path starts with",
         ),
         (
             "facts/x",
-            "model orders grain order_id as select order_id from ../sources/orders;",
+            "model orders grain order_id as select order_id from ../raw/orders;",
             "`/facts/orders` is declared twice",
         ),
         (
             "x",
-            "model facts__orders grain order_id as select order_id from ./sources/orders;",
+            "model facts__orders grain order_id as select order_id from ./raw/orders;",
             "would both be named `facts__orders`",
         ),
         (
             "facts/x",
-            "model x grain order_id as with orders grain order_id as (select order_id from ../sources/orders) select order_id from orders;",
+            "model x grain order_id as with orders grain order_id as (select order_id from ../raw/orders) select order_id from orders;",
             "CTE `orders`",
         ),
         // In the SQL, this CTE would hide the view of another model
         (
             "x",
-            "model x grain order_id as with facts__orders grain order_id as (select order_id from /sources/orders) select order_id from facts__orders;",
+            "model x grain order_id as with facts__orders grain order_id as (select order_id from /raw/orders) select order_id from facts__orders;",
             "CTE `facts__orders`",
         ),
         (
             "facts/x",
-            "model x grain order_id as select o.order_id from orders join ../sources/orders as o on o.order_id = orders.order_id join ../sources/orders on true;",
+            "model x grain order_id as select o.order_id from orders join ../raw/orders as o on o.order_id = orders.order_id join ../raw/orders on true;",
             "`orders` is used twice",
         ),
         (
             "facts/my-dir/x",
-            "model x grain order_id as select order_id from /sources/orders;",
+            "model x grain order_id as select order_id from /raw/orders;",
             "directory name `my-dir`",
         ),
         (
@@ -569,7 +577,7 @@ fn names_in_projects() {
 #[test]
 fn materialization_of_directories() {
     let d = project("materialization");
-    let model = |name: &str| format!("model {name} grain order_id as select order_id from /sources/orders;");
+    let model = |name: &str| format!("model {name} grain order_id as select order_id from /raw/orders;");
     d.write("sqls/facts/daily/a.sqpt", &model("a"));
     d.write("sqls/facts/daily/recent/b.sqpt", &model("b"));
     d.write("sqls/facts/daily/c.sqpt", &model("c materialization table"));
@@ -596,13 +604,13 @@ fn materialization_of_directories() {
     );
     assert_eq!(
         tables("[materialization]\n\".\" = \"table\"\n\"facts\" = \"view\"\n\"facts/daily/recent\" = \"table\""),
-        "dimensions__customers facts__daily__c facts__daily__recent__b facts_old__d"
+        "dimensions__customers facts__daily__c facts__daily__recent__b facts_old__d raw__customers raw__orders"
     );
     // The model decides over all settings, and `check` shows it
     d.write("sqls/facts/daily/a.sqpt", &model("a materialization view"));
     assert_eq!(
         tables("[materialization]\n\".\" = \"table\""),
-        "dimensions__customers facts__daily__c facts__daily__recent__b facts__orders facts_old__d"
+        "dimensions__customers facts__daily__c facts__daily__recent__b facts__orders facts_old__d raw__customers raw__orders"
     );
     let (_, out) = d.run(&["check"]);
     for want in [
@@ -630,4 +638,96 @@ fn materialization_of_directories() {
         );
         assert!(d.files("models").is_empty(), "old SQL must not remain");
     }
+}
+
+#[test]
+fn output_settings_of_projects() {
+    let d = project("output_settings");
+    let build = |settings: &str, args: &[&str]| {
+        d.write("sqpt.toml", settings);
+        let (code, out) = d.run(&[&["build"], args].concat());
+        let sql = fs::read_to_string(d.0.join("sqpt-out/models/003_raw__orders.sql")).unwrap_or_default();
+        (code, out, sql)
+    };
+    let all = "dialect = \"bigquery\"\nschema = \"marts\"\n[env.dev]\nschema = \"dev\"";
+    let mut queries = vec![];
+    for (args, schema) in [(&[][..], "marts"), (&["--env", "dev"], "dev"), (&["--schema", "mine"], "mine")] {
+        let (code, out, sql) = build(all, args);
+        assert_eq!(code, 0, "{out}");
+        assert!(sql.contains(&format!("view {schema}.raw__orders as")), "{sql}");
+        assert!(
+            out.contains("bigquery") && out.contains(&format!("in the schema {schema}\n")),
+            "{out}"
+        );
+        queries.push(sql.replace(&format!("{schema}.raw__orders"), "NAME"));
+    }
+    // Only the name of the output differs
+    assert!(queries.iter().all(|q| *q == queries[0]), "{queries:?}");
+    let (code, out, sql) = build(all, &["--dialect", "postgres"]);
+    assert!(code == 0 && !out.contains("bigquery") && sql.contains("marts."), "{out}");
+
+    let sources = format!("{all}\n[env.dev.source_schemas]\n\"SHOP\" = \"dev-project.shop\"");
+    for (args, schema, table) in [
+        (&[][..], "marts", "shop.orders"),
+        (&["--env", "dev"], "dev", "`dev-project`.shop.orders"),
+        (&["--env", "dev", "--schema", "mine"], "mine", "`dev-project`.shop.orders"),
+    ] {
+        let (code, out, sql) = build(&sources, args);
+        assert_eq!(code, 0, "{out}");
+        assert!(sql.contains(&format!("from {table} as src_orders")), "{sql}");
+        queries.push(sql.replace(&format!("{schema}.raw__orders"), "NAME").replace(table, "shop.orders"));
+        let test = fs::read_to_string(d.0.join("sqpt-out/tests/source_raw__src_orders__grain.sql")).unwrap();
+        assert!(test.contains(&format!("from {table} ")), "{test}");
+    }
+    assert!(queries.iter().all(|q| *q == queries[0]), "{queries:?}");
+
+    let only_dev = "[env.dev]\nschema = \"dev\"";
+    for (settings, args, want) in [
+        (only_dev, &[][..], "choose an environment with --env (dev)"),
+        (only_dev, &["--env", "prod"], "Available environments: dev"),
+        (
+            "[env.dev.source_schemas]\nraw = \"r\"",
+            &["--env", "dev"],
+            "a section with its schema",
+        ),
+        (
+            "[env.dev]\nschema = \"dev\"\nsource_schemas = 1",
+            &[],
+            "`source_schemas` as a section",
+        ),
+        // A misspelling is found even if the environment is not used
+        (
+            "schema = \"m\"\n[env.dev]\nschema = \"dev\"\nsource_schemas = { shpo = \"r\" }",
+            &[],
+            "has `shpo`, but no source reads that schema. Schemas in use: shop",
+        ),
+        ("", &["--env", "dev"], "there are no environments"),
+        ("dialect = \"oracle\"", &[], "no dialect `oracle`"),
+        ("schema = \"a b\"", &[], "cannot be used as a schema name"),
+        (
+            "[env.dev]\ndialect = \"duckdb\"",
+            &["--env", "dev"],
+            "can only set `schema` and `source_schemas`, not `dialect`",
+        ),
+        ("[env.dev]", &["--env", "dev"], "a section with its schema"),
+        ("env = 1", &[], "a section with its schema"),
+    ] {
+        let (code, out, _) = build(settings, args);
+        assert!(code == 2 && out.contains(want), "{settings} {args:?}\n{out}");
+    }
+    // A model at the top would replace the table that the source reads in this environment
+    d.write("sqls/top.sqpt", "model orders grain order_id as select order_id from ./raw/orders;");
+    let same = format!("{only_dev}\nsource_schemas = {{ shop = \"dev\" }}");
+    let (code, out, _) = build(&same, &["--env", "dev"]);
+    assert!(code == 2 && out.contains("the same name as the table of source"), "{out}");
+    // `check` and `show` do not create anything, so they need no environment
+    d.write("sqpt.toml", only_dev);
+    assert_eq!(d.run(&["check"]).0, 0);
+    d.write("sqpt.toml", all);
+    let (code, out) = d.run(&["run", "--database", "x"]);
+    assert!(code == 2 && out.contains("do not support bigquery"), "{out}");
+    let plain = Dir::new("output_settings_plain");
+    plain.write("a.sqpt", SOURCE);
+    let (code, out) = plain.run(&["build", "--env", "dev"]);
+    assert!(code == 2 && out.contains("needs a project"), "{out}");
 }

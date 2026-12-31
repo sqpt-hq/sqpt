@@ -63,8 +63,8 @@ For more than a few files, create a project:
 sqpt init my_project
 ```
 
-This creates a settings file, an empty README and the directories `sqls/sources`, `sqls/facts` and `sqls/dimensions`.
-Each directory is a namespace, so `facts/orders` and `sources/orders` can both exist. Refer to other directories with a path, such as `from ../sources/orders`. In `sqpt.toml`, you choose for each directory whether its models are saved as views or tables. A single model can override this with `materialization view` or `materialization table`.
+This creates a settings file, an empty README and the directories `sqls/raw`, `sqls/facts` and `sqls/dimensions`.
+Each directory is a namespace, so `facts/orders` and `raw/orders` can both exist. Refer to other directories with a path, such as `from ../raw/orders`. `sqpt.toml` has the dialect and the schema, and you choose there for each directory whether its models are saved as views or tables. A single model can override this with `materialization view` or `materialization table`.
 
 **[Projects](docs/projects.md)** describes the paths, the settings and the names in the database.
 
@@ -147,7 +147,7 @@ Example: `sqpt check examples/grain`
 
 ## SQL dialects
 
-Choose the output dialect with `--dialect`. The default is `duckdb`.
+Choose the output dialect with `--dialect`, or in the settings of a [project](docs/projects.md#settings). The default is `duckdb`.
 
 ```sh
 sqpt build --dialect postgres --schema marts examples/ok

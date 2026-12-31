@@ -41,7 +41,7 @@
           "type": "string",
           "enum": ["duckdb", "postgres", "bigquery", "snowflake"],
           "default": "duckdb",
-          "description": "SQL dialect"
+          "description": "SQL dialect. The `dialect` in `sqpt.toml` has priority"
         }
       }
     }

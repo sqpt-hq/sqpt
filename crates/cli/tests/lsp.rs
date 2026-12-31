@@ -324,10 +324,16 @@ fn projects_with_namespaces() {
     let h = c.at("textDocument/hover", &facts, model, "orders grain");
     assert!(h["contents"]["value"].as_str().unwrap().contains("`/facts/orders`"), "{h}");
 
+    // The dialect of the project is used, not the one of the editor
+    let long = model.replace("model orders", &format!("model {}", "x".repeat(60)));
+    fs::write(&settings, "dialect = \"postgres\"").unwrap();
+    c.change(&facts, 2, &long);
+    assert!(first_line(&c.wait(&facts, 2)[0]).contains("at most 63 bytes"));
+
     // A problem in the settings is shown there
     fs::write(&settings, "nope = 1").unwrap();
-    c.change(&facts, 2, model);
-    c.wait(&facts, 2);
+    c.change(&facts, 3, model);
+    c.wait(&facts, 3);
     while c.shown.get(&uri(&settings)).is_none_or(Vec::is_empty) {
         c.receive();
     }

@@ -15,7 +15,7 @@ my_project/
   sqpt.toml       settings
   README.md       empty, for you to fill in
   sqls/
-    sources/
+    raw/          views that receive the tables of the database
     facts/
     dimensions/
 ```
@@ -38,26 +38,55 @@ A name without a path means the same directory. For other directories, write a p
 |---|---|
 | `orders` | `orders` in the same directory |
 | `./daily/orders` | in `daily`, below this directory |
-| `../sources/orders` | in `sources`, next to this directory |
-| `/sources/orders` | in `sources`, from the top directory (`sqls`) |
+| `../raw/orders` | in `raw`, next to this directory |
+| `/raw/orders` | in `raw`, from the top directory (`sqls`) |
 
-Paths work wherever a source, model or function is used: in `from` and `join`, `references`, totals such as `sum(../sources/orders.amount)`, and function calls such as `../functions/net(amount)`.
+Paths work wherever a source, model or function is used: in `from` and `join`, `references`, totals such as `sum(../raw/orders.amount)`, and function calls such as `../logic/net(amount)`.
+
+- The namespace is the directory. The names of the files do not matter
+- Without an alias, a table is called by the last part of its path: `orders` for `../raw/orders`. If two tables would have the same name, give one of them an alias
+- A path cannot contain spaces. `a / b` is always a division
+- Directory names can contain letters, digits and `_`, and are not case-sensitive
+
+## What to put where
+
+The names of the directories have no special meaning to sqpt. This is one way to use those that `init` creates.
+
+**`raw`** has one view for each table of the database. The `source` declaration says what you know about the table, and the model next to it gives the columns the names and values that you want to work with. Both cannot have the same name in one directory, so the declarations here start with `src_`:
 
 ```sql
--- sqls/sources/shop.sqpt
-source orders from raw.orders (
-  order_id    int not null,
-  customer_id int not null references customers,
-  amount      int not null
+-- sqls/raw/orders.sqpt
+source src_orders from shop.orders (
+  id   int not null,
+  cust int not null references src_customers,
+  amt  int check (amt >= 0)
 )
-grain order_id;
+grain id;
 
-source customers from raw.customers (
-  customer_id int not null,
-  region      text not null
-)
-grain customer_id;
+model orders
+grain order_id
+ensures amount >= 0
+as
+select id as order_id, cust as customer_id, coalesce(amt, 0) as amount
+from src_orders;
 ```
+
+```sql
+-- sqls/raw/customers.sqpt
+source src_customers from shop.customers (
+  id     int not null,
+  region text not null
+)
+grain id;
+
+model customers
+grain customer_id
+as
+select id as customer_id, region
+from src_customers;
+```
+
+**`facts` and `dimensions`** read the views in `raw`, not the tables of the database:
 
 ```sql
 -- sqls/dimensions/customers.sqpt
@@ -65,7 +94,7 @@ model customers
 grain customer_id
 as
 select customer_id, region
-from ../sources/customers;
+from ../raw/customers;
 ```
 
 ```sql
@@ -73,16 +102,20 @@ from ../sources/customers;
 model orders
 grain order_id
 ensures customer_id references ../dimensions/customers
-ensures sum(amount) = sum(../sources/orders.amount)
+ensures sum(amount) = sum(../raw/orders.amount)
 as
 select order_id, customer_id, amount
-from ../sources/orders;
+from ../raw/orders;
 ```
 
-- The namespace is the directory. The names of the files do not matter
-- Without an alias, a table is called by the last part of its path: `orders` for `../sources/orders`. If two tables would have the same name, give one of them an alias
-- A path cannot contain spaces. `a / b` is always a division
-- Directory names can contain letters, digits and `_`, and are not case-sensitive
+There is no directory for steps in between, because such a directory tends to collect SQL that has no clear place. Often there is a better one:
+
+| What you want to write | Where |
+|---|---|
+| A step that only one model needs | In the `with` of that model. It [has contracts too](syntax.md#contracts-in-with) |
+| A calculation that several models need | A [`function`](syntax.md#function), for example in a directory `logic`. It creates nothing in the database |
+| Better names, or a value instead of NULL | In the view in `raw` |
+| A join or an aggregate that several models need | A model of its own, in a directory that you add |
 
 ## Names in the database
 
@@ -103,10 +136,18 @@ select
 
 ## Settings
 
-`sqpt.toml` has two settings, and both are optional.
+`sqpt.toml` has these settings, and all are optional.
 
 ```toml
 sqls = "sqls"
+dialect = "bigquery"
+schema = "marts"
+
+[env.dev]
+schema = "dev"
+
+[env.dev.source_schemas]
+"shop" = "shop_dev"
 
 [materialization]
 "facts" = "table"
@@ -114,6 +155,9 @@ sqls = "sqls"
 ```
 
 - **`sqls`**: the directory with the `.sqpt` files. The default is `sqls`. Files outside it are not read
+- **`dialect`**: the [SQL dialect](../README.md#sql-dialects). The default is `duckdb`. The option `--dialect` has priority
+- **`schema`**: where to create the views and tables (a dataset on BigQuery). The option `--schema` has priority
+- **`[env.name]`**: other schemas to write and read, for `--env name`. See [Environments](#environments)
 - **`[materialization]`**: how to save the models in a directory, `"view"` or `"table"`. It also applies to all directories below it. If several lines apply to a model, the one for the deepest directory is used. In this example, models in `facts` and `facts/monthly` are tables, and those in `facts/daily` and `facts/daily/recent` are views
 
 Write the directories from `sqls`, in quotes. `"."` means all models. Models are views if no line applies.
@@ -130,3 +174,24 @@ grain order_id
 `sqpt check` shows how each model is saved, and marks those that are set in the model.
 
 A misspelled setting, or a directory that does not exist, is an error.
+
+## Environments
+
+The queries are the same in every environment, so what you test in development is what runs in production. Only the places of the tables can differ:
+
+- **The connection**. `run` and `show` use the database that you give with `--database`. On BigQuery, you can run the same output of `build` in different projects, if the datasets have the same names and the names of the tables do not contain a project
+- **The schema of the views and tables**, with `schema`. If environments share one database, give each its own
+- **The schemas that sources read**, with `source_schemas`. With the settings above, `source src_orders from shop.orders` reads `shop_dev.orders` in `dev`. Schemas that are not listed stay the same
+
+```sh
+sqpt build              # reads shop.orders and creates marts.facts__orders
+sqpt build --env dev    # reads shop_dev.orders and creates dev.facts__orders
+```
+
+An environment must have a `schema`, so that data for development never replaces the tables in the shared one by accident. The option `--schema` has priority, for example for a schema of your own: `sqpt build --env dev --schema dev_ana`.
+
+A schema can include the database (the project on BigQuery) on both sides, such as `"shop" = "dev-project.shop"`. Write the left side exactly as the sources do. Tables without a schema cannot be changed.
+
+Without `--env`, the `schema` at the top is used, and sources read the tables they name. If there is no `schema` at the top, `build` and `run` require `--env`, so that you cannot forget to choose.
+
+Conditions, calculations and the dialect cannot depend on the environment. To read less data in development, use a schema with a smaller copy of the tables. The proofs hold for any data that matches the `source` declarations, so they are the same for all environments. `run` checks the declarations on the tables that it reads.

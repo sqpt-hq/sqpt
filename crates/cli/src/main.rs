@@ -7,7 +7,7 @@ mod render;
 mod report;
 mod session;
 
-use project::Input;
+use project::{Env, Input, Output};
 use sqpt_core::dialect::{self, Dialect};
 use sqpt_core::emit::{self, Emitter, SourceTest};
 use sqpt_core::{EXTENSION, NAME, ir::*, prove};
@@ -40,9 +40,11 @@ struct Args {
     verify: bool,
     /// Do the checks of a source that look at single rows in one query
     combine: bool,
-    /// All dialects for `--dialect all`. Only one for build
+    /// All dialects for `--dialect all`, and empty without the option
     dialects: Vec<&'static dyn Dialect>,
     schema: Option<String>,
+    /// The name of an environment in `sqpt.toml`
+    env: Option<String>,
     out: PathBuf,
     /// The database for `run` and `show`: a file for DuckDB, or what to pass to `psql -d` for PostgreSQL
     database: OsString,
@@ -79,6 +81,7 @@ anywhere inside it without a path, or give the directory of the project
   --dialect NAME  SQL dialect: {} (default: {})
                   check also accepts `all`, which compares the dialects
   --schema NAME   schema for the views and tables (a dataset on BigQuery, where build requires it)
+  --env NAME      environment in {}, which gives the schemas
   --out DIR       output directory (build only, default: {NAME}-out)
 
 `run` and `show` support duckdb and postgres, and need the `duckdb` or `psql` command
@@ -87,7 +90,8 @@ Exit codes: 0 success / 1 a contract is unproven, or the data does not match a d
             2 an error in syntax, types, the database and so on",
         project::CONFIG,
         dialect_names(),
-        dialect::ALL[0].name()
+        dialect::ALL[0].name(),
+        project::CONFIG
     )
 }
 
@@ -122,8 +126,9 @@ fn parse_args() -> Result<Args, String> {
         strict: false,
         verify: false,
         combine: false,
-        dialects: vec![dialect::ALL[0]],
+        dialects: vec![],
         schema: None,
+        env: None,
         out: PathBuf::new(),
         database: OsString::new(),
         project: None,
@@ -137,9 +142,6 @@ fn parse_args() -> Result<Args, String> {
             Some("--dialect") => {
                 let name = it.next().and_then(|s| s.into_string().ok()).unwrap_or_default();
                 a.dialects = match dialect::find(&name) {
-                    Some(d) if executes && !exec::supports(d) => {
-                        return Err(format!("`{command}` currently supports only duckdb and postgres"));
-                    }
                     Some(d) => vec![d],
                     None if name == "all" && command == "check" => dialect::ALL.to_vec(),
                     None if name == "all" => return Err("`--dialect all` works only with check".into()),
@@ -153,6 +155,9 @@ fn parse_args() -> Result<Args, String> {
                 }
                 a.schema = Some(name);
             }
+            Some("--env") => {
+                a.env = Some(it.next().and_then(|s| s.into_string().ok()).ok_or("--env needs a name")?);
+            }
             Some("--out") if build => out = Some(it.next().ok_or("--out needs a directory")?),
             Some("--database") if executes => database = Some(it.next().ok_or("--database needs a file or a connection")?),
             Some(o) if o.starts_with('-') => return Err(format!("there is no option `{o}`\n\n{}", usage())),
@@ -161,10 +166,6 @@ fn parse_args() -> Result<Args, String> {
     }
     if executes {
         a.database = database.ok_or(format!("{command} needs a database. Give it with --database"))?;
-        // Do not print the connection, because it may contain a password
-        if a.dialects[0].name() == "duckdb" && a.database.to_str().is_some_and(|s| s.starts_with("postgres") && s.contains("://")) {
-            return Err("--database is a PostgreSQL connection, so add `--dialect postgres`".into());
-        }
     }
     a.mode = match command.as_str() {
         "build" => Mode::Build,
@@ -192,6 +193,9 @@ fn parse_args() -> Result<Args, String> {
             None => {}
         }
     }
+    if a.env.is_some() && a.project.is_none() {
+        return Err(format!("--env needs a project, with the environments in {}", project::CONFIG));
+    }
     let default = format!("{NAME}-out");
     a.out = match (out, &a.project) {
         (Some(o), _) => o.into(),
@@ -199,6 +203,56 @@ fn parse_args() -> Result<Args, String> {
         _ => default.into(),
     };
     Ok(a)
+}
+
+/// The dialects, the schema and the environment to use. Options have priority over the settings of the project
+#[allow(clippy::type_complexity)]
+fn output<'a>(args: &'a Args, settings: &'a Output) -> Result<(Vec<&'static dyn Dialect>, Option<&'a str>, Option<&'a Env>), String> {
+    let dialects = match args.dialects[..] {
+        [] => vec![settings.dialect.unwrap_or(dialect::ALL[0])],
+        _ => args.dialects.clone(),
+    };
+    let executes = matches!(args.mode, Mode::Run | Mode::Show(_));
+    if executes && !exec::supports(dialects[0]) {
+        return Err(format!(
+            "`run` and `show` do not support {} yet, only duckdb and postgres",
+            dialects[0].name()
+        ));
+    }
+    // Do not print the connection, because it may contain a password
+    if executes
+        && dialects[0].name() == "duckdb"
+        && args
+            .database
+            .to_str()
+            .is_some_and(|s| s.starts_with("postgres") && s.contains("://"))
+    {
+        return Err("--database is a PostgreSQL connection, so add `--dialect postgres`".into());
+    }
+    let known = || settings.envs.keys().map(String::as_str).collect::<Vec<_>>().join(", ");
+    let env = match &args.env {
+        None => None,
+        Some(_) if settings.envs.is_empty() => return Err(format!("there are no environments in {}", project::CONFIG)),
+        Some(e) => match settings.envs.get(e) {
+            None => return Err(format!("there is no environment `{e}`. Available environments: {}", known())),
+            found => found,
+        },
+    };
+    let schema = match (&args.schema, env) {
+        // The result of a model does not depend on where it would be saved
+        _ if matches!(args.mode, Mode::Show(_)) => None,
+        (Some(s), _) => Some(s.as_str()),
+        (None, Some(e)) => Some(e.schema.as_str()),
+        (None, None) => settings.schema.as_deref(),
+    };
+    if schema.is_none() && !settings.envs.is_empty() && matches!(args.mode, Mode::Build | Mode::Run) {
+        return Err(format!(
+            "choose an environment with --env ({}), because {} has no `schema` for all of them",
+            known(),
+            project::CONFIG
+        ));
+    }
+    Ok((dialects, schema, env))
 }
 
 fn init() -> ExitCode {
@@ -281,7 +335,7 @@ fn run(args: &Args) -> u8 {
         }
     };
     let files = &input.files;
-    let program = match input.compile() {
+    let mut program = match input.compile() {
         Ok(p) => p,
         Err(errors) => {
             for d in &errors {
@@ -291,6 +345,23 @@ fn run(args: &Args) -> u8 {
             return ERROR;
         }
     };
+    let chosen = match input.output.unknown_source(&program) {
+        Some(e) => Err(e),
+        None => output(args, &input.output),
+    };
+    let (dialects, schema, env) = match chosen {
+        Ok(x) => x,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ERROR;
+        }
+    };
+    if let Some(env) = env {
+        env.apply(&mut program);
+        for (from, to) in &env.sources {
+            eprintln!("note: sources read the schema {to} instead of {from}");
+        }
+    }
     if let Mode::Show(name) = &args.mode
         && find_model(&program, name).is_none()
     {
@@ -309,8 +380,7 @@ fn run(args: &Args) -> u8 {
         eprintln!("errors: {}", proof.missing_grain.len());
         return ERROR;
     }
-    let schema = args.schema.as_deref();
-    if let [d] = args.dialects[..] {
+    if let [d] = dialects[..] {
         let mut errors = dialect::check(&program, d, schema);
         errors.sort_by_key(|d| (d.span.file, d.span.start));
         if !errors.is_empty() {
@@ -321,7 +391,10 @@ fn run(args: &Args) -> u8 {
             return ERROR;
         }
         if args.mode == Mode::Build && d.requires_schema() && schema.is_none() {
-            eprintln!("error: {} needs --schema, to know where to create the views and tables", d.name());
+            eprintln!(
+                "error: {} needs a schema, to know where to create the views and tables. Give it with --schema, or in the settings of a project",
+                d.name()
+            );
             return ERROR;
         }
         let summary = report::print(&report::units(&program, d), d, files, !matches!(args.mode, Mode::Show(_)));
@@ -338,7 +411,7 @@ fn run(args: &Args) -> u8 {
         // Show the result with exact arithmetic first, and then compare the dialects
         let exact = dialect::ALL[0];
         let summary = report::print(&report::units(&program, exact), exact, files, true);
-        let (unproven, errors) = report::compare(&program, &args.dialects, schema, files);
+        let (unproven, errors) = report::compare(&program, &dialects, schema, files);
         if errors {
             return ERROR;
         }
@@ -351,7 +424,7 @@ fn run(args: &Args) -> u8 {
     }
     let sql = Emitter {
         p: &program,
-        d: args.dialects[0],
+        d: dialects[0],
         schema,
     };
     match &args.mode {
@@ -371,6 +444,9 @@ fn run(args: &Args) -> u8 {
         }
     };
     println!("wrote SQL to {} (models: {models}, tests: {tests})", args.out.display());
+    if let Some(s) = schema {
+        println!("the SQL creates the views and tables in the schema {s}");
+    }
     if sql.d.name() == "duckdb" {
         eprintln!("{}", duckdb::optimizer_note());
     }
