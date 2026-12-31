@@ -81,6 +81,8 @@ pub enum Fault {
     CastForgetsFailures,
     /// Assumes that different times give different dates
     CastKeepsTimes,
+    /// Assumes that `date_trunc` gives a different value for each date
+    TruncKeepsDates,
     /// Assumes that WHERE has already removed rows when it calculates a `cast` in WHERE
     CastAssumesFilter,
     /// Uses unproven contracts as assumptions in later proofs
@@ -127,6 +129,7 @@ impl Fault {
         Fault::CastKeepsTexts,
         Fault::CastForgetsFailures,
         Fault::CastKeepsTimes,
+        Fault::TruncKeepsDates,
         Fault::CastAssumesFilter,
         Fault::UsesUnproven,
     ];

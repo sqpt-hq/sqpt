@@ -37,7 +37,7 @@ impl Printer<'_> {
         let bare = match x {
             Expr::Num { value, .. } => !value.is_negative(),
             Expr::Bin(BinOp::Div, ..) | Expr::Neg(_) | Expr::Not(_) | Expr::Bin(..) => false,
-            Expr::IsNull(..) | Expr::In(..) | Expr::Between(..) | Expr::AtZone(..) => false,
+            Expr::IsNull(..) | Expr::In(..) | Expr::Between(..) | Expr::AtZone(..) | Expr::FromUtc(_) => false,
             _ => true,
         };
         if bare { self.expr(x) } else { format!("({})", self.expr(x)) }
@@ -56,6 +56,12 @@ impl Printer<'_> {
             Expr::Date(d) => format!("date '{d}'"),
             Expr::Timestamp(t) => format!("timestamp '{}'", format_timestamp(*t)),
             Expr::TimestampTz(t) => format!("timestamptz '{}+00:00'", format_timestamp(*t)),
+            Expr::FromUtc(x) => format!("{} at time zone 'UTC'", self.sub(x)),
+            // DuckDB turns a date into a timestamp, and PostgreSQL into a timestamptz that depends on the connection
+            Expr::Trunc(unit, x) if !self.language && x.ty(&self.ty) == Some(Type::Date) => {
+                format!("cast(date_trunc('{}', cast({} as timestamp)) as date)", unit.name(), self.expr(x))
+            }
+            Expr::Trunc(unit, x) => format!("date_trunc('{}', {})", unit.name(), self.expr(x)),
             Expr::AtZone(x, zone) => format!("{} at time zone '{zone}'", self.sub(x)),
             Expr::Bool(b) => b.to_string(),
             Expr::Null => "null".into(),

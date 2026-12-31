@@ -23,7 +23,7 @@ pub(super) fn check_size(e: &Expr, span: Span) -> Result<()> {
     Ok(())
 }
 
-pub(super) const BUILT_IN: [&str; 8] = ["sum", "count", "min", "max", "avg", "coalesce", "cast", "try_cast"];
+pub(super) const BUILT_IN: [&str; 9] = ["sum", "count", "min", "max", "avg", "coalesce", "cast", "try_cast", "date_trunc"];
 
 pub(super) fn null_only(span: Span) -> Diagnostic {
     Diagnostic::new(span, "an expression that is only NULL has no type, so it cannot be used here")
@@ -127,19 +127,45 @@ impl<'a> Scope<'a> {
         Ok((x, t))
     }
 
-    /// The operand of `at time zone`
-    fn point_in_time(&self, e: &ast::Expr) -> Result<Expr> {
+    /// From timestamptz to timestamp. From timestamp to timestamptz only in UTC
+    fn at_zone(&self, e: &ast::Expr, zone: &str) -> Result<(Expr, Option<Type>)> {
         let (x, t) = self.typed(e)?;
-        if t == Type::TimestampTz {
-            return Ok(x);
+        let x = Box::new(x);
+        match t {
+            Type::TimestampTz => Ok((Expr::AtZone(x, zone.into()), Some(Type::Timestamp))),
+            Type::Timestamp if zone == "UTC" => Ok((Expr::FromUtc(x), Some(Type::TimestampTz))),
+            Type::Timestamp => Err(
+                Diagnostic::new(e.span, format!("converting timestamp to timestamptz in '{zone}' is not supported"))
+                    .note("when clocks change, some times happen twice or never, so only 'UTC' is supported")
+                    .note(format!("if the times are in UTC, write `at time zone 'UTC' at time zone '{zone}'`")),
+            ),
+            _ => Err(Diagnostic::new(
+                e.span,
+                format!("`at time zone` needs timestamptz or timestamp, but this is {}", t.name()),
+            )),
         }
-        let d = Diagnostic::new(e.span, format!("`at time zone` needs timestamptz, but this is {}", t.name()));
-        Err(match t {
-            Type::Timestamp => {
-                d.note("converting timestamp to timestamptz is not supported, because some times happen twice or never when clocks change")
-            }
-            _ => d,
-        })
+    }
+
+    fn trunc(&self, e: &ast::Expr, unit: Unit) -> Result<(Expr, Option<Type>)> {
+        let (x, t) = self.typed(e)?;
+        let d = match t {
+            Type::Timestamp => None,
+            Type::Date if unit < Unit::Day => None,
+            Type::Date => Some(Diagnostic::new(
+                e.span,
+                format!("this is a date, so `date_trunc` cannot cut it to '{}'", unit.name()),
+            )),
+            Type::TimestampTz => Some(
+                Diagnostic::new(e.span, "`date_trunc` needs a date or timestamp, but this is timestamptz")
+                    .note("the result would depend on the time zone of the connection")
+                    .note("convert the timestamptz first, such as `ordered_at at time zone 'Asia/Tokyo'`"),
+            ),
+            _ => Some(Diagnostic::new(
+                e.span,
+                format!("`date_trunc` needs a date or timestamp, but this is {}", t.name()),
+            )),
+        };
+        d.map_or_else(|| Ok((Expr::Trunc(unit, Box::new(x)), Some(t))), Err)
     }
 
     pub(super) fn comparable(&self, a: &ast::Expr, b: &ast::Expr) -> Result<(Expr, Expr)> {
@@ -311,7 +337,8 @@ impl<'a> Scope<'a> {
             ExprKind::Date(s) => (Expr::Date(s.clone()), Some(Type::Date)),
             ExprKind::Timestamp(t) => (Expr::Timestamp(*t), Some(Type::Timestamp)),
             ExprKind::TimestampTz(t) => (Expr::TimestampTz(*t), Some(Type::TimestampTz)),
-            ExprKind::AtZone { expr, zone } => (Expr::AtZone(b(self.point_in_time(expr)?), zone.clone()), Some(Type::Timestamp)),
+            ExprKind::AtZone { expr, zone } => self.at_zone(expr, zone)?,
+            ExprKind::Trunc { unit, expr } => self.trunc(expr, *unit)?,
             ExprKind::Bool(v) => (Expr::Bool(*v), bool_),
             ExprKind::Null => (Expr::Null, None),
             ExprKind::Neg(a) => {

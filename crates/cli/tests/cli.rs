@@ -178,6 +178,42 @@ fn compare_dialects() {
     assert_eq!(d.run(&["build", "--dialect", "all"]).0, 2);
 }
 
+#[test]
+fn truncated_dates() {
+    let d = Dir::new("trunc");
+    let source = "source s from raw.s (day date not null, n int not null) grain day;";
+    let check = |model: &str| {
+        d.write("a.sqpt", &format!("{source}{model}"));
+        d.run(&["check"])
+    };
+    let (code, out) = check(
+        "model m grain month ensures month is not null ensures sum(n) = sum(s.n) as
+         select date_trunc('month', day) as month, sum(n) as n from s group by date_trunc('month', day);",
+    );
+    assert_eq!(code, 0, "{out}");
+    let (code, out) = check("model m grain month as select date_trunc('month', day) as month from s;");
+    assert_eq!(code, 1, "{out}");
+    assert!(
+        out.contains("is the same for everything in one month") && out.contains("counterexample found"),
+        "{out}"
+    );
+    // UTC has no times that happen twice, so the grain is kept in both directions
+    d.write(
+        "a.sqpt",
+        "source s from raw.s (at timestamp not null) grain at;
+         model a grain t as select at at time zone 'UTC' as t from s;
+         model b grain t as select t at time zone 'UTC' as t from a;",
+    );
+    let (code, out) = d.run(&["check"]);
+    assert_eq!(code, 0, "{out}");
+    d.write(
+        "a.sqpt",
+        "source s from raw.s (day date not null) grain day; model m grain day as select day, date_trunc('week', day) as week from s;",
+    );
+    let (code, out) = d.run(&["check", "--dialect", "bigquery"]);
+    assert!(code == 2 && out.contains("`date_trunc` is not supported for bigquery yet"), "{out}");
+}
+
 /// Anything that would depend on the time zone of the connection is an error
 #[test]
 fn time_zones_are_required() {
@@ -196,6 +232,10 @@ fn time_zones_are_required() {
         "cast(l as date)",
         "cast(t at time zone 'Asia/Tokyo' as date)",
         "t at time zone 'America/New_York' < l",
+        "l at time zone 'UTC' at time zone 'Asia/Tokyo'",
+        "l at time zone 'UTC' < t",
+        "date_trunc('month', d) <= d",
+        "date_trunc('hour', l) <= l",
         "t >= timestamptz '2026-01-05 09:00:00+09:00'",
         "coalesce(l, timestamp '2026-01-05 09:00:00.123456')",
     ] {
@@ -206,7 +246,12 @@ fn time_zones_are_required() {
         ("cast(t as date)", "write the time zone, such as"),
         ("t < l", "cannot compare different types (timestamptz and timestamp)"),
         ("d < t", "the result would depend on the time zone of the connection"),
-        ("l at time zone 'UTC'", "`at time zone` needs timestamptz, but this is timestamp"),
+        ("l at time zone 'Asia/Tokyo'", "`at time zone 'UTC' at time zone 'Asia/Tokyo'`"),
+        ("d at time zone 'UTC'", "needs timestamptz or timestamp, but this is date"),
+        ("date_trunc('month', t)", "convert the timestamptz first"),
+        ("date_trunc('day', d)", "this is a date"),
+        ("date_trunc('month', id)", "needs a date or timestamp, but this is int"),
+        ("date_trunc('decade', d)", "the units are 'year', 'quarter'"),
         ("t at time zone 'Asia/Tokio'", "did you mean 'Asia/Tokyo'?"),
         ("t at time zone 'JST'", "Abbreviations and offsets are not supported"),
         ("t < timestamptz '2026-01-05 09:00:00'", "the offset from UTC is required"),
@@ -232,7 +277,7 @@ fn time_zones_are_required() {
     let (code, out) = d.run(&["check"]);
     assert_eq!(code, 1, "{out}");
     assert!(
-        out.contains("turns all times of a day into the same date") && out.contains("counterexample found"),
+        out.contains("is the same for everything in one day") && out.contains("counterexample found"),
         "{out}"
     );
 }
@@ -434,7 +479,7 @@ fn syntax_reference_examples_pass() {
         .step_by(2)
         .filter_map(|b| b.strip_prefix("sql\n"))
         .collect();
-    assert_eq!(blocks.len(), 15);
+    assert_eq!(blocks.len(), 16);
     let d = Dir::new("syntax_reference");
     d.write("a.sqpt", &blocks.concat());
     let (code, out) = d.run(&["check"]);

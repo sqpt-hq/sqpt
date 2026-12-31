@@ -16,7 +16,7 @@ A `.sqpt` file is SQL with a few additions. This page describes the additions. T
 | [`function`](#function) | Name a calculation, with its own contracts |
 | [`description`](#description) | Explain a table or column to people. Shown by [`sqpt docs`](documentation.md) |
 | [`cast`, `try_cast`](#converting-types-cast) | Convert a type, with proof that no value is lost |
-| [`at time zone`](#dates-and-times) | Say which time zone decides the date |
+| [`at time zone`, `date_trunc`](#dates-and-times) | Say which time zone decides the date, and group by month or week |
 
 In the patterns below, `[ ]` marks an optional part and `...` marks a part that can be repeated.
 
@@ -504,11 +504,32 @@ group by business_date(visited_at);
 ```
 
 - `cast(visited_at as date)` is an error for a `timestamptz`. For a `timestamp`, it is allowed
-- `at time zone` gives a `timestamp`. The time zone is `'UTC'`, or an area and a city such as `'America/New_York'`
+- `at time zone` turns a `timestamptz` into a `timestamp`. The time zone is `'UTC'`, or an area and a city such as `'America/New_York'`
 - A `timestamptz` cannot be compared with a `timestamp` or a `date`. Convert it first
 - Constants have up to 6 decimal places in the seconds. The offset, such as `+09:00`, is required for `timestamptz`
 - sqpt shows example data that breaks a contract only for `UTC` and a few zones in Asia that have no daylight saving time. The proofs work for all zones
-- Not supported: converting to or from text, `timestamp` to `timestamptz`, adding or subtracting time, and the current time
+- Not supported: converting to or from text, adding or subtracting time, and the current time
+
+Tables often store times in UTC in a `timestamp` column. Say so once with `at time zone 'UTC'`, which turns the `timestamp` into a `timestamptz`. For example, `created_at at time zone 'UTC' at time zone 'Asia/Tokyo'` is the time in Tokyo.
+
+- sqpt cannot check that the times are really in UTC
+- Only `'UTC'` is possible in this direction. In other time zones, some times happen twice or never when clocks change
+
+`date_trunc` gives the start of the period that contains a date or `timestamp`:
+
+```sql
+model monthly_visits
+grain month
+ensures sum(visits) = sum(daily_visits.visits)
+as
+select date_trunc('month', day) as month, sum(visits) as visits
+from daily_visits
+group by date_trunc('month', day);
+```
+
+- The units are `'year'`, `'quarter'`, `'month'` and `'week'`, and for a `timestamp` also `'day'`, `'hour'` and `'minute'`. Weeks start on Monday
+- The result has the same type as the input. A date stays a date, although DuckDB and PostgreSQL would return a timestamp
+- For a `timestamptz`, add `at time zone` first, because the start of a month depends on the time zone
 
 ### Keeping only the latest row
 
@@ -580,4 +601,4 @@ Example: `sqpt check examples/union`
 | `distinct on` | [`row_number()`](#keeping-only-the-latest-row) |
 | `intersect`, `except`, `like`, `filter`, `with recursive`, `\|\|`, `%` | No direct replacement |
 
-The available functions are `sum`, `count`, `min`, `max`, `avg`, `coalesce`, `cast`, `try_cast`, `row_number`, and your own.
+The available functions are `sum`, `count`, `min`, `max`, `avg`, `coalesce`, `cast`, `try_cast`, `date_trunc`, `row_number`, and your own.

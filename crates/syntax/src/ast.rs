@@ -1,5 +1,6 @@
 //! The syntax tree. Every element has its position.
 
+use crate::time::Unit;
 use crate::{Dec, Span};
 
 #[derive(Debug, Clone)]
@@ -339,6 +340,11 @@ pub enum ExprKind {
         ty: Type,
         safe: bool,
     },
+    /// `date_trunc('unit', expr)`
+    Trunc {
+        unit: Unit,
+        expr: Box<Expr>,
+    },
     /// `expr at time zone 'zone'`
     AtZone {
         expr: Box<Expr>,
@@ -374,6 +380,7 @@ impl Expr {
             | ExprKind::Not(a)
             | ExprKind::IsNull { expr: a, .. }
             | ExprKind::Cast { expr: a, .. }
+            | ExprKind::Trunc { expr: a, .. }
             | ExprKind::AtZone { expr: a, .. } => vec![a],
             ExprKind::Binary(_, a, b) => vec![a, b],
             ExprKind::In { expr, list, .. } => std::iter::once(&**expr).chain(list).collect(),

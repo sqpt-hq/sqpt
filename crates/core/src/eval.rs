@@ -3,7 +3,7 @@
 
 use crate::ir::*;
 use sqpt_syntax::ast::{AggFunc, BinOp, JoinKind, Type};
-use sqpt_syntax::time::{date_of, format_timestamp, local_time};
+use sqpt_syntax::time::{date_of, format_timestamp, local_time, start_of_date, truncate};
 use sqpt_syntax::{Dec, Round, valid_date};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -278,6 +278,15 @@ fn eval(e: &Expr, env: &Env) -> R<Value> {
             truth(r.map(|b| b != *n))
         }
         Expr::Cast { x, to, .. } => convert(ev(x)?, *to),
+        Expr::FromUtc(x) => match ev(x)? {
+            Value::Timestamp(t) => Value::TimestampTz(t),
+            v => v,
+        },
+        Expr::Trunc(unit, x) => match ev(x)? {
+            Value::Timestamp(t) => Value::Timestamp(truncate(t, *unit)),
+            Value::Date(s) => Value::Date(date_of(truncate(start_of_date(&s).ok_or(GiveUp)?, *unit))),
+            v => v,
+        },
         Expr::AtZone(x, zone) => match ev(x)? {
             Value::TimestampTz(t) => Value::Timestamp(local_time(t, zone).ok_or(GiveUp)?),
             v => v,

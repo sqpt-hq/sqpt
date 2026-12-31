@@ -88,7 +88,11 @@ impl<'a> Prover<'a> {
                     _ => Some((column, deps)),
                 }
             }
-            // When clocks are set back, two points in time show the same time
+            Expr::FromUtc(x) => self.original(x),
+            Expr::AtZone(x, zone) if zone == "UTC" => self.original(x),
+            // All dates of a month start on the same day
+            Expr::Trunc(_, x) if self.fault == Fault::TruncKeepsDates => self.original(x),
+            // In other zones, when clocks are set back, two points in time show the same time
             _ => None,
         }
     }
