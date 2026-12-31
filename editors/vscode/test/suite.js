@@ -27,9 +27,9 @@ async function test() {
   assert.equal(shown[0].severity, vscode.DiagnosticSeverity.Error);
   assert.equal(doc.getText(shown[0].range), "grain order_id");
   assert.equal(doc.getText(shown[0].relatedInformation[0].location.range), "payments p");
-  // Problems in files that are not open are listed too
+  // Problems in files that are not open are listed too. They arrive separately for each file
   const other = vscode.Uri.file(path.join(root, "status/status.sqpt"));
-  assert.equal(vscode.languages.getDiagnostics(other).length, 3);
+  await until("diagnostics of the other file", () => vscode.languages.getDiagnostics(other).length === 3);
 
   const at = (text) => doc.positionAt(doc.getText().indexOf(text) + 1);
   const hover = await vscode.commands.executeCommand("vscode.executeHoverProvider", uri, at("payments p on"));
