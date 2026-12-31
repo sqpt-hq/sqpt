@@ -1,12 +1,12 @@
 # sqpt (SQL Proof Tool)
 
-A compiler that outputs SQL only when it can prove your contracts.
-You write what must always be true before each query, and sqpt checks it without connecting to a database or reading any data.
-If a contract cannot be proven, you get a compile error and no SQL is written.
-It can also run the proven SQL on DuckDB or PostgreSQL, after checking that the real data matches your assumptions.
+**SQL with contracts that are proven, not just tested.**
 
-The person who writes a query knows what its result contains: whether "no sales" is 0, an empty text or NULL, and what one row stands for.
-sqpt lets them write this down as contracts that are checked, not as notes that go out of date.
+The person who writes a query knows what its result means: what one row stands for, whether "no sales" is 0 or NULL, and which totals must match. sqpt lets them write this down next to the SQL, and uses it everywhere:
+
+- **Prove**: sqpt checks the contracts without reading any data. If one cannot be proven, you get an error with the reason, and no SQL
+- **Run**: it checks that the real data matches your assumptions, and then creates the views and tables on DuckDB or PostgreSQL
+- **Explain**: it writes a website that shows what is known about each table and column, and where each value comes from
 
 ## Installation
 
