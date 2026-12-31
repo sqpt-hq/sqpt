@@ -125,6 +125,8 @@ struct Prover<'a> {
     converting: bool,
     /// In an aggregate query, whether this is about one row and not about its group
     one_row: bool,
+    /// Whether this is part of checking which side of a known `A or B` is true
+    choosing: bool,
 }
 
 impl<'a> Prover<'a> {
@@ -158,6 +160,7 @@ impl<'a> Prover<'a> {
             fds: Rc::new(vec![]),
             converting: false,
             one_row: false,
+            choosing: false,
         }
     }
 

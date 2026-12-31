@@ -1672,6 +1672,33 @@ fn like_and_distinct_from() {
     }
 }
 
+/// The time must not multiply with each level
+#[test]
+fn deeply_nested_conditions() {
+    let mut e = "k > 0".to_string();
+    for i in 1..14 {
+        e = if i % 2 == 0 {
+            format!("(k is null or k <> {i} and ({e}))")
+        } else {
+            format!("(y is not null and (y > {i} or {e}))")
+        };
+    }
+    check_scalar(&e, "ensures k is not null implies r is not null", true);
+    check_scalar(&format!("k is null or {e}"), "ensures r is not null", true);
+}
+
+/// Checking a side of the condition enters the branches of `filter`, which must not check the same condition again and again
+#[test]
+fn conditions_on_sums_with_filter() {
+    let (_, o) = last(
+        "source s from raw.s (a text, b text, c text, d int) grain unknown;
+        model m grain r tested because 'x' ensures not (r is distinct from q) implies r > 2 as
+        select sum(d) filter (where round(try_cast(a as decimal), 1) <= 0) as q, sum(d) filter (where try_cast(b as int) > d) as r
+        from s where c like '%a%' group by c;",
+    );
+    assert!(!matches!(o, Outcome::Proven(_)), "{o:?}");
+}
+
 #[test]
 fn using_and_filter() {
     for (query, contract, proven) in [

@@ -266,6 +266,11 @@ impl<'a> Prover<'a> {
                 self.assume_false(&e, &(&deps | &d));
             }
         }
+        // Checking A below can enter the branches of a `case` in it, which leads here again. Without this limit, the time
+        // multiplies with each level. Knowing less there is safe
+        if self.choosing {
+            return self.apply_upstream();
+        }
         // `A or B` is true, so where A is not true, B is true
         let ors: Vec<_> = self
             .truths
@@ -276,7 +281,9 @@ impl<'a> Prover<'a> {
         for (e, _, deps) in ors {
             let Expr::Bin(BinOp::Or, a, b) = &e else { continue };
             for (a, b) in [(a, b), (b, a)] {
+                self.choosing = true;
                 let truth = self.truth(a);
+                self.choosing = false;
                 if !truth.t && !self.truths.iter().any(|(x, is, _)| *is && x == &**b) {
                     self.assume(b, &(&deps | &truth.deps));
                 }

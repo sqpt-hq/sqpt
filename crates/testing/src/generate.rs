@@ -944,8 +944,9 @@ impl Gen<'_> {
                     self.rng.pick(&same).0.clone(),
                     self.rng.pick(&["is not distinct from", "="]).to_string(),
                 );
-                let out = right.cols[..2.min(right.cols.len())].to_vec();
-                let items: Vec<String> = out.iter().map(|c| format!("t1.{0} as {0}", c.0)).collect();
+                let picked = &right.cols[..2.min(right.cols.len())];
+                let out: Vec<Column> = picked.iter().enumerate().map(|(i, c)| (format!("c{i}"), c.1)).collect();
+                let items: Vec<String> = picked.iter().zip(&out).map(|(c, o)| format!("t1.{} as {}", c.0, o.0)).collect();
                 let sql = format!(
                     "select distinct {} from {} t0 left join {} t1 on t0.{x} {op} t1.{}",
                     items.join(", "),
@@ -953,7 +954,7 @@ impl Gen<'_> {
                     right.name,
                     key.0
                 );
-                let contract = format!("grain {}", key.0);
+                let contract = "grain c0".to_string();
                 let table = Table {
                     name,
                     cols: out,

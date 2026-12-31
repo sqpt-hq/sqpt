@@ -20,10 +20,13 @@ use std::cell::Cell;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 /// The number of data sets for each program. DUCK of them also run on DuckDB
 const DATASETS: usize = 60;
 const DUCK: usize = 2;
+/// A proof that takes longer is a problem. Usually this means that the time multiplies with each level of nesting
+const SLOW: Duration = Duration::from_secs(60);
 /// The tests of dialects that round products use 1 decimal place, to make rounding frequent
 const ROUND_SCALE: u32 = 1;
 const MODES: [Round; 4] = [Round::Floor, Round::Ceil, Round::Truncate, Round::HalfUp];
@@ -390,6 +393,7 @@ fn random(count: u64, seed: u64) -> bool {
     // Row numbers reported without ties, those warned about, and tables calculated again in another row order
     let (unique, tied, repeated) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
     let (safe_casts, bad_casts) = (AtomicU64::new(0), AtomicU64::new(0));
+    let slowest = AtomicU64::new(0);
     let failures = Mutex::new(vec![]);
     parallel(|| {
         let mut duck = duck::Duck::new(true);
@@ -408,7 +412,14 @@ fn random(count: u64, seed: u64) -> bool {
                     .unwrap()
                     .push(format!("[counterexample to a function contract]\n{e}\n{text}")),
             }
+            let start = Instant::now();
             let exact = prove(&p);
+            let time = start.elapsed();
+            slowest.fetch_max(time.as_millis() as u64, Relaxed);
+            if time > SLOW {
+                let e = format!("[the proof takes too long: {} seconds]\n{text}", time.as_secs());
+                failures.lock().unwrap().push(e);
+            }
             let proof = &exact;
             match check_fixes(&p, proof) {
                 Ok(n) => {
@@ -590,6 +601,7 @@ fn random(count: u64, seed: u64) -> bool {
         "programs refused by sqpt or DuckDB because of too many decimal places: {}",
         refused.into_inner()
     );
+    println!("slowest proof of a program: {} milliseconds", slowest.into_inner());
     println!("problems: {}", failures.len());
     failures.is_empty()
 }
