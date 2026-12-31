@@ -82,7 +82,12 @@ fn broken_sources_stop_before_any_change() {
         assert_eq!(db.run().0, 0);
         db.sql(change);
         db.write(MODELS);
-        for args in [&["run", "--database", "t.db"][..], &["show", "--database", "t.db", "n"]] {
+        for args in [
+            &["run", "--database", "t.db"][..],
+            &["show", "--database", "t.db", "n"],
+            &["run", "--database", "t.db", "--combine-checks"],
+            &["show", "--database", "t.db", "--combine-checks", "n"],
+        ] {
             let (code, out) = db.sqpt(args);
             assert_eq!(code, 1, "{out}");
             assert!(out.contains(&format!(": `{want}`")), "{want}\n{out}");
@@ -168,6 +173,31 @@ fn references_are_checked_on_the_real_data() {
     let (code, out) = db.run();
     assert_eq!(code, 1, "{out}");
     assert!(out.contains("`k references dim (id)`") && out.contains("  3  | 7"), "{out}");
+}
+
+#[test]
+fn combined_checks_find_the_same_violations() {
+    let db = Db::new("combined");
+    db.sql("create table raw.t (id int, a int, b int); insert into raw.t values (1, 1, 1), (2, null, -1), (3, null, 0)");
+    fs::write(
+        db.0.join("a.sqpt"),
+        "source t from raw.t (id int not null, a int not null, b int check (b >= 0)) grain id; model m grain id as select id from t;",
+    )
+    .unwrap();
+    let run = |more: &[&str]| db.sqpt(&[&["run", "--database", "t.db"], more].concat());
+    let (code, separate) = run(&[]);
+    assert_eq!(code, 1, "{separate}");
+    assert!(
+        separate.contains("`a not null`") && separate.contains("`check (b >= 0)`"),
+        "{separate}"
+    );
+    assert!(!separate.contains("`id not null`"), "{separate}");
+    // The messages, including the example rows, are the same
+    assert_eq!(run(&["--combine-checks"]), (code, separate));
+    db.sql("delete from raw.t where a is null");
+    let (code, separate) = run(&[]);
+    assert_eq!(code, 0, "{separate}");
+    assert_eq!(run(&["--combine-checks"]), (code, separate));
 }
 
 #[test]

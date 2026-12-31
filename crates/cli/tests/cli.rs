@@ -381,3 +381,38 @@ fn syntax_reference_examples_pass() {
     assert_eq!(code, 0, "{out}");
     assert!(!out.contains("warning"), "{out}");
 }
+
+#[test]
+fn combine_checks() {
+    let d = Dir::new("combine_checks");
+    d.write(
+        "a.sqpt",
+        "source t from raw.t (id int not null, a int not null check (a >= 0)) grain id;
+         source u from raw.u (id int not null) grain id;
+         model m grain id as select id from t;",
+    );
+    let tests = |args: &[&str]| {
+        let (code, out) = d.run(args);
+        assert_eq!(code, 0, "{out}");
+        d.files("tests")
+    };
+    assert!(tests(&["build"]).contains(&"source_t__a_not_null.sql".into()));
+    let files = tests(&["build", "--combine-checks"]);
+    // A single test stays as it is
+    let want = [
+        "source_t__a_type.sql",
+        "source_t__grain.sql",
+        "source_t__id_type.sql",
+        "source_t__rows.sql",
+        "source_u__grain.sql",
+        "source_u__id_not_null.sql",
+        "source_u__id_type.sql",
+    ];
+    assert_eq!(files, want);
+    let sql = fs::read_to_string(d.0.join("sqpt-out/tests/source_t__rows.sql")).unwrap();
+    assert!(
+        sql.contains("--   check_1: check (a >= 0)\n") && sql.contains("id_not_null + a_not_null + check_1 > 0"),
+        "{sql}"
+    );
+    assert_eq!(d.run(&["check", "--combine-checks"]).0, 2);
+}

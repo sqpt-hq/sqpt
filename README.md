@@ -95,6 +95,8 @@ Steps 2 to 4 are one transaction and see the data at one point in time. If anyth
 
 Proven contracts do not need a check, because the proofs hold for any data that matches the `source` declarations. `--verify` is a second safety net against bugs in sqpt or the database. It adds a query for each contract, so it is slower. Contracts of functions are not included, because they have no data of their own.
 
+By default, each `not null` and `check` of a `source` is a query of its own. With `--combine-checks`, `run` and `show` check all of them for one `source` in one query, and read the table again only to show the rows that do not match. This can cost less on a large table, or on a database that charges by the amount of data read. `build` accepts it too, and then writes one file for them to `tests/`, which returns the number of violations of each. The checks of types, `grain` and `references` stay separate.
+
 Views read the current data each time, so run `sqpt run` again when the data changes, to check that the `source` declarations still hold.
 
 ### PostgreSQL
