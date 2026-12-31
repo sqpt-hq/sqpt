@@ -27,7 +27,7 @@ async function test() {
   assert.equal(shown[0].severity, vscode.DiagnosticSeverity.Error);
   assert.equal(doc.getText(shown[0].range), "grain order_id");
   assert.equal(doc.getText(shown[0].relatedInformation[0].location.range), "payments p");
-  // 開いていないファイルの問題も一覧に出る
+  // Problems in files that are not open are listed too
   const other = vscode.Uri.file(path.join(root, "status/status.sqpt"));
   assert.equal(vscode.languages.getDiagnostics(other).length, 3);
 
@@ -37,7 +37,7 @@ async function test() {
   const to = await vscode.commands.executeCommand("vscode.executeDefinitionProvider", uri, at("payments p on"));
   assert.equal(doc.getText(to[0].range ?? to[0].targetRange), "payments");
 
-  // 保存せずに直すと、表示が消える
+  // Fixing it without saving clears the problem
   const start = doc.getText().indexOf("left join payments");
   const text = doc.getText().slice(0, start).replace(", p.paid", "") + ";\n";
   const all = new vscode.Range(doc.positionAt(0), doc.positionAt(doc.getText().length));

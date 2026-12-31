@@ -1,4 +1,4 @@
-//! 方言ごとに、証明と同じ意味の SQL になっているか。
+//! Whether the SQL has the same meaning as the proofs in each dialect.
 
 use sqpt_core::dialect::{self, Dialect};
 use sqpt_core::emit::Emitter;
@@ -15,7 +15,7 @@ fn d(name: &str) -> &'static dyn Dialect {
     dialect::find(name).unwrap()
 }
 
-/// 最後のモデルのビュー
+/// The view of the last model
 fn view(dialect: &str, model: &str) -> String {
     let p = compile(model);
     let r = p.rels.iter().rposition(|r| matches!(r.kind, RelKind::Model { .. })).unwrap();
@@ -66,7 +66,7 @@ fn names_follow_each_dialect() {
     ] {
         let sql = view(n, m);
         assert!(sql.contains(&format!("a.id as {want}")), "{sql}");
-        // 実テーブルの名前は書いたとおりに渡す（BigQuery は大文字と小文字を区別する）
+        // Names of tables in the database are passed on as written (BigQuery is case-sensitive)
         assert!(sql.contains("from Raw.T as a"), "{sql}");
         assert!(sql.contains("view marts.m as"), "{sql}");
     }
@@ -101,13 +101,13 @@ fn rejects_what_a_dialect_cannot_keep_exact() {
             );
         }
     }
-    // decimal 同士の積は、丸める方言でだけ警告する。int との積は丸められない
+    // Only dialects that round give a warning about the product of two decimals. Products with an int are not rounded
     for x in dialect::ALL {
         let rounds = ["bigquery", "snowflake"].contains(&x.name());
         assert_eq!(dialect::warnings(&compile(product), x).len(), rounds as usize);
         assert!(dialect::warnings(&compile(by_int), x).is_empty());
     }
-    // ビューが実テーブルと同じ場所、同じ名前になる
+    // The view would have the same schema and name as a table in the database
     let clash = "model t grain id as select id from a;";
     assert_eq!(errors("postgres", clash, Some("raw")), 1);
     assert_eq!(errors("postgres", clash, None), 0);

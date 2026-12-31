@@ -2,7 +2,7 @@ use crate::ast::*;
 use crate::lexer::{Tok, Token, lex};
 use crate::{Dec, Diagnostic, Result, Span};
 
-/// 名前に使えない単語。
+/// Words that cannot be used as names.
 const RESERVED: &[&str] = &[
     "select",
     "from",
@@ -61,7 +61,7 @@ const RESERVED: &[&str] = &[
     "lateral",
 ];
 
-/// 1ファイルを構文解析する。`file` は位置情報に入る番号。
+/// Parses one file. `file` is the number stored in the positions.
 pub fn parse(file: usize, src: &str) -> Result<Vec<Item>> {
     let toks = lex(file, src)?;
     let mut p = Parser {
@@ -259,7 +259,7 @@ impl Parser<'_> {
         })
     }
 
-    /// `float` は割り算と avg の結果の型なので、関数だけで書ける
+    /// `float` is the type of divisions and avg, so it can be written only in functions
     fn ty(&mut self, what: &str, float: bool) -> Result<(Type, Span)> {
         let t = self.ident(what)?;
         let ty = match t.name.as_str() {
@@ -377,7 +377,7 @@ impl Parser<'_> {
         Ok(s)
     }
 
-    /// `B` または `A implies B`
+    /// `B` or `A implies B`
     fn claim(&mut self) -> Result<(Option<Expr>, Expr)> {
         let e = self.expr()?;
         if !self.eat("implies") {
@@ -605,7 +605,7 @@ impl Parser<'_> {
         Ok(TableRef { name, alias })
     }
 
-    // 優先順位: or < and < not < 比較 < + - < * / < 単項マイナス
+    // Precedence: or < and < not < comparison < + - < * / < unary minus
 
     fn expr(&mut self) -> Result<Expr> {
         self.depth += 1;
@@ -757,7 +757,7 @@ impl Parser<'_> {
         for s in negs.into_iter().rev() {
             let span = s.to(e.span);
             e = match e.kind {
-                // 負の定数は定数として扱う
+                // A negative constant is treated as a constant
                 ExprKind::Number { value, decimal } => {
                     let value = value.neg().ok_or_else(|| Diagnostic::new(span, "this number is too large"))?;
                     Expr {
@@ -885,7 +885,7 @@ impl Parser<'_> {
         Ok(ExprKind::Case { whens, else_ })
     }
 
-    /// `row_number(` の続き
+    /// The rest after `row_number(`
     fn row_number(&mut self) -> Result<ExprKind> {
         self.expect_sym(")")?;
         self.expect("over")?;

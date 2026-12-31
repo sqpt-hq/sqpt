@@ -1,4 +1,4 @@
-//! `duckdb` コマンドで DuckDB のファイルを開く
+//! Opens a DuckDB file with the `duckdb` command
 
 use crate::session::{Database, Existing, Row, Session, text};
 use sqpt_core::emit::Emitter;
@@ -8,10 +8,10 @@ use std::io::ErrorKind;
 use std::path::Path;
 use std::process::Command;
 
-/// 結果を変える不具合のある最適化（README の「DuckDB bugs」）
+/// Optimizers with bugs that change results (see "DuckDB bugs" in the README)
 const FAULTY_OPTIMIZERS: [&str; 3] = ["statistics_propagation", "common_subplan", "outer_join_simplification"];
 
-/// 出力した SQL や、作ったビューを、ほかのツールで使う人への注意
+/// A note for people who use the generated SQL or the created views in other tools
 pub fn optimizer_note() -> String {
     format!(
         "note: DuckDB 2.0.1 has bugs that change the results of correct SQL. To avoid them, run this first in connections that run the generated SQL or read the views:\n  \
@@ -29,20 +29,20 @@ pub struct DuckDb {
 impl DuckDb {
     pub fn open(database: &OsStr, readonly: bool) -> Result<DuckDb, String> {
         let place = Path::new(database).display().to_string();
-        // `duckdb` は、ないファイルを黙って作る。書き間違いに気付けるようにする
+        // `duckdb` silently creates a missing file, so check first to catch typos
         let path = std::fs::canonicalize(database).map_err(|e| match e.kind() {
             ErrorKind::NotFound => format!("database {place} does not exist"),
             _ => format!("database {place}: {e}"),
         })?;
         let mut command = Command::new("duckdb");
-        // 利用者の設定ファイルや、AI 向けの表示の設定に左右されないようにする
+        // Do not depend on the user's configuration file or on output settings for AI agents
         command.env("DUCKDB_AGENT_MODE", "0").args(["-no-init", "-batch", "-bail", "-json"]);
         if readonly {
             command.arg("-readonly");
         }
         let session = Session::start("duckdb", ".print", "https://duckdb.org/install/", command.arg(path))?;
         let mut db = DuckDb { session, place };
-        // 古い版にない名前を渡すとエラーになるので、あるものだけを切る
+        // Unknown names are an error in older versions, so turn off only those that exist
         let names = FAULTY_OPTIMIZERS.map(text).join(", ");
         let found = db.rows(&format!("select name from duckdb_optimizers() where name in ({names})"))?;
         let found: Vec<_> = found.iter().filter_map(|r| r["name"].as_str()).collect();
@@ -96,7 +96,7 @@ impl Database for DuckDb {
             })
             .collect())
     }
-    /// ビューとテーブルの間は、置き換えでは変えられない
+    /// Replacing cannot turn a view into a table or a table into a view
     fn drop_outdated(&mut self, sql: &Emitter, old: &[Existing]) -> Result<(), String> {
         for e in old {
             if (e.kind == "table") != sql.p.rels[e.model].is_materialized() {

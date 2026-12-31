@@ -1,15 +1,15 @@
-//! SQL の方言ごとのアダプタ。
+//! One adapter for each SQL dialect.
 //!
-//! アダプタの役割は、その意味を各方言の SQL で正確に再現すること。
-//! 再現できない構文は `check` でエラーにする。前提にしている意味は次のとおり。
+//! An adapter must reproduce the semantics below exactly in the SQL of its dialect.
+//! Syntax that it cannot reproduce is an error in `check`. The assumed semantics are:
 //!
-//! - 割り算と avg の結果は浮動小数。整数同士でも切り捨てない
-//! - int と decimal の足し算、引き算、掛け算、合計には誤差がない（桁あふれは実行時エラー）。
-//!   decimal 同士の積だけは丸める方言があり、`product_scale` で証明器に伝える
-//! - `1.5` のような定数は decimal
-//! - 名前の大文字と小文字は区別しない（実テーブルの名前だけは、書いたとおりに渡す）
+//! - Divisions and avg return floating point. Dividing two integers does not truncate
+//! - Additions, subtractions, products and sums of int and decimal are exact (overflow is a runtime error).
+//!   Some dialects round the product of two decimals. `product_scale` tells this to the prover
+//! - Constants such as `1.5` are decimal
+//! - Names are case-insensitive (only the names of tables in the database are passed on as written)
 //!
-//! 新しい方言は `Dialect` を実装し、`ALL` に加える。
+//! To add a dialect, implement `Dialect` and add it to `ALL`.
 
 use crate::ir::*;
 use sqpt_syntax::ast::{BinOp, Type};
@@ -18,20 +18,20 @@ use sqpt_syntax::{Dec, Diagnostic};
 pub trait Dialect: Sync {
     fn name(&self) -> &'static str;
 
-    /// 実際のデータベースで動かして、証明器の意味と一致することを確かめたか
+    /// Whether it was run on a real database and matched the semantics of the prover
     fn verified(&self) -> bool;
 
-    /// 出力先を指定しないとき、ビューが作られるスキーマ
+    /// The schema where views are created if none is given
     fn default_schema(&self) -> Option<&'static str> {
         None
     }
 
-    /// ビューの出力先のスキーマの指定が必須か
+    /// Whether a schema for the views must be given
     fn requires_schema(&self) -> bool {
         false
     }
 
-    /// 名前。必要なら引用符を付ける
+    /// A name, quoted if necessary
     fn ident(&self, name: &str) -> String {
         if needs_quote(name) {
             format!("\"{}\"", name.to_ascii_lowercase())
@@ -44,61 +44,61 @@ pub trait Dialect: Sync {
         format!("'{}'", s.replace('\'', "''"))
     }
 
-    /// 誤差のない小数の定数
+    /// An exact decimal constant
     fn decimal(&self, v: Dec) -> String {
         if v.is_int() { format!("{v}.0") } else { v.to_string() }
     }
 
-    /// 重複を除く `union` の書き方
+    /// How to write the `union` that removes duplicates
     fn union_distinct(&self) -> &'static str {
         "union"
     }
 
-    /// `union` でつなぐ、NULL だけの列
+    /// A column of a union that is only NULL
     fn null(&self, _: Type) -> String {
         "null".into()
     }
 
-    /// 割り算と avg を浮動小数にするために変換する型。None なら変換しなくても浮動小数になる
+    /// The type that makes divisions and avg floating point. None if they are floating point without a cast
     fn float_type(&self) -> Option<&'static str>;
 
-    /// bool の min / max が使えないときの代わりの関数
+    /// Functions to use where min / max do not accept bool
     fn bool_min_max(&self) -> Option<(&'static str, &'static str)> {
         None
     }
 
-    /// decimal 同士の積が小数何桁に丸められうるか。None なら誤差がない
+    /// The number of decimal places to which the product of two decimals may be rounded. None if it is exact
     fn product_scale(&self) -> Option<u32> {
         None
     }
 
-    /// decimal の定数に書ける小数の桁数
+    /// The number of decimal places allowed in a decimal constant
     fn max_scale(&self) -> u32 {
         18
     }
 
-    /// 表の名前の長さの上限（バイト）。超えた分を黙って切り詰める方言では、別のモデルと同じ名前になりうる
+    /// The maximum length of a table name in bytes. Dialects that silently cut longer names could give two models the same name
     fn max_name(&self) -> usize {
         usize::MAX
     }
 
-    /// SELECT の結果をテーブルに保存する文。すでにあれば置き換える
+    /// A statement that saves the result of a SELECT as a table, replacing an existing one
     fn create_table(&self, name: &str, select: &str) -> String {
         format!("create or replace table {name} as\n{select};\n")
     }
 
-    /// 列の型が宣言と違うときに行を返す SQL。`table` は実テーブルの名前、`from` はその SQL での表記
+    /// SQL that returns rows if a column does not have the declared type. `table` is the name of the table, `from` is how the SQL refers to it
     fn type_test(&self, table: &[String], from: &str, column: &str, ty: Type) -> String;
 }
 
-/// 使える方言。先頭が既定
+/// The available dialects. The first one is the default
 pub const ALL: [&dyn Dialect; 4] = [&DuckDb, &Postgres, &BigQuery, &Snowflake];
 
 pub fn find(name: &str) -> Option<&'static dyn Dialect> {
     ALL.into_iter().find(|d| d.name() == name)
 }
 
-/// どれかの方言で、引用符なしでは名前に使えない単語。引用符が不要な方言で付けても害はない
+/// Words that need quotes as names in at least one dialect. Quoting them in the other dialects does no harm
 const RESERVED: &str = " unique trailing to summarize some returning primary placing pivot_wider pivot array variadic initially default \
 unpivot desc null analyse column fetch pivot_longer both collate constraint do foreign create cast describe check leading asymmetric \
 asc for deferrable symmetric references only show analyze into lambda tuple unpack tablesample verbose struct similar semi overlaps \
@@ -181,7 +181,7 @@ impl Dialect for Postgres {
         Some("public")
     }
     fn create_table(&self, name: &str, select: &str) -> String {
-        // PostgreSQL に create or replace table はない。ほかのビューが参照していれば、cascade で消さずにエラーにする
+        // PostgreSQL has no create or replace table. If other views read the table, fail instead of dropping them with cascade
         format!("begin;\ndrop table if exists {name};\ncreate table {name} as\n{select};\ncommit;\n")
     }
     fn float_type(&self) -> Option<&'static str> {
@@ -193,7 +193,7 @@ impl Dialect for Postgres {
     fn bool_min_max(&self) -> Option<(&'static str, &'static str)> {
         Some(("bool_and", "bool_or"))
     }
-    /// 型のない NULL を2つつなぐと text になり、3つ目の数値とつなげない
+    /// Combining two untyped NULLs gives text, which then cannot be combined with a number in the third SELECT
     fn null(&self, ty: Type) -> String {
         let name = match ty {
             Type::Int => "integer",
@@ -216,7 +216,7 @@ impl Dialect for Postgres {
         };
         let mut ok = format!("pg_typeof({c})::text in ({})", one_of(names));
         if ty == Type::Decimal {
-            // numeric には NaN と無限大も入る。範囲の証明はこれらがないことを前提にしている
+            // numeric can also be NaN or infinity. Proofs about ranges assume that these do not occur
             ok += &format!(" and ({c} is null or {c}::text not in ('NaN', 'Infinity', '-Infinity'))");
         }
         format!("select pg_typeof({c})::text as actual_type, {c} as actual_value from {from} where not ({ok}) limit 1")
@@ -235,12 +235,12 @@ impl Dialect for BigQuery {
     fn verified(&self) -> bool {
         false
     }
-    /// ビューの中の参照には、データセットの名前が必須
+    /// References inside a view need the dataset name
     fn requires_schema(&self) -> bool {
         true
     }
     fn ident(&self, name: &str) -> String {
-        // 表の名前は大文字と小文字が区別されるので、変えない
+        // Table names are case-sensitive, so keep them as they are
         if needs_quote(name) { format!("`{name}`") } else { name.into() }
     }
     fn string(&self, s: &str) -> String {
@@ -251,14 +251,14 @@ impl Dialect for BigQuery {
             .replace('\r', "\\r");
         format!("'{s}'")
     }
-    /// `1.5` と書くと浮動小数になる
+    /// `1.5` would be floating point
     fn decimal(&self, v: Dec) -> String {
         format!("numeric '{v}'")
     }
     fn float_type(&self) -> Option<&'static str> {
         Some("float64")
     }
-    /// NUMERIC の小数は9桁まで
+    /// NUMERIC has at most 9 decimal places
     fn product_scale(&self) -> Option<u32> {
         Some(9)
     }
@@ -296,7 +296,7 @@ impl Dialect for Snowflake {
     fn default_schema(&self) -> Option<&'static str> {
         Some("public")
     }
-    /// 引用符のない名前は大文字として扱われるので、引用符を付けるときは大文字に揃える
+    /// Unquoted names become upper case, so quoted names use upper case too
     fn ident(&self, name: &str) -> String {
         if needs_quote(name) {
             format!("\"{}\"", name.to_ascii_uppercase())
@@ -313,7 +313,7 @@ impl Dialect for Snowflake {
     fn bool_min_max(&self) -> Option<(&'static str, &'static str)> {
         Some(("booland_agg", "boolor_agg"))
     }
-    /// 積の小数は、両辺の桁数の和か12桁の小さい方（どちらかが12桁を超えていれば、その桁数）
+    /// A product has the sum of both scales or 12 decimal places, whichever is smaller (or the larger scale, if one is over 12)
     fn product_scale(&self) -> Option<u32> {
         Some(12)
     }
@@ -332,7 +332,7 @@ impl Dialect for Snowflake {
     }
 }
 
-/// この方言で、証明と同じ意味の SQL を出力できるか
+/// Whether this dialect can express SQL with the same meaning as the proofs
 pub fn check(p: &Program, d: &dyn Dialect, schema: Option<&str>) -> Vec<Diagnostic> {
     let mut errors = vec![];
     let target = schema.or(d.default_schema());
@@ -378,7 +378,7 @@ pub fn check(p: &Program, d: &dyn Dialect, schema: Option<&str>) -> Vec<Diagnost
                 }
             }
             _ => {
-                // union なら、つなぐ SELECT のほうで調べる
+                // For a union, the SELECTs in it are checked instead
                 let Some(query) = rel.query() else { continue };
                 exprs.extend(query.tables.iter().filter_map(|t| t.on.as_ref()));
                 exprs.extend(query.items.iter().chain(&query.where_).chain(&query.group_by).chain(&query.having));
@@ -410,7 +410,7 @@ fn problems(e: &Expr, d: &dyn Dialect) -> Vec<String> {
     v
 }
 
-/// 契約が守られていても、この方言では計算結果が変わりうる場所
+/// Places where the results may differ in this dialect even though the contracts hold
 pub fn warnings(p: &Program, d: &dyn Dialect) -> Vec<Diagnostic> {
     let Some(scale) = d.product_scale() else { return vec![] };
     let mut out = vec![];
@@ -447,7 +447,7 @@ pub fn warnings(p: &Program, d: &dyn Dialect) -> Vec<Diagnostic> {
     out
 }
 
-/// decimal 同士の積を含むか
+/// Whether it contains a product of two decimals
 fn rounded_product(e: &Expr, ty: &impl Fn(usize, usize) -> Type) -> bool {
     let decimal = |x: &Expr| x.ty(ty) == Some(Type::Decimal);
     matches!(e, Expr::Bin(BinOp::Mul, a, b) if decimal(a) && decimal(b)) || e.children().into_iter().any(|c| rounded_product(c, ty))

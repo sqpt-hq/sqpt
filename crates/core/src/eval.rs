@@ -1,5 +1,5 @@
-//! 小さなデータでクエリを実行する評価器。反例探索とランダム試験に使う。
-//! DuckDB と結果が合うことは、ランダム試験で確かめる。
+//! An evaluator that runs queries on small data, for the counterexample search and the random tests.
+//! The random tests check that its results match DuckDB.
 
 use crate::ir::*;
 use sqpt_syntax::ast::{AggFunc, BinOp, JoinKind};
@@ -38,7 +38,7 @@ pub enum Value {
     Bool(bool),
 }
 
-// `coalesce(浮動小数, 1.0)` のように、浮動小数の列に小数の値が混ざることがある。同じ数なら等しいとみなす
+// A floating-point column can contain decimals, as in `coalesce(float, 1.0)`. Equal numbers are treated as equal
 impl PartialEq for Value {
     fn eq(&self, o: &Value) -> bool {
         match (self, o) {
@@ -79,13 +79,13 @@ impl fmt::Display for Value {
 }
 
 pub type Row = Vec<Value>;
-/// 表ごとの行。まだ計算していない表は None
+/// The rows of each table. None if it is not calculated yet
 pub type Db = Vec<Option<Vec<Row>>>;
 
-/// 結合の途中の行数の上限。結合を重ねると行が膨らみ、時間がかかりすぎる
+/// The limit on rows during joins. Many joins can multiply the rows and take too long
 const MAX_ROWS: usize = 2000;
 
-/// 桁あふれ、0除算、行の増えすぎ。このデータでの評価をあきらめる
+/// Overflow, division by zero or too many rows. Gives up on this data
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GiveUp;
 type R<T> = Result<T, GiveUp>;
@@ -170,10 +170,10 @@ fn arith(op: BinOp, a: Value, b: Value) -> R<Value> {
     })))
 }
 
-/// 積を丸める桁と丸め方。None なら誤差なし
+/// The scale and the mode for rounding products. None means exact
 pub type Rounding = Option<(u32, Round)>;
 
-/// 評価する場所。`group` があれば集計関数をその行の集まりで計算する
+/// Where to evaluate. With `group`, aggregates are calculated over those rows
 struct Env<'a> {
     rounding: Rounding,
     row: &'a [&'a Row],
@@ -289,7 +289,7 @@ fn eval(e: &Expr, env: &Env) -> R<Value> {
     })
 }
 
-/// 行ごとの番号。並び順が同点なら、先にある行を先にする
+/// The number of each row. In a tie, the earlier row comes first
 fn row_numbers(partition: &[Expr], order: &[Order], rows: &[Vec<&Row>], rounding: Rounding) -> R<Vec<i64>> {
     let mut groups: HashMap<Row, Vec<(Row, usize)>> = HashMap::new();
     for (i, row) in rows.iter().enumerate() {
@@ -325,7 +325,7 @@ fn row_numbers(partition: &[Expr], order: &[Order], rows: &[Vec<&Row>], rounding
     Ok(out)
 }
 
-/// CTE / モデルを1つ計算する
+/// Calculates one CTE or model
 fn run(p: &Program, db: &Db, q: &Query, rounding: Rounding) -> R<Vec<Row>> {
     let nulls: Vec<Row> = q.tables.iter().map(|t| vec![Value::Null; p.rels[t.rel].cols.len()]).collect();
     let mut rows: Vec<Vec<&Row>> = vec![vec![]];
@@ -454,7 +454,7 @@ fn run(p: &Program, db: &Db, q: &Query, rounding: Rounding) -> R<Vec<Row>> {
     Ok(out)
 }
 
-/// source のデータから `rels`（依存順）を計算する
+/// Calculates `rels`, in dependency order, from the data of the sources
 pub fn compute(p: &Program, db: &mut Db, rels: &[RelId], rounding: Rounding) -> R<()> {
     for r in rels {
         if let Some(q) = p.rels[*r].query() {
@@ -478,7 +478,7 @@ pub fn compute(p: &Program, db: &mut Db, rels: &[RelId], rounding: Rounding) -> 
     Ok(())
 }
 
-/// 列の合計。NULL でない値がなければ NULL
+/// The sum of a column. NULL if it has no value other than NULL
 pub fn total(db: &Db, r: RelId, c: usize) -> R<Value> {
     let rows = db[r].as_ref().expect("already calculated");
     rows.iter()
@@ -489,7 +489,7 @@ pub fn total(db: &Db, r: RelId, c: usize) -> R<Value> {
         .unwrap_or(Ok(Value::Null))
 }
 
-/// source の check に違反する行がないか。CHECK 制約と同じく、NULL は合格
+/// Whether no row violates the checks of the source. Like a CHECK constraint, NULL passes
 pub fn check_holds(db: &Db, r: RelId, check: &Expr) -> R<bool> {
     for row in db[r].as_ref().expect("already calculated") {
         if as_bool(eval(
@@ -507,7 +507,7 @@ pub fn check_holds(db: &Db, r: RelId, check: &Expr) -> R<bool> {
     Ok(true)
 }
 
-/// 定数だけの条件の値。計算できなければ外側の None
+/// The value of a condition that has only constants. The outer None means it cannot be calculated
 pub fn constant_truth(e: &Expr) -> Option<Option<bool>> {
     let env = Env {
         rounding: None,
@@ -517,7 +517,7 @@ pub fn constant_truth(e: &Expr) -> Option<Option<bool>> {
     eval(e, &env).ok().map(as_bool)
 }
 
-/// 定数同士の比較
+/// Compares two constants
 pub fn compare_constants(op: BinOp, a: &Expr, b: &Expr) -> Option<bool> {
     let env = Env {
         rounding: None,
@@ -527,7 +527,7 @@ pub fn compare_constants(op: BinOp, a: &Expr, b: &Expr) -> Option<bool> {
     cmp_op(op, &eval(a, &env).ok()?, &eval(b, &env).ok()?)
 }
 
-/// 契約がこのデータで成り立つか
+/// Whether a contract holds on this data
 pub fn holds(db: &Db, r: RelId, kind: &ClaimKind) -> R<bool> {
     let rows = db[r].as_ref().expect("already calculated");
     Ok(match kind {

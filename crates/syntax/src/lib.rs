@@ -1,6 +1,6 @@
-//! 字句解析、構文解析、位置情報付きの構文木。
+//! The lexer, the parser and the syntax tree with positions.
 //!
-//! 対応する構文だけを受け付け、それ以外は必ずエラーにする。
+//! Only supported syntax is accepted. Anything else is always an error.
 
 pub mod ast;
 mod dec;
@@ -10,14 +10,14 @@ mod parser;
 pub use dec::{Dec, Round};
 pub use parser::parse;
 
-/// 1つのソースファイル。
+/// One source file.
 #[derive(Debug, Clone)]
 pub struct SourceFile {
     pub name: String,
     pub text: String,
 }
 
-/// ファイル内の範囲（バイト位置）。
+/// A range in a file, in bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Span {
     pub file: usize,
@@ -35,7 +35,7 @@ impl Span {
     }
 }
 
-/// 利用者に見せるエラー。
+/// An error to show to the user.
 #[derive(Debug, Clone)]
 pub struct Diagnostic {
     pub span: Span,

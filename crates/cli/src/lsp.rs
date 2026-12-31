@@ -1,7 +1,7 @@
-//! エディタ用のサーバー（Language Server Protocol）。標準入出力で JSON-RPC をやり取りする。
+//! The editor server (Language Server Protocol). Exchanges JSON-RPC messages on standard input and output.
 //!
-//! 受信は主スレッド、証明は別スレッドで行う。入力が落ち着いてから証明するので、打鍵を待たせない。
-//! 定義への移動とカーソルを合わせたときの表示は、最後に解析できた結果のうち、今の文字と一致するファイルだけに使う。
+//! The main thread receives messages and another thread runs the proofs. Proofs start once typing stops, so they never block it.
+//! Go to definition and hover use the last result that could be parsed, and only for files whose text has not changed since then.
 
 use crate::report::{self, Finding};
 use crate::{compile, walk};
@@ -18,10 +18,10 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-/// 最後の入力から証明を始めるまでの時間
+/// The time from the last input to the start of a proof
 const QUIET: Duration = Duration::from_millis(200);
 
-/// 開いているファイル
+/// The open files
 #[derive(Clone)]
 struct Doc {
     uri: String,
@@ -29,25 +29,25 @@ struct Doc {
     version: Value,
 }
 
-/// 解析できたプロジェクト
+/// A project that could be parsed
 struct Analysis {
     paths: Vec<PathBuf>,
     files: Vec<SourceFile>,
     program: Program,
     proof: Proof,
-    /// 関数ごとの証明
+    /// The proof of each function
     functions: Vec<Proof>,
 }
 
 struct State {
     docs: HashMap<PathBuf, Doc>,
-    /// 別々に扱うプロジェクトのディレクトリ
+    /// The directories of the projects, which are checked separately
     projects: Vec<PathBuf>,
     dialect: &'static dyn Dialect,
-    /// 変更のたびに増やす。証明の途中で変わったら、結果を捨てる
+    /// Increases on each change. If it changes during a proof, the result is discarded
     generation: u64,
     analyses: BTreeMap<PathBuf, Analysis>,
-    /// 問題を表示しているファイル
+    /// The files for which problems are shown
     published: BTreeSet<PathBuf>,
 }
 
@@ -104,7 +104,7 @@ pub fn main() -> ExitCode {
                 Err((-32601, format!("`{method}` is not supported")))
             }
         };
-        // id のないものは通知なので、返事をしない
+        // A message without an id is a notification, so it gets no reply
         if let Some(id) = message.get("id").filter(|_| message.get("method").is_some()) {
             send(&match reply {
                 Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
@@ -114,7 +114,7 @@ pub fn main() -> ExitCode {
     }
 }
 
-// ---------------------------------------------------------------- 通信
+// ---------------------------------------------------------------- Messages
 
 fn read(input: &mut impl BufRead) -> io::Result<Option<Value>> {
     let bad = |m: &str| io::Error::new(io::ErrorKind::InvalidData, m.to_string());
@@ -142,7 +142,7 @@ fn read(input: &mut impl BufRead) -> io::Result<Option<Value>> {
 fn send(message: &Value) {
     let body = message.to_string();
     let mut out = io::stdout().lock();
-    // エディタが先に終了したときは、送れなくてよい
+    // Sending may fail if the editor exits first
     let _ = write!(out, "Content-Length: {}\r\n\r\n{body}", body.len()).and_then(|_| out.flush());
 }
 
@@ -150,9 +150,9 @@ fn notify(method: &str, params: Value) {
     send(&json!({ "jsonrpc": "2.0", "method": method, "params": params }));
 }
 
-// ---------------------------------------------------------------- 場所の変換
+// ---------------------------------------------------------------- Positions
 
-/// `file://` の URI をパスにする。ほかの種類（保存していないファイルなど）は None
+/// Turns a `file://` URI into a path. None for other kinds, such as unsaved files
 fn to_path(uri: &str) -> Option<PathBuf> {
     let rest = uri.strip_prefix("file://")?;
     let rest = &rest[rest.find('/')?..];
@@ -167,12 +167,12 @@ fn to_path(uri: &str) -> Option<PathBuf> {
         }
     }
     let s = String::from_utf8(bytes).ok()?;
-    // Windows の `/c:/...`
+    // `/c:/...` on Windows
     let drive = s.as_bytes().get(2) == Some(&b':');
     Some(PathBuf::from(if drive { &s[1..] } else { &s[..] }))
 }
 
-/// `.` と `..` を除く。残すと、エディタが別のファイルとみなす
+/// Removes `.` and `..`. Otherwise the editor would treat it as a different file
 fn normalize(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for c in path.components() {
@@ -203,7 +203,7 @@ fn to_uri(path: &Path) -> String {
     s
 }
 
-/// バイト位置から、行と UTF-16 での桁へ
+/// From a byte offset to a line and a UTF-16 column
 fn position(text: &str, at: usize) -> Value {
     let mut at = at.min(text.len());
     while !text.is_char_boundary(at) {
@@ -220,7 +220,7 @@ fn range(text: &str, span: Span) -> Value {
     json!({ "start": position(text, span.start), "end": position(text, span.end) })
 }
 
-/// 行と UTF-16 での桁から、バイト位置へ
+/// From a line and a UTF-16 column to a byte offset
 fn offset(text: &str, position: &Value) -> Option<usize> {
     let line = position["line"].as_u64()? as usize;
     let character = position["character"].as_u64()? as usize;
@@ -239,7 +239,7 @@ fn offset(text: &str, position: &Value) -> Option<usize> {
     Some(text.len())
 }
 
-// ---------------------------------------------------------------- 受信
+// ---------------------------------------------------------------- Receiving
 
 fn initialize(s: &mut State, params: &Value) -> Result<Value, (i32, String)> {
     let mut roots: Vec<PathBuf> = params["workspaceFolders"]
@@ -266,7 +266,7 @@ fn initialize(s: &mut State, params: &Value) -> Result<Value, (i32, String)> {
     } else {
         for root in &roots {
             for name in &listed {
-                // `examples/*` は、すぐ下のディレクトリをそれぞれ1つのプロジェクトにする
+                // `examples/*` makes each directory directly below it a project
                 let Some(parent) = name.strip_suffix("/*").or((*name == "*").then_some("")) else {
                     s.projects.push(normalize(&root.join(name)));
                     continue;
@@ -290,7 +290,7 @@ fn initialize(s: &mut State, params: &Value) -> Result<Value, (i32, String)> {
     }))
 }
 
-/// 通知を反映する。証明し直しが必要なら true
+/// Applies a notification. True if the proofs must run again
 fn notified(s: &mut State, method: &str, params: &Value) -> bool {
     let doc = &params["textDocument"];
     let path = doc["uri"].as_str().and_then(to_path);
@@ -306,7 +306,7 @@ fn notified(s: &mut State, method: &str, params: &Value) -> bool {
             );
         }
         ("textDocument/didChange", Some(path)) => {
-            // 全文で受け取ると宣言してある
+            // The server asked to receive the whole text
             let text = params["contentChanges"].as_array().and_then(|c| c.last()?["text"].as_str());
             let (Some(d), Some(text)) = (s.docs.get_mut(&path), text) else {
                 return false;
@@ -324,7 +324,7 @@ fn notified(s: &mut State, method: &str, params: &Value) -> bool {
     true
 }
 
-// ---------------------------------------------------------------- 証明
+// ---------------------------------------------------------------- Proofs
 
 fn work(state: Shared, changes: Receiver<()>) {
     while changes.recv().is_ok() {
@@ -345,7 +345,7 @@ fn work(state: Shared, changes: Receiver<()>) {
     }
 }
 
-/// このファイルが入るプロジェクト。どれにも入らなければ、そのファイルのディレクトリ
+/// The project of this file. If it is in none, the directory of the file
 fn projects(projects: &[PathBuf], docs: &HashMap<PathBuf, Doc>) -> BTreeSet<PathBuf> {
     let mut all: BTreeSet<PathBuf> = projects.iter().cloned().collect();
     for d in docs.keys() {
@@ -356,7 +356,7 @@ fn projects(projects: &[PathBuf], docs: &HashMap<PathBuf, Doc>) -> BTreeSet<Path
     all
 }
 
-/// `check ディレクトリ` と同じファイル。開いているものは、保存前の文字を使う
+/// The same files as `check directory`. Open files use their unsaved text
 fn load(dir: &Path, docs: &HashMap<PathBuf, Doc>) -> io::Result<(Vec<PathBuf>, Vec<SourceFile>)> {
     let mut paths = vec![];
     walk(dir, &mut paths)?;
@@ -382,7 +382,7 @@ fn load(dir: &Path, docs: &HashMap<PathBuf, Doc>) -> io::Result<(Vec<PathBuf>, V
     Ok((paths, files))
 }
 
-/// CLI の `check` と同じ順に調べ、同じところで止める
+/// Checks in the same order as `check` in the CLI, and stops at the same points
 fn check(files: &[SourceFile], d: &'static dyn Dialect) -> (Vec<Finding>, Option<(Program, Proof)>) {
     let error = |d| Finding::new("error", d);
     let program = match compile(files) {
@@ -456,12 +456,12 @@ fn refresh(state: &Shared) {
     }
     let mut s = lock(state);
     if s.generation != generation {
-        // 途中で変わった。次の証明に任せる
+        // Something changed during the proof. Leave it to the next one
         return;
     }
     s.analyses.retain(|d, _| dirs.contains(d));
     s.analyses.extend(analyses);
-    // 直ったファイルには、空の一覧を送って表示を消す
+    // Send an empty list for files that are now fine, to clear their problems
     let now: BTreeSet<PathBuf> = all.keys().cloned().chain(docs.keys().cloned()).collect();
     let before = std::mem::replace(&mut s.published, all.keys().cloned().collect());
     for path in now.union(&before) {
@@ -514,13 +514,13 @@ fn to_lsp(f: &Finding, paths: &[PathBuf], files: &[SourceFile], docs: &HashMap<P
     })
 }
 
-// ---------------------------------------------------------------- カーソルの位置
+// ---------------------------------------------------------------- At the cursor
 
-/// カーソルの下にあるもの
+/// What is under the cursor
 enum Target {
     Rel(RelId, Span),
     Claim(RelId, usize),
-    /// 関数の名前か呼び出し
+    /// A function name or call
     Function(usize, Span),
     FunctionClaim(usize, usize),
 }
@@ -529,7 +529,7 @@ fn contains(span: Span, file: usize, at: usize) -> bool {
     span.file == file && span.start <= at && at <= span.end
 }
 
-/// 今の文字が、解析したときと同じか
+/// Whether the text is still the same as when it was parsed
 fn fresh(s: &State, a: &Analysis, file: usize) -> bool {
     s.docs.get(&a.paths[file]).is_none_or(|d| d.text == a.files[file].text)
 }
@@ -578,7 +578,7 @@ fn target<'a>(s: &'a State, params: &Value) -> Option<(&'a Analysis, usize, Targ
         let Some(n) = rel.claims.iter().position(|c| contains(c.span, file, at)) else {
             continue;
         };
-        // `sum(orders.amount)` の orders
+        // The orders in `sum(orders.amount)`
         let w = word(text, at);
         if let ClaimKind::SumEq(_, t, _) = rel.claims[n].kind
             && text[w.start..w.end].eq_ignore_ascii_case(&p.rels[t].name)
@@ -697,7 +697,7 @@ mod tests {
         let p = position(text, b);
         assert_eq!(p, json!({ "line": 1, "character": 3 }));
         assert_eq!(offset(text, &p), Some(b));
-        // 行の長さを超えた桁は、行末にする
+        // A column past the end of the line means the end of the line
         assert_eq!(offset(text, &json!({ "line": 0, "character": 99 })), Some(1));
         assert_eq!(offset(text, &json!({ "line": 9, "character": 0 })), None);
     }
@@ -711,7 +711,7 @@ mod tests {
         assert_eq!(to_path("untitled:Untitled-1"), None);
     }
 
-    /// 書きかけの内容でも、落ちたり長く待たせたりしない
+    /// Unfinished text must not crash the server or take a long time
     #[test]
     fn half_written_files() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
@@ -724,7 +724,7 @@ mod tests {
                     let text = std::fs::read_to_string(path).unwrap();
                     let ends = text.char_indices().map(|(i, _)| i);
                     let mut cases: Vec<String> = ends.clone().map(|i| text[..i].to_string()).collect();
-                    // 単語を1つ抜く
+                    // Remove one word
                     let starts = ends.filter(|i| word(&text, *i).start == *i && word(&text, *i).end > *i);
                     cases.extend(starts.map(|i| format!("{}{}", &text[..i], &text[word(&text, i).end..])));
                     for text in cases {

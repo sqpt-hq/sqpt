@@ -1,11 +1,11 @@
-//! 反例探索。前提を満たす小さなデータを作り、契約が破れるものを探す。
+//! The counterexample search. Creates small data that satisfies the assumptions and looks for a violated contract.
 
 use crate::eval::{Db, GiveUp, Row, Value, check_holds, compute, holds, total};
 use crate::ir::*;
 use sqpt_syntax::Dec;
 use sqpt_syntax::ast::Type;
 
-/// 再現できる乱数（splitmix64）
+/// Reproducible random numbers (splitmix64)
 #[derive(Debug, Clone)]
 pub struct Rng(u64);
 
@@ -31,7 +31,7 @@ impl Rng {
     }
 }
 
-/// 型ごとの値の候補。クエリや契約に出てくる定数と、その前後を含む
+/// Candidate values for each type, including the constants in the queries and contracts and the values next to them
 pub struct Pool {
     ints: Vec<Value>,
     decimals: Vec<Value>,
@@ -101,7 +101,7 @@ impl Pool {
             Type::Date => &self.dates,
             Type::Bool => return Value::Bool(rng.chance(50)),
         };
-        // 結合が当たりやすいように、先頭の少数の値を多めに使う
+        // Use the first few values more often, so that joins find matches
         if rng.chance(60) {
             v[rng.below(v.len().min(2))].clone()
         } else {
@@ -110,7 +110,7 @@ impl Pool {
     }
 }
 
-/// source の宣言を満たすか
+/// Whether the data satisfies the declarations of the source
 fn valid_source(db: &Db, p: &Program, r: RelId) -> Result<bool, GiveUp> {
     let RelKind::Source {
         grain, not_null, checks, ..
@@ -131,7 +131,7 @@ fn valid_source(db: &Db, p: &Program, r: RelId) -> Result<bool, GiveUp> {
     grain.as_ref().map_or(Ok(true), |g| holds(db, r, &ClaimKind::Grain(g.clone())))
 }
 
-/// 宣言を満たす source のデータをランダムに作る
+/// Creates random source data that satisfies the declarations
 pub fn random_sources(p: &Program, rels: &[RelId], pool: &Pool, max_rows: usize, rng: &mut Rng) -> Db {
     let mut db: Db = vec![None; p.rels.len()];
     for &r in rels {
@@ -157,7 +157,7 @@ pub fn random_sources(p: &Program, rels: &[RelId], pool: &Pool, max_rows: usize,
     db
 }
 
-/// 上流の `tested` の契約が、このデータですべて成り立つか
+/// Whether all upstream `tested` contracts hold on this data
 pub fn assumptions_hold(p: &Program, db: &Db, rels: &[RelId], target: RelId) -> Result<bool, GiveUp> {
     for &r in rels.iter().filter(|r| **r != target) {
         for c in p.rels[r].claims.iter().filter(|c| c.tested.is_some()) {
@@ -173,11 +173,11 @@ pub fn assumptions_hold(p: &Program, db: &Db, rels: &[RelId], target: RelId) -> 
 pub struct Counterexample {
     pub sources: Vec<(RelId, Vec<Row>)>,
     pub output: Vec<Row>,
-    /// 合計の契約なら、(出力の合計, 参照元の合計)
+    /// For a contract on totals, (total of the output, total of the source)
     pub sums: Option<(Value, Value)>,
 }
 
-/// 契約 `kind` を破る小さなデータを探す
+/// Looks for small data that violates the contract `kind`
 pub fn counterexample(p: &Program, r: RelId, kind: &ClaimKind) -> Option<Counterexample> {
     let mut rels = p.upstream(r);
     if let ClaimKind::SumEq(_, t, _) = kind {
@@ -217,7 +217,7 @@ pub fn counterexample(p: &Program, r: RelId, kind: &ClaimKind) -> Option<Counter
     None
 }
 
-/// 行を減らし、値を単純にして、読みやすい反例にする
+/// Removes rows and simplifies values to get a readable counterexample
 fn shrink(mut src: Db, pool: &Pool, p: &Program, breaks: &dyn Fn(&Db) -> Option<Db>) -> Db {
     loop {
         let mut changed = false;

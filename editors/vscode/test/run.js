@@ -1,5 +1,5 @@
-// 手元の VS Code を、普段の設定や拡張機能と分けて起動し、suite.js を動かす。
-// 先に cargo build を実行しておく。
+// Starts the local VS Code, separate from the usual settings and extensions, and runs suite.js.
+// Run cargo build first.
 const { spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");

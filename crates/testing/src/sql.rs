@@ -1,4 +1,4 @@
-//! どのデータベースでも使う、表の作成とデータの投入。
+//! Creating tables and inserting data, for any database.
 
 use sqpt_core::emit::Emitter;
 use sqpt_core::eval::{Db, Value};
@@ -9,7 +9,7 @@ fn is_source(rel: &Rel) -> bool {
     matches!(rel.kind, RelKind::Source { .. })
 }
 
-/// source の実テーブルと、モデルのビューやテーブルを作る
+/// Creates the tables of the sources, and the views and tables of the models
 pub fn create_tables(e: &Emitter) -> String {
     let mut sql = String::new();
     for (r, rel) in e.p.rels.iter().enumerate() {
@@ -38,13 +38,13 @@ pub fn create_tables(e: &Emitter) -> String {
     sql + &create_models(e)
 }
 
-/// モデルのビューとテーブルを作り直す
+/// Creates the views and tables of the models again
 fn create_models(e: &Emitter) -> String {
     let mut sql = String::new();
     let models: Vec<_> = (0..e.p.rels.len())
         .filter(|r| matches!(e.p.rels[*r].kind, RelKind::Model { .. }))
         .collect();
-    // PostgreSQL では、参照しているビューがあるとテーブルを消せないので、先にすべて消す
+    // PostgreSQL cannot drop a table that a view reads, so drop everything first
     for r in &models {
         let (kind, name) = (if e.p.rels[*r].is_materialized() { "table" } else { "view" }, e.physical(*r));
         sql += &format!("drop {kind} if exists {name} cascade;\n");
@@ -55,7 +55,7 @@ fn create_models(e: &Emitter) -> String {
     sql
 }
 
-/// source の行を入れ替える
+/// Replaces the rows of the sources
 pub fn insert_rows(e: &Emitter, db: &Db) -> String {
     let literal = |v: &Value| match v {
         Value::Null => "null".into(),
@@ -78,14 +78,14 @@ pub fn insert_rows(e: &Emitter, db: &Db) -> String {
             sql += &format!("insert into {t} values {};", v.join(", "));
         }
     }
-    // テーブルは作ったときのデータのままなので、作り直す
+    // Tables keep the data from when they were created, so create them again
     if e.p.rels.iter().any(Rel::is_materialized) {
         sql += &format!("\n{}", create_models(e));
     }
     sql
 }
 
-/// 表ごとに、それを持つモデル（CTE でなければ自分）
+/// For each table, the model that owns it (itself unless it is a CTE)
 pub fn owners(p: &Program) -> Vec<RelId> {
     let mut owner: Vec<RelId> = (0..p.rels.len()).collect();
     for (r, rel) in p.rels.iter().enumerate() {

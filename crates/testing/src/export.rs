@@ -1,4 +1,4 @@
-//! PostgreSQL で照合するための SQL と期待値を、1行1件の JSON で出力する。
+//! Writes SQL and expected results to compare on PostgreSQL, as one JSON object per line.
 
 use crate::sql::{create_tables, insert_rows, owners};
 use crate::{case, dataset};
@@ -48,7 +48,7 @@ pub fn postgres(count: u64, seed: u64) -> bool {
         let mut data = vec![];
         for _ in 0..2 {
             let Some(db) = dataset(&p, &pool, &mut rng, None) else { continue };
-            // [SQL, 期待する行]。契約のテストは、合格なら空の配列、不合格なら true（1行以上）
+            // [SQL, expected rows]. For the test of a contract, an empty array if it passes, and true (at least one row) if it fails
             let mut queries = vec![];
             for (r, rel) in p.rels.iter().enumerate() {
                 for sql in e.source_tests(r).into_iter().map(|t| t.sql) {
@@ -70,7 +70,7 @@ pub fn postgres(count: u64, seed: u64) -> bool {
                         .collect();
                     let rows = rows.join(",");
                     queries.push(format!("[{},[{rows}]]", select(&e.physical(r))));
-                    // `sqpt show` が使う、ビューを使わない計算
+                    // The calculation without views that `sqpt show` uses
                     if rng.chance(20) {
                         queries.push(format!("[{},[{rows}]]", select(&format!("(\n{}\n) as t", e.calculation_sql(r)))));
                     }

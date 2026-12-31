@@ -1,30 +1,30 @@
-//! 名前と型を解決した後の表現。位置情報は契約だけが持つ。
+//! The program after names and types are resolved. Only contracts keep their positions.
 
 use sqpt_syntax::ast::{AggFunc, BinOp, JoinKind, Type};
 use sqpt_syntax::{Dec, Span};
 
-/// `Program::rels` の番号。名前ではなく番号で区別するので、別モデルの同名 CTE と混ざらない。
+/// An index into `Program::rels`. Using indexes instead of names keeps CTEs with the same name in different models apart.
 pub type RelId = usize;
 
-/// 依存順に並んだ source / CTE / model。
+/// Sources, CTEs and models in dependency order.
 #[derive(Debug, Clone, Default)]
 pub struct Program {
     pub rels: Vec<Rel>,
     pub functions: Vec<Function>,
-    /// 関数を呼び出している場所と、`functions` の番号
+    /// Where functions are called, with the index into `functions`
     pub calls: Vec<(Span, usize)>,
-    /// 関数の契約を確かめるためのプログラム
+    /// Whether this program exists to check the contracts of a function
     pub is_function: bool,
 }
 
-/// 利用者が定義した関数。使う側では計算式に展開済み
+/// A user-defined function. Its calls are already replaced with its calculation
 #[derive(Debug, Clone)]
 pub struct Function {
     pub name: String,
     pub span: Span,
     pub params: Vec<Col>,
     pub returns: Type,
-    /// 契約を確かめるためのプログラム。引数の表と、`result` と引数を列に持つモデルからなる
+    /// The program to check the contracts: a table of the parameters, and a model with `result` and the parameters as columns
     pub program: Program,
 }
 
@@ -47,22 +47,22 @@ pub struct Col {
 pub enum RelKind {
     Source {
         table: Vec<String>,
-        /// None は `grain unknown`
+        /// None is `grain unknown`
         grain: Option<Vec<usize>>,
         not_null: Vec<bool>,
-        /// 列ごとの check。列は `Col(0, 列番号)`
+        /// The checks of the columns. A column is `Col(0, column index)`
         checks: Vec<Expr>,
     },
     Model {
         ctes: Vec<RelId>,
         body: Body,
-        /// ビューではなく、テーブルとして保存する
+        /// Save as a table instead of a view
         materialized: bool,
     },
     Cte {
         body: Body,
     },
-    /// `union` でつなぐ SELECT の1つ。契約も、利用者が付けた名前もない
+    /// One SELECT in a `union`. It has no contract and no name given by the user
     Part {
         query: Query,
     },
@@ -71,7 +71,7 @@ pub enum RelKind {
 #[derive(Debug, Clone)]
 pub enum Body {
     Select(Query),
-    /// `parts` は `RelKind::Part`。`all` なら重複を除かない
+    /// `parts` are `RelKind::Part`. If `all` is true, duplicates are kept
     Union {
         parts: Vec<RelId>,
         all: bool,
@@ -79,7 +79,7 @@ pub enum Body {
 }
 
 impl Rel {
-    /// source と `union` なら None
+    /// None for a source or a `union`
     pub fn query(&self) -> Option<&Query> {
         match &self.kind {
             RelKind::Model {
@@ -100,7 +100,7 @@ impl Rel {
             _ => None,
         }
     }
-    /// `union` でつなぐ SELECT と、重複を除かない（`union all`）か
+    /// The SELECTs in a `union`, and whether duplicates are kept (`union all`)
     pub fn union(&self) -> Option<(&[RelId], bool)> {
         match &self.kind {
             RelKind::Model {
@@ -122,7 +122,7 @@ impl Rel {
     pub fn is_part(&self) -> bool {
         matches!(self.kind, RelKind::Part { .. })
     }
-    /// grain の契約。書き忘れなら None
+    /// The contract on the grain. None if it was forgotten
     pub fn grain_claim(&self) -> Option<&Claim> {
         self.claims.iter().find(|c| matches!(c.kind, ClaimKind::Grain(_)))
     }
@@ -131,7 +131,7 @@ impl Rel {
 #[derive(Debug, Clone)]
 pub struct Query {
     pub distinct: bool,
-    /// 出力の列。名前は `Rel::cols` と同じ順
+    /// The output columns, in the same order as the names in `Rel::cols`
     pub items: Vec<Expr>,
     pub tables: Vec<Table>,
     pub where_: Option<Expr>,
@@ -150,7 +150,7 @@ pub struct Table {
     pub rel: RelId,
     pub alias: String,
     pub span: Span,
-    /// FROM の先頭は None
+    /// None for the first table in FROM
     pub join: Option<JoinKind>,
     pub on: Option<Expr>,
 }
@@ -166,27 +166,27 @@ pub struct Claim {
 pub enum ClaimKind {
     Grain(Vec<usize>),
     NotNull(usize),
-    /// 値があり、比較が成り立つ
+    /// There is a value, and the comparison holds
     Cmp(usize, BinOp, Dec),
-    /// `列 is null or 列 >= 0`: 未設定（NULL）か、比較が成り立つ
+    /// `column is null or column >= 0`: not set (NULL), or the comparison holds
     NullOr(usize, BinOp, Dec),
-    /// 値がこの中のどれか。`null` なら未設定（NULL）も許す
+    /// The value is one of these. With `null`, it may also be not set (NULL)
     OneOf {
         col: usize,
         values: Vec<Expr>,
         null: bool,
     },
-    /// 左の条件が真の行では、右の契約が成り立つ。左が偽か NULL の行は対象外
+    /// For rows where the left condition is true, the right contract holds. Rows where the left is false or NULL are not checked
     Implies(Expr, Box<ClaimKind>),
-    /// sum(出力列) = sum(参照元.列)
+    /// sum(output column) = sum(source table.column)
     SumEq(usize, RelId, usize),
-    /// 1行ごとの任意の条件が真（`tested` だけ）。列は `Col(0, 列番号)`
+    /// Any condition on single rows (`tested` only). A column is `Col(0, column index)`
     Row(Expr),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Expr {
-    /// (Query::tables の番号, 列番号)
+    /// (index into Query::tables, column index)
     Col(usize, usize),
     Num {
         value: Dec,
@@ -205,7 +205,7 @@ pub enum Expr {
     Coalesce(Vec<Expr>),
     Case(Vec<(Expr, Expr)>, Option<Box<Expr>>),
     Agg(AggFunc, bool, Option<Box<Expr>>),
-    /// 出力の列の一番外側にだけ現れる
+    /// Appears only at the top of an output column
     RowNumber {
         partition: Vec<Expr>,
         order: Vec<Order>,
@@ -220,7 +220,7 @@ pub struct Order {
 }
 
 impl ClaimKind {
-    /// 1行ごとの契約なら、すべての行で真になるべき条件（`implies` の右側だけ）。列は `Col(0, 列番号)`
+    /// For a contract on single rows, the condition that must be true for every row (only the right side of `implies`). A column is `Col(0, column index)`
     pub fn row_condition(&self) -> Option<Expr> {
         let col = |c: &usize| Box::new(Expr::Col(0, *c));
         let cmp = |c: &usize, op: &BinOp, v: &Dec| {
@@ -249,14 +249,14 @@ impl ClaimKind {
             ClaimKind::Row(e) => e.clone(),
         })
     }
-    /// `implies` の左側
+    /// The left side of `implies`
     pub fn when(&self) -> Option<&Expr> {
         if let ClaimKind::Implies(a, _) = self { Some(a) } else { None }
     }
 }
 
 impl Expr {
-    /// 部分式を置き換える。`f` が None を返したら中を見る
+    /// Replaces subexpressions. If `f` returns None, looks inside the expression
     pub fn replace(&self, f: &impl Fn(&Expr) -> Option<Expr>) -> Expr {
         if let Some(x) = f(self) {
             return x;
@@ -311,14 +311,14 @@ impl Expr {
     pub fn is_const(&self) -> bool {
         matches!(self, Expr::Num { .. } | Expr::Str(_) | Expr::Date(_) | Expr::Bool(_))
     }
-    /// `and` で分けた各条件
+    /// The conditions separated by `and`
     pub fn conjuncts(&self) -> Vec<&Expr> {
         match self {
             Expr::Bin(BinOp::And, a, b) => [a.conjuncts(), b.conjuncts()].concat(),
             e => vec![e],
         }
     }
-    /// 型検査済みの式の型。NULL だけの式は None
+    /// The type of a checked expression. None for an expression that is only NULL
     pub fn ty(&self, col: &impl Fn(usize, usize) -> Type) -> Option<Type> {
         match self {
             Expr::Col(t, c) => Some(col(*t, *c)),
@@ -342,8 +342,8 @@ impl Expr {
     }
 }
 
-/// 2つの型を1つに揃える。None は NULL だけの式。
-#[allow(clippy::result_unit_err)] // 失敗の理由は「型が違う」だけ。説明は呼び出す側が作る
+/// Combines two types into one. None is an expression that is only NULL.
+#[allow(clippy::result_unit_err)] // The only reason for failure is that the types differ. The caller writes the message
 pub fn unify(a: Option<Type>, b: Option<Type>) -> Result<Option<Type>, ()> {
     match (a, b) {
         (None, t) | (t, None) => Ok(t),
@@ -358,11 +358,11 @@ pub fn unify(a: Option<Type>, b: Option<Type>) -> Result<Option<Type>, ()> {
 }
 
 impl Program {
-    /// クエリの中の列の型
+    /// The types of the columns in a query
     pub fn query_col_ty<'a>(&'a self, q: &'a Query) -> impl Fn(usize, usize) -> Type + 'a {
         move |t, c| self.rels[q.tables[t].rel].cols[c].ty
     }
-    /// 契約の検査に必要な、直接の参照先
+    /// The direct references needed to check the contracts
     pub fn deps(&self, r: RelId) -> Vec<RelId> {
         let mut v: Vec<RelId> = self.rels[r].query().iter().flat_map(|q| q.tables.iter().map(|t| t.rel)).collect();
         v.extend(self.rels[r].union().iter().flat_map(|(parts, _)| parts.iter()));
@@ -374,7 +374,7 @@ impl Program {
         v.dedup();
         v
     }
-    /// 自分を含む、上流すべて（番号順＝依存順）
+    /// All upstream tables including itself, by index, which is dependency order
     pub fn upstream(&self, r: RelId) -> Vec<RelId> {
         let mut seen = vec![false; self.rels.len()];
         let mut stack = vec![r];

@@ -1,4 +1,4 @@
--- 失敗する例: 1つの注文に複数の支払いがあると、金額が重複する
+-- A failing example: if an order has several payments, its amount is counted more than once
 source orders from raw.orders (
   order_id    int not null,
   customer_id int not null,

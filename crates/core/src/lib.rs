@@ -1,4 +1,4 @@
-//! 名前解決、型検査、証明器、反例探索、SQL 出力。
+//! Name resolution, type checking, the prover, the counterexample search and SQL output.
 
 pub mod dialect;
 pub mod emit;
@@ -10,7 +10,7 @@ pub mod search;
 
 pub use resolve::resolve;
 
-/// SQL Proof Tool の略
+/// Short for SQL Proof Tool
 pub const NAME: &str = "sqpt";
-/// ソースファイルの拡張子
+/// The extension of source files
 pub const EXTENSION: &str = "sqpt";

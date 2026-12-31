@@ -7,7 +7,7 @@ publish.workspace = true
 
 [features]
 default = ["bundled"]
-# 外すと、DuckDB をビルドせず、同じ版の作り済みのものをダウンロードして使う（CI 用）
+# Without this feature, a prebuilt DuckDB of the same version is downloaded instead of building it (used in CI)
 bundled = ["duckdb/bundled"]
 
 [dependencies]

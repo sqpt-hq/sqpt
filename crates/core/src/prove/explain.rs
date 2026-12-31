@@ -1,37 +1,37 @@
-//! 証明できなかった grain と合計について、どの JOIN で行が増えたかと、直し方を調べる。
+//! For an unproven grain or total, finds which JOIN multiplies the rows and how to fix it.
 
 use super::*;
 
-/// 行を増やす JOIN
+/// A JOIN that multiplies rows
 #[derive(Debug, Clone, PartialEq)]
 pub struct Fanout {
-    /// クエリの中の表の番号
+    /// The index of the table in the query
     pub table: usize,
-    /// すべての JOIN を直すと、この JOIN では行が増えなくなる（grain なら宣言どおりに証明できる）とわかった直し方
+    /// A fix that is known to work: once all JOINs are fixed, this JOIN no longer multiplies rows (and a grain can be proven as declared)
     pub fix: Option<Fix>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Fix {
-    /// 列を使っていない LEFT JOIN を消す
+    /// Remove a LEFT JOIN whose columns are not used
     DropJoin,
-    /// 結合に使う列ごとに1行にまとめてから結合する
+    /// Group into one row per join key before joining
     Aggregate {
-        /// まとめる単位の列
+        /// The columns to group by
         keys: Vec<usize>,
-        /// ON のうち、まとめる前の WHERE に移す条件
+        /// The conditions in ON to move to the WHERE before grouping
         filters: Vec<Expr>,
-        /// ほかに使っていて、集計が必要な列
+        /// The columns that are used elsewhere and need an aggregate
         others: Vec<usize>,
     },
 }
 
-/// 出力の1行が、実際には何を表すか
+/// What one output row really represents
 #[derive(Debug, Clone, PartialEq)]
 pub enum Unit {
-    /// これらの表の行の組につき1行
+    /// One row per combination of rows of these tables
     Rows(Vec<usize>),
-    /// GROUP BY のこれらのキーの組につき1行
+    /// One row per combination of these GROUP BY keys
     Keys(Vec<usize>),
 }
 
@@ -39,11 +39,11 @@ pub enum Unit {
 pub struct Explanation {
     pub unit: Option<Unit>,
     pub fanouts: Vec<Fanout>,
-    /// 出力に加えれば grain になる、元の表の列。すでに出力にあるものも含む
+    /// The source columns that form a grain if they are in the output, including those already there
     pub key: Vec<(usize, usize)>,
 }
 
-/// 満たすべき条件を保ったまま、前から順に減らす
+/// Removes items from the front as long as the condition still holds
 pub(super) fn minimal<T: Clone + PartialEq>(all: Vec<T>, enough: impl Fn(&[T]) -> bool) -> Option<Vec<T>> {
     if !enough(&all) {
         return None;
@@ -64,7 +64,7 @@ impl Prover<'_> {
         (0..self.q.tables.len()).all(|t| c.contains_key(&Attr::Row(t)))
     }
 
-    /// クエリのうち、`t` の ON 以外にある式
+    /// The expressions in the query except the ON of `t`
     fn elsewhere(&self, t: usize) -> Vec<&Expr> {
         let q = self.q;
         let on = q
@@ -76,7 +76,7 @@ impl Prover<'_> {
         on.chain(&q.items).chain(&q.where_).chain(&q.group_by).chain(&q.having).collect()
     }
 
-    /// 直し方と、直した後に成り立つ「左側の列から、この表の行が決まる」関係
+    /// The fix, and the dependency from the left columns to the row of this table that holds after it
     fn fix(&self, t: usize) -> Option<(Fix, Fd)> {
         let table = &self.q.tables[t];
         let of_t = |e: &Expr| e.columns().into_iter().filter(|(u, _)| *u == t).map(|(_, c)| c).collect::<Vec<_>>();
@@ -105,13 +105,13 @@ impl Prover<'_> {
             } else if !cols.is_empty() && cols.iter().all(|(u, _)| *u == t) {
                 filters.push(e.clone());
             } else {
-                // 1行ずつ左側と比べる条件があると、先にまとめられない
+                // With a condition that compares each row with the left side, the table cannot be grouped first
                 return None;
             }
         }
-        // まとめる単位の列だけの条件は、まとめた後でもそのまま使える
+        // A condition on only the grouped columns works the same after grouping
         filters.retain(|e| of_t(e).iter().any(|c| !keys.contains(c)));
-        // ほかの表との結合に使う列は、まとめると意味が変わる
+        // Grouping changes the meaning of a column used to join another table
         let joined = (0..self.q.tables.len())
             .filter(|u| *u != t)
             .filter_map(|u| self.q.tables[u].on.as_ref());
@@ -122,7 +122,7 @@ impl Prover<'_> {
         Some((Fix::Aggregate { keys, filters, others }, determined(outer)))
     }
 
-    /// `start` から行が決まらず、左側の表の行からも決まらない表と、その直し方
+    /// Tables whose row is determined neither by `start` nor by the rows to their left, and how to fix them
     fn fanouts(&self, start: Vec<Attr>, only_left: bool) -> Vec<Fanout> {
         let known = closure(start.clone(), &self.fds);
         let tables: Vec<usize> = (1..self.q.tables.len())
@@ -131,7 +131,7 @@ impl Prover<'_> {
             .filter(|t| !closure((0..*t).map(Attr::Row), &self.fds).contains_key(&Attr::Row(*t)))
             .collect();
         let fixes: Vec<_> = tables.iter().map(|t| self.fix(*t)).collect();
-        // まとめる前の WHERE に移した等式は、まとめた後の結合ではわからなくなる
+        // An equation moved to the WHERE before grouping is no longer known in the join
         let moved = |f: &Fd| {
             let Attr::Col(t, c) = f.to else { return false };
             let inside = f.from.iter().all(|a| matches!(a, Attr::Col(u, _) if *u == t));
@@ -186,7 +186,7 @@ impl Prover<'_> {
         minimal((0..q.tables.len()).collect(), enough).map(Unit::Rows)
     }
 
-    /// 出力に加えれば grain になる列
+    /// The columns that form a grain if they are added to the output
     fn key_columns(&self, unit: &Option<Unit>) -> Vec<(usize, usize)> {
         let Some(Unit::Rows(tables)) = unit else { return vec![] };
         let grains: Option<Vec<_>> = tables
@@ -198,7 +198,7 @@ impl Prover<'_> {
     }
 }
 
-/// 証明できなかった契約の説明。grain と合計の契約のほかは None
+/// Explains an unproven contract. None except for contracts on the grain and on totals
 pub fn explain(p: &Program, proof: &Proof, r: RelId, kind: &ClaimKind) -> Option<Explanation> {
     let q = p.rels[r].query()?;
     let prover = Prover::new(p, q, &proof.facts, None, Fault::None);

@@ -1,4 +1,4 @@
--- 契約付きの関数: 取り消した注文の売上は0円、という決まりを1か所に書く
+-- A function with a contract: the rule that a cancelled order has sales of 0 is written in one place
 source orders from raw.orders (
   order_id     int not null,
   customer_id  int not null,
@@ -12,7 +12,7 @@ ensures cancelled_at is not null implies result = 0
 as
 case when cancelled_at is not null then 0 else amount end;
 
--- 関数の契約に「0以上」とは書いていないが、計算式から証明できる
+-- The function contract does not say "at least 0", but it can be proven from the calculation
 model sales
 grain customer_id
 ensures sales_amount >= 0

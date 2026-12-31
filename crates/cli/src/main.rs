@@ -15,11 +15,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-/// 終了コード
+/// Exit codes
 const UNPROVEN: u8 = 1;
 const ERROR: u8 = 2;
 
-/// 証明を行うスレッドのスタックの大きさ
+/// The stack size of the thread that runs the proofs
 const STACK: usize = 64 << 20;
 
 #[derive(PartialEq)]
@@ -27,18 +27,18 @@ enum Mode {
     Check,
     Build,
     Run,
-    /// 表示するモデルの名前
+    /// The name of the model to show
     Show(String),
 }
 
 struct Args {
     mode: Mode,
     strict: bool,
-    /// `--dialect all` なら全方言。build では1つだけ
+    /// All dialects for `--dialect all`. Only one for build
     dialects: Vec<&'static dyn Dialect>,
     schema: Option<String>,
     out: PathBuf,
-    /// `run` と `show` で使うデータベース。DuckDB ならファイル、PostgreSQL なら `psql -d` に渡す接続先
+    /// The database for `run` and `show`: a file for DuckDB, or what to pass to `psql -d` for PostgreSQL
     database: OsString,
     paths: Vec<PathBuf>,
 }
@@ -135,7 +135,7 @@ fn parse_args() -> Result<Args, String> {
     }
     if executes {
         a.database = database.ok_or(format!("{command} needs a database. Give it with --database"))?;
-        // 接続先にはパスワードが含まれることがあるので、表示しない
+        // Do not print the connection, because it may contain a password
         if a.dialects[0].name() == "duckdb" && a.database.to_str().is_some_and(|s| s.starts_with("postgres") && s.contains("://")) {
             return Err("--database is a PostgreSQL connection, so add `--dialect postgres`".into());
         }
@@ -164,15 +164,15 @@ fn main() -> ExitCode {
             return ExitCode::from(ERROR);
         }
     };
-    // 式をたどる処理は再帰なので、深い式でもあふれない大きさにする
+    // Expressions are processed recursively, so use a stack that is large enough for deep ones
     let code = std::thread::scope(|s| {
         let thread = std::thread::Builder::new().stack_size(STACK);
         thread.spawn_scoped(s, || run(&args)).expect("spawn a thread").join()
     });
-    // 内部エラーのときも、下で古い SQL を消す
+    // After an internal error, still remove the old SQL below
     let code = code.unwrap_or(ERROR);
     if args.mode == Mode::Build && code != 0 {
-        // 古い SQL が実行されるのを防ぐ
+        // Prevents old SQL from being run
         match clean(&args.out) {
             Ok(0) => eprintln!("no SQL was written"),
             Ok(n) => eprintln!(
@@ -250,7 +250,7 @@ fn run(args: &Args) -> u8 {
             return strict_failure(summary.tested);
         }
     } else {
-        // 誤差のない意味での結果を示してから、方言ごとの違いを比べる
+        // Show the result with exact arithmetic first, and then compare the dialects
         let exact = dialect::ALL[0];
         let summary = report::print(&report::units(&program, exact), exact, &files, true);
         let (unproven, errors) = report::compare(&program, &args.dialects, schema, &files);
@@ -328,7 +328,7 @@ fn load(paths: &[PathBuf]) -> Result<Vec<SourceFile>, String> {
             found.push(p.clone());
         }
     }
-    // 同じファイルを2回読まない
+    // Do not read the same file twice
     let mut seen = std::collections::HashSet::new();
     found.retain(|p| seen.insert(fs::canonicalize(p).unwrap_or_else(|_| p.clone())));
     if found.is_empty() {
@@ -373,7 +373,7 @@ fn is_generated(path: &Path) -> std::io::Result<bool> {
     Ok(text.split(|b| *b == b'\n').next() == Some(emit::header().as_bytes()))
 }
 
-/// 自分が付けたヘッダーのあるファイルだけを消す
+/// Removes only files that have the header written by sqpt
 fn clean(out: &Path) -> std::io::Result<usize> {
     let mut n = 0;
     for sub in SUBDIRS {
@@ -400,7 +400,7 @@ fn write_sql(sql: &Emitter, out: &Path) -> std::io::Result<(usize, usize)> {
         fs::create_dir_all(out.join(sub))?;
     }
     let write = |sub: &str, name: String, body: String| {
-        // ヘッダーのない同名ファイルは利用者のものなので、上書きしない
+        // A file with the same name but no header belongs to the user, so it is not overwritten
         let mut f =
             fs::File::create_new(out.join(sub).join(&name)).map_err(|e| std::io::Error::new(e.kind(), format!("{sub}/{name}: {e}")))?;
         std::io::Write::write_all(&mut f, format!("{}\n{body}", emit::header()).as_bytes())
@@ -424,7 +424,7 @@ fn write_sql(sql: &Emitter, out: &Path) -> std::io::Result<(usize, usize)> {
             RelKind::Cte { .. } | RelKind::Part { .. } => {}
             RelKind::Model { .. } => {
                 models += 1;
-                // 番号順に実行すれば、参照先が先に作られる
+                // In numeric order, each file comes after the ones it refers to
                 write("models", format!("{models:03}_{}.sql", rel.name), sql.create_sql(r))?;
                 for t in sql.claim_tests(r) {
                     tests += 1;

@@ -1,16 +1,16 @@
-//! `row_number()` からわかること。
+//! What is known from `row_number()`.
 //!
-//! 番号は PARTITION BY の組の中で重ならない。だから、組のキーと番号から行が1つに決まる。
-//! 並び順が同点の行には、どちらの番号が付くか決まっていない。そのような表の結果は、実行のたびに変わりうる。
+//! Numbers are unique within a PARTITION BY group, so the partition keys and the number determine the row.
+//! For rows that tie in the order, it is not fixed which one gets which number. The result of such a table can change on each run.
 
 use super::*;
 
-/// 並び順が同点になりうる `row_number()`
+/// A `row_number()` whose order can have ties
 #[derive(Debug, Clone, PartialEq)]
 pub struct Tie {
     pub rel: RelId,
     pub column: usize,
-    /// 並び順に加えれば、順序が1つに決まる列。(クエリの中の表の番号, 列番号)
+    /// Columns that make the order unique when added to it: (index of the table in the query, column index)
     pub add: Vec<(usize, usize)>,
 }
 
@@ -39,7 +39,7 @@ impl Prover<'_> {
         }
     }
 
-    /// 組のキーがすべて出力にあれば、それと番号の組は grain になる
+    /// If all partition keys are in the output, they form a grain together with the number
     pub(super) fn window_grains(&self) -> Vec<(Vec<usize>, Deps)> {
         let items = &self.q.items;
         let grain = |(i, e): (usize, &Expr)| {
@@ -52,13 +52,13 @@ impl Prover<'_> {
         items.iter().enumerate().filter_map(grain).collect()
     }
 
-    /// これらの列から、すべての表の行が決まるか
+    /// Whether these columns determine the rows of all tables
     fn decides(&self, cols: impl Iterator<Item = (usize, usize)>) -> Option<Deps> {
         let c = closure(cols.map(|(t, c)| Attr::Col(t, c)), &self.fds);
         Prover::all(&c, (0..self.q.tables.len()).map(Attr::Row))
     }
 
-    /// 組のキーと並び順のうち、列そのもの。計算した値は、違う行で同じ値になりうるので使わない
+    /// The partition and order keys that are plain columns. Calculated values are not used, because different rows can have the same value
     fn sorted_by(e: &Expr) -> Vec<(usize, usize)> {
         let column = |x: &&Expr| if let Expr::Col(t, c) = x { Some((*t, *c)) } else { None };
         e.children().iter().filter_map(column).collect()
@@ -80,7 +80,7 @@ impl Prover<'_> {
         for (column, e) in self.q.items.iter().enumerate() {
             let known = Self::sorted_by(e);
             let with = |add: &[(usize, usize)]| self.decides(known.iter().chain(add).copied()).is_some();
-            // 同じ並び順は1回だけ知らせる
+            // Report the same order only once
             if !matches!(e, Expr::RowNumber { .. }) || self.q.items[..column].contains(e) || with(&[]) {
                 continue;
             }

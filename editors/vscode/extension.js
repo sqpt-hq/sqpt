@@ -32,7 +32,7 @@ async function stop() {
   await old?.dispose();
 }
 
-// 起動し直しが重ならないように、順番に行う
+// Restart one at a time, so that restarts do not overlap
 let queue = Promise.resolve();
 function restart() {
   queue = queue.then(stop).then(start);

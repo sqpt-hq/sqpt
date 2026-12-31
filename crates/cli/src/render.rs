@@ -1,8 +1,8 @@
-//! 行と列を指してエラーを表示する。
+//! Shows errors that point to a line and a column.
 
 use sqpt_syntax::{Diagnostic, SourceFile, Span};
 
-/// 端末での表示幅。全角文字は2
+/// The width in a terminal. Full-width characters take 2 columns
 pub fn width(s: &str) -> usize {
     s.chars()
         .map(|c| match c as u32 {
@@ -20,7 +20,7 @@ pub fn width(s: &str) -> usize {
         .sum()
 }
 
-/// 該当する行の抜き出しと、注記をぶら下げるための字下げ
+/// The line in question, and the indentation for the notes below it
 pub fn snippet(files: &[SourceFile], span: Span) -> (String, String) {
     let f = &files[span.file];
     let start = span.start.min(f.text.len());
@@ -54,7 +54,7 @@ pub fn diagnostic(level: &str, files: &[SourceFile], d: &Diagnostic) -> String {
     s + "\n"
 }
 
-/// 小さな表
+/// A small table
 pub fn table(header: &[&str], rows: &[Vec<String>]) -> String {
     let w: Vec<usize> = (0..header.len())
         .map(|i| rows.iter().map(|r| width(&r[i])).chain([width(header[i])]).max().unwrap())

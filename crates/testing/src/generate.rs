@@ -1,5 +1,5 @@
-//! ランダムな source / CTE / モデルと契約を、この言語の文章として作る。
-//! 構文解析から証明まで、利用者と同じ経路を通すため。
+//! Creates random sources, CTEs, models and contracts as text in the language,
+//! so that they take the same path as user input, from parsing to the proof.
 
 use sqpt_core::ir::*;
 use sqpt_core::search::Rng;
@@ -9,15 +9,15 @@ use sqpt_syntax::ast::Type;
 struct Table {
     name: String,
     cols: Vec<(String, Type)>,
-    /// 合計の契約の相手にできる、上流の表
+    /// An upstream table that a contract on totals can refer to
     bases: Vec<(String, String)>,
-    /// `row_number()` の列
+    /// A `row_number()` column
     ranks: Vec<String>,
 }
 
 type Column = (String, Type);
 
-/// 関数。計算式の `{0}` と `{1}` が引数
+/// A function. `{0}` and `{1}` in the calculation are the arguments
 struct Function {
     name: String,
     params: Vec<Type>,
@@ -30,13 +30,13 @@ struct Gen<'a> {
     functions: Vec<Function>,
 }
 
-/// 関数の呼び出しと、書き下した計算式を並べて書く印。入れ子にはしない
+/// Marks that put a function call and its written-out calculation side by side. They are not nested
 const CALL: [char; 3] = ['\u{1}', '\u{2}', '\u{3}'];
 
-/// else のない `case` で始まる計算式の印
+/// Marks a calculation that starts with a `case` without else
 const CASE: &str = "\u{5}";
 
-/// 印の付いた文章から、呼び出し（`expand` なら書き下した計算式）だけを残す
+/// Keeps only the calls in marked text, or only the written-out calculations if `expand` is true
 fn choose(text: &str, expand: bool) -> String {
     let mut out = String::new();
     let mut rest = text;
@@ -50,7 +50,7 @@ fn choose(text: &str, expand: bool) -> String {
     out + rest
 }
 
-/// 位置情報を除いた比較用の文字
+/// Text to compare, without positions
 fn shape(p: &Program) -> String {
     let mut p = p.clone();
     (p.functions, p.calls) = (vec![], vec![]);
@@ -78,7 +78,7 @@ pub fn program(rng: &mut Rng) -> (String, Program) {
     }
     for i in 0..1 + g.rng.below(2) {
         let (t, s) = g.model(i, &tables);
-        // 2段目は1段目のモデルを使いやすくする
+        // Make the second level likely to use the models of the first
         tables.insert(0, t);
         text += &s;
     }
@@ -90,10 +90,10 @@ pub fn program(rng: &mut Rng) -> (String, Program) {
     let text = choose(&text, false);
     let mut p = resolve(&text);
     if !p.functions.is_empty() {
-        // 関数を使っても、計算式を書き下したのと同じになる
+        // Using a function gives the same result as writing out the calculation
         assert_eq!(shape(&p), shape(&resolve(&expanded)), "{text}\n{expanded}");
     }
-    // grain は1つしか書けないので、1〜2列の組をすべて追加して一度に確かめる
+    // Only one grain can be written, so add all sets of 1 or 2 columns and check them at once
     for rel in p.rels.iter_mut().filter(|r| !r.is_source() && !r.is_part()) {
         let n = rel.cols.len();
         for i in 0..n {
@@ -159,8 +159,8 @@ impl Gen<'_> {
                         2 => format!(" check ({n} = {} or {n} >= {})", self.constant(*t), self.constant(*t)),
                         _ => {
                             let op = *self.rng.pick(&[">=", ">", "<=", "<>"]);
-                            // 満たす値がなくならないように、数値の下限は小さめにする
-                            // 小数の下限は、積の範囲が0以外にもなるようにする
+                            // Keep the lower bounds small, so that some values always satisfy them
+                            // The lower bound of decimals is chosen so that ranges of products can also have bounds other than 0
                             let decimal = *t == Type::Decimal && self.rng.chance(60);
                             let v = if decimal {
                                 "0.5".into()
@@ -197,15 +197,15 @@ impl Gen<'_> {
 
     fn function(&mut self, i: usize) -> String {
         let params: Vec<Type> = (0..1 + self.rng.below(2)).map(|_| self.ty()).collect();
-        // 列と同じ名前の引数にして、取り違えを見つける
+        // Use parameters with the same names as columns, to find mix-ups
         let cols: Vec<Column> = params.iter().enumerate().map(|(i, t)| (format!("{{{i}}}"), *t)).collect();
-        // 前に作った関数を呼び出すこともある
+        // Sometimes call a function created earlier
         let (mut body, returns) = match self.rng.below(4) {
             0 => self.call(&cols).unwrap_or_else(|| self.value(&cols)),
             _ => self.value(&cols),
         };
         if body.starts_with("case") && !body.contains(" else ") {
-            // 展開した側は、漏れの警告を出さないように else null になる
+            // The expanded version gets an else null, so that it gives no warning about gaps
             body = format!("{CASE}{}", &body["case".len()..]);
         }
         let name = format!("f{i}");
@@ -238,7 +238,7 @@ impl Gen<'_> {
         text
     }
 
-    /// 関数の呼び出し。引数に合う列がなければ None
+    /// A function call. None if no column fits a parameter
     fn call(&mut self, cols: &[Column]) -> Option<Column> {
         if self.functions.is_empty() {
             return None;
@@ -246,7 +246,7 @@ impl Gen<'_> {
         let f = self.rng.below(self.functions.len());
         let mut args = vec![];
         for ty in self.functions[f].params.clone() {
-            // int は decimal の引数にも渡せる
+            // An int can be passed to a decimal parameter
             let ty = if ty == Type::Decimal && self.rng.chance(40) {
                 Type::Int
             } else {
@@ -260,7 +260,7 @@ impl Gen<'_> {
             });
         }
         let f = &self.functions[f];
-        // 引数の文字に `{1}` が入ることがあるので、いったん別の印に置き換える
+        // An argument may contain the text `{1}`, so replace it with another mark first
         let mut body = f.body.clone();
         for i in 0..args.len() {
             body = body.replace(&format!("{{{i}}}"), &format!("\u{4}{i}"));
@@ -276,7 +276,7 @@ impl Gen<'_> {
         let mut scope = tables.to_vec();
         let mut ctes = vec![];
         for c in 0..self.rng.below(3) {
-            // 名前は、どのモデルでも同じにする（取り違えを見つけるため）
+            // Use the same names in every model, to find mix-ups
             let (t, contract, sql) = self.relation(format!("x{c}"), &scope);
             ctes.push(format!("{} {contract} as ({sql})", t.name));
             scope.insert(0, t);
@@ -298,7 +298,7 @@ impl Gen<'_> {
         if c.is_empty() { None } else { Some(self.rng.pick(&c).clone()) }
     }
 
-    /// 列に対する簡単な条件
+    /// A simple condition on a column
     fn condition(&mut self, cols: &[Column]) -> String {
         let (c, t) = self.column(cols, None).unwrap();
         match self.rng.below(12) {
@@ -347,7 +347,7 @@ impl Gen<'_> {
                 )
             }
             4 if t == Type::Int => (format!("-{c}"), t),
-            // 分類のラベルを付ける形
+            // The form that assigns labels
             9 => (
                 format!(
                     "case when {} then 'a' when {} then 'b' else '' end",
@@ -356,7 +356,7 @@ impl Gen<'_> {
                 ),
                 Type::Text,
             ),
-            // 候補をすべて並べる形（漏れることもある）
+            // The form that lists all possible values (it may have gaps)
             11 if t != Type::Bool => {
                 let (a, b) = (self.constant(t), self.constant(t));
                 let els = if self.rng.chance(30) { " else 'c'" } else { "" };
@@ -399,7 +399,7 @@ impl Gen<'_> {
                 c
             });
         }
-        // すべての表の先頭の列（grain であることが多い）を加えると、順序が決まりやすい
+        // Adding the first column of every table, which is often the grain, usually makes the order unique
         if self.rng.chance(60) {
             order.extend((0..tables).map(|t| format!("t{t}.c0")));
         }
@@ -415,9 +415,9 @@ impl Gen<'_> {
         format!("row_number() over ({part}order by {})", order.join(", "))
     }
 
-    /// `union` でつなぐ SELECT。列の型は `types` に合わせる
+    /// One SELECT in a `union`. The column types match `types`
     fn branch(&mut self, types: &[Type], nulls: bool, scope: &[Table]) -> String {
-        // 集計や結合のある SELECT も、列の型が合えば使う
+        // A SELECT with aggregates or joins can be used too, if the column types match
         for _ in 0..3 {
             let (t, _, sql) = self.select("x".into(), scope);
             if t.cols.iter().map(|c| c.1).eq(types.iter().copied()) {
@@ -431,7 +431,7 @@ impl Gen<'_> {
             let mut e = None;
             for _ in 0..4 {
                 let (x, t) = self.value(&cols);
-                // int は decimal の列につなげる
+                // An int can be combined into a decimal column
                 if t == *ty || (*ty == Type::Decimal && t == Type::Int) {
                     e = Some(x);
                     break;
@@ -486,10 +486,10 @@ impl Gen<'_> {
         let mut cols: Vec<Column> = vec![];
         let mut head = None;
         let mut last: Vec<Column> = vec![];
-        // 番号が1の行だけを残す条件
+        // A condition that keeps only rows with number 1
         let mut first = vec![];
         for i in 0..n {
-            // 先頭（いちばん新しい表）を多めに使う
+            // Use the first (newest) table more often
             let k = if self.rng.chance(40) { 0 } else { self.rng.below(scope.len()) };
             let t = scope[k].clone();
             let alias = format!("t{i}");
@@ -504,7 +504,7 @@ impl Gen<'_> {
                 if kind != "cross join" {
                     let mut on = vec![];
                     for _ in 0..1 + self.rng.below(3) {
-                        // 右側の先頭の列（grain であることが多い）を結び付ける
+                        // Join on the first column of the right side, which is often the grain
                         let right = if self.rng.chance(60) {
                             mine[0].clone()
                         } else {
@@ -546,7 +546,7 @@ impl Gen<'_> {
                 from += &format!(" and {}", self.condition(&cols));
             }
         }
-        // キーの case が、違う条件で同じ値を返す形。1つのグループに、違う分岐の行が混ざる
+        // A form where a case in the key returns the same value for different conditions, so one group has rows from different branches
         let ints: Vec<Column> = cols.iter().filter(|c| c.1 == Type::Int).cloned().collect();
         if !ints.is_empty() && self.rng.chance(5) {
             let c = self.rng.pick(&ints).0.clone();
@@ -565,7 +565,7 @@ impl Gen<'_> {
                 sql,
             );
         }
-        // 結合した側の列だけを選ぶ形も作る
+        // Also create forms that select only columns of the joined table
         let usable = if self.rng.chance(25) { last } else { cols.clone() };
         let mut items: Vec<Column> = vec![];
         let mut distinct = "";
@@ -590,7 +590,7 @@ impl Gen<'_> {
                 3 => (format!("min({c})"), t),
                 4 => (format!("max({c})"), t),
                 5 => (format!("avg({c})"), Type::Float),
-                // 数値以外の min / max（bool は方言によって関数が違う）
+                // min / max of types other than numbers (for bool, the function depends on the dialect)
                 9 => (format!("min({})", any.0), any.1),
                 10 => (format!("max({})", any.0), any.1),
                 6 => (format!("sum(distinct {c})"), t),
@@ -679,7 +679,7 @@ impl Gen<'_> {
         )
     }
 
-    /// `条件 implies 契約`
+    /// `condition implies contract`
     fn implication(&mut self, out: &[Column], c: &str, t: Type) -> String {
         let (w, wt) = self.column(out, None).unwrap();
         let when = match self.rng.below(4) {
@@ -711,7 +711,7 @@ impl Gen<'_> {
             let mut claims = vec![format!("{c} is not null")];
             if t.is_numeric() {
                 for _ in 0..2 {
-                    // 0.25 は 0.5 * 0.5。小数1桁に丸める試験で、丸めを無視すると破れる境界
+                    // 0.25 is 0.5 * 0.5. In the test that rounds to 1 decimal place, this bound is violated if rounding is ignored
                     let v = if *t == Type::Decimal && self.rng.chance(50) {
                         "0.25".into()
                     } else {
