@@ -261,6 +261,11 @@ impl Prover<'_> {
             }
         }
         for i in cols {
+            if let e @ Expr::Func(..) = &q.items[*i] {
+                out.push(format!("`{}` can give the same result for different values", self.p.show(q, e)));
+            }
+        }
+        for i in cols {
             let e = &q.items[*i];
             let unit = match e {
                 Expr::Cast { from: Type::Timestamp, .. } => "day",

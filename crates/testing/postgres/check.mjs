@@ -54,7 +54,9 @@ for await (const line of createInterface({ input: process.stdin })) {
       }
     }
   } catch (e) {
-    if (++failures <= 5) console.log(`[mismatch] ${e.message}\n${sql}\n${c.text}\n`)
+    // The same while a table is created. Then there is nothing to compare
+    if (e.message === 'division by zero') divisions++
+    else if (++failures <= 5) console.log(`[mismatch] ${e.message}\n${sql}\n${c.text}\n`)
   }
 }
 console.log(`PostgreSQL: generated programs: ${cases}, queries compared: ${queries}, divisions by zero: ${divisions}, problems: ${failures}`)

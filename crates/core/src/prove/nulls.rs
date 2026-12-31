@@ -30,6 +30,7 @@ pub(super) fn strict(e: &Expr) -> HashSet<Expr> {
         Expr::Neg(x) | Expr::Cast { x, .. } | Expr::AtZone(x, _) | Expr::FromUtc(x) | Expr::Trunc(_, x) => strict(x),
         Expr::AddDays(x, _) | Expr::AddMonths(x, _) | Expr::StartOfDay(x, _) => strict(x),
         Expr::Bin(op, a, b) if op.is_arith() => &strict(a) | &strict(b),
+        Expr::Func(f, l) if !matches!(f, Func::Greatest | Func::Least) => l.iter().flat_map(strict).collect(),
         _ => HashSet::new(),
     };
     s.insert(e.clone());
@@ -87,6 +88,7 @@ impl Prover<'_> {
                 Some(d)
             }
             Expr::Coalesce(l) => l.iter().fold(None, |d, x| better(d, self.non_null(x))),
+            Expr::Func(f, l) => self.func_not_null(f, l),
             Expr::Case(w, els) => {
                 let (values, deps) = self.reachable(w, els);
                 values.into_iter().try_fold(deps, |d, (v, p)| match v {

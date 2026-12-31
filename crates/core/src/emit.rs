@@ -23,7 +23,41 @@ struct Printer<'a> {
     language: bool,
 }
 
+/// The arguments, if a `case` means the same as `nullif`
+fn nullif<'e>(whens: &'e [(Expr, Expr)], els: Option<&Expr>) -> Option<(&'e Expr, &'e Expr)> {
+    match whens {
+        [(Expr::Bin(BinOp::Eq, a, b), Expr::Null)] if els == Some(&**a) => Some((a, b)),
+        _ => None,
+    }
+}
+
 impl Printer<'_> {
+    fn func(&self, f: &Func, l: &[Expr]) -> String {
+        let all = |op: &str| l.iter().map(|x| self.sub(x)).collect::<Vec<_>>().join(op);
+        let list = self.list(l);
+        match f {
+            Func::Lower => format!("lower({list})"),
+            Func::Upper => format!("upper({list})"),
+            // In DuckDB, `trim` with one argument also removes other white space
+            Func::Trim if !self.language => format!("trim(both ' ' from {list})"),
+            Func::Trim => format!("trim({list})"),
+            Func::Concat => all(" || "),
+            Func::Substring(start, None) => format!("substring({list}, {start})"),
+            Func::Substring(start, Some(len)) => format!("substring({list}, {start}, {len})"),
+            Func::Round(places) if self.language => format!("round({list}, {places})"),
+            Func::Round(places) => self.d.round(&list, *places),
+            Func::Abs => format!("abs({list})"),
+            Func::Greatest => format!("greatest({list})"),
+            Func::Least => format!("least({list})"),
+            Func::Remainder(n) if *n < 0 => format!("{} % ({n})", self.sub(&l[0])),
+            Func::Remainder(n) => format!("{} % {n}", self.sub(&l[0])),
+            Func::Extract(part) if self.language => format!("extract({} from {list})", part.name()),
+            // A decimal in PostgreSQL
+            Func::Extract(part) => format!("cast(extract({} from {list}) as bigint)", part.name()),
+            Func::Days => all(" - "),
+        }
+    }
+
     fn number(&self, value: Dec, decimal: bool) -> String {
         if decimal || !value.is_int() {
             self.d.decimal(value)
@@ -38,7 +72,7 @@ impl Printer<'_> {
             Expr::Num { value, .. } => !value.is_negative(),
             Expr::Bin(BinOp::Div, ..) | Expr::Neg(_) | Expr::Not(_) | Expr::Bin(..) => false,
             Expr::IsNull(..) | Expr::In(..) | Expr::Between(..) | Expr::AtZone(..) | Expr::FromUtc(_) => false,
-            Expr::AddDays(..) => false,
+            Expr::AddDays(..) | Expr::Func(Func::Concat | Func::Remainder(_) | Func::Days, _) => false,
             Expr::AddMonths(..) => !self.language,
             Expr::StartOfDay(..) => self.language,
             _ => true,
@@ -119,6 +153,10 @@ impl Printer<'_> {
             // Some dialects do not accept coalesce with one argument
             Expr::Coalesce(l) if l.len() == 1 => format!("({})", self.expr(&l[0])),
             Expr::Coalesce(l) => format!("coalesce({})", self.list(l)),
+            Expr::Func(f, l) => self.func(f, l),
+            Expr::Case(w, els) if let Some((x, y)) = nullif(w, els.as_deref()) => {
+                format!("nullif({}, {})", self.expr(x), self.expr(y))
+            }
             Expr::Case(w, els) => {
                 let mut s = "case".to_string();
                 for (c, v) in w {

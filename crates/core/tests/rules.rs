@@ -1507,3 +1507,118 @@ fn cast_errors() {
         assert!(format!("{e:?}").contains(want), "{e:?}");
     }
 }
+
+const SCALARS: &str = "
+source f from raw.f (
+  id int not null, k int, n int not null check (n >= 0), d decimal not null check (d > 0.5 and d < 2.4),
+  t text not null check (t in ('a', 'b ')), o text, a date not null, e date check (e >= a),
+  x int not null, y int, z int check (y >= z and z >= x)
+) grain id;
+";
+
+fn check_scalar(e: &str, contract: &str, proven: bool) {
+    let models = format!(
+        "{}model m grain id {contract} as select id, k, n, d, t, o, a, e, x, y, z, {e} as r from f;",
+        SCALARS
+    );
+    let (p, o) = last(&models);
+    assert_eq!(matches!(o, Outcome::Proven(_)), proven, "{e} / {contract}: {o:?}");
+    if !proven {
+        let r = p.rels.len() - 1;
+        let kind = &p.rels[r].claims.last().unwrap().kind;
+        assert!(counterexample(&p, r, kind).is_some(), "no counterexample: {e} / {contract}");
+    }
+}
+
+#[test]
+fn results_of_functions() {
+    for (e, contract, proven) in [
+        ("t || '-' || lower(t)", "ensures r is not null", true),
+        ("t || o", "ensures r is not null", false),
+        ("upper(t)", "ensures r in ('A', 'B ')", true),
+        ("upper(t)", "ensures r in ('a', 'b ')", false),
+        ("trim(t)", "ensures r in ('a', 'b')", true),
+        ("substring(t, 2)", "ensures r in ('', ' ')", true),
+        ("substring(t, 1, 1)", "ensures r <> 'b '", true),
+        ("nullif(n, 0)", "ensures r is null or r >= 1", true),
+        ("nullif(n, 0)", "ensures r is not null", false),
+        ("coalesce(1 / nullif(n, 0), 0)", "ensures r >= 0", true),
+        ("1 / nullif(n, 0)", "ensures n > 0 implies r is not null", true),
+        ("greatest(k, 1)", "ensures r >= 1", true),
+        ("greatest(k, 1)", "ensures k is null or r >= k", true),
+        ("greatest(n, k)", "ensures r >= n", true),
+        ("greatest(k, y)", "ensures r is not null", false),
+        ("greatest(k, y)", "ensures k is null and y is null or r >= 0", false),
+        ("least(n, k)", "ensures r <= n", true),
+        ("least(n, k)", "ensures r >= 0", false),
+        ("least(n, k)", "ensures n < 5 implies r < 5", true),
+        ("abs(k)", "ensures k is null or r >= 0", true),
+        ("abs(k)", "ensures k is null or r = k", false),
+        ("abs(-n - 1)", "ensures r >= 1", true),
+        ("round(d)", "ensures r between 1 and 2", true),
+        ("round(d)", "ensures r > 1", false),
+        ("round(d, 1)", "ensures r <= 2.4", true),
+        ("round(n, -1)", "ensures r >= 0", true),
+        ("n % 10", "ensures r between 0 and 9", true),
+        ("x % 10", "ensures r between -9 and 9", true),
+        ("x % 10", "ensures r >= 0", false),
+        ("extract(quarter from a)", "ensures r in (1, 2, 3, 4)", true),
+        ("extract(isodow from a)", "ensures r between 1 and 7", true),
+        ("extract(isodow from a)", "ensures r between 1 and 6", false),
+        ("e - a", "ensures r is null or r >= 0", true),
+        ("e - a", "ensures r >= 0", false),
+        ("a - e", "ensures r is null or r >= 0", false),
+        ("a + 3 - a", "ensures r = 3", true),
+        // `y >= z` and `z >= x` say nothing where `z` is NULL
+        ("y - z", "ensures r is null or r >= 0", true),
+        ("y - x", "ensures r is null or r >= 0", false),
+        ("y - x", "ensures z is not null implies r is null or r >= 0", true),
+    ] {
+        check_scalar(e, contract, proven);
+    }
+    // Different values can give the same result
+    for (e, contract) in [
+        ("lower(o)", "select distinct lower(o) as r, id from f"),
+        ("round(d)", "select round(d) as r, id from f"),
+    ] {
+        let (_, o) = last(&format!("{SCALARS}model m grain r as {contract};"));
+        assert!(matches!(o, Outcome::Unproven(_)), "{e}: {o:?}");
+    }
+}
+
+/// Whether `k / y` is NULL depends on `y <> 0`, and this must not lead back to the condition that contains it
+#[test]
+fn division_inside_a_known_comparison() {
+    let (_, o) = last(
+        "model m grain x, y ensures n >= 1 as
+         select x, y, count(z / y) as n from c group by x, y having count(z / y) >= y and y <> 0;",
+    );
+    assert!(matches!(o, Outcome::Unproven(_)), "{o:?}");
+}
+
+#[test]
+fn errors_in_built_in_functions() {
+    for (e, want) in [
+        ("round(d / 2, 1)", "cannot be used for the result of a division"),
+        ("round(d, k)", "written as a constant"),
+        ("substring(t, 0)", "1 or more"),
+        ("t || k", "cast(... as text)"),
+        ("k % 0", "cannot divide by 0"),
+        ("k % n", "written as a constant"),
+        ("d % 2", "needs an int"),
+        ("greatest(k)", "greatest(a, b)"),
+        ("greatest(k, t)", "do not match"),
+        ("nullif(k, t)", "cannot compare different types"),
+        ("concat(t, o)", "a || b"),
+        ("extract(year from t)", "needs a date or timestamp"),
+        ("a - k", "only a whole number of days"),
+        (&format!("{}k{}", "nullif(".repeat(15), ", 1)".repeat(15)), "too large"),
+    ] {
+        let src = format!("{SCALARS}model m grain id as select id, {e} as r from f;");
+        let items = sqpt_syntax::parse(0, &src).unwrap_or_else(|d| panic!("{e}: {d:?}"));
+        let found = format!("{:?}", sqpt_core::resolve(items).unwrap_err());
+        assert!(found.contains(want), "{e}: {found}");
+    }
+    let e = sqpt_syntax::parse(0, "model m grain id as select extract(dow from a) as r from f;").unwrap_err();
+    assert!(format!("{e:?}").contains("isodow"), "{e:?}");
+}

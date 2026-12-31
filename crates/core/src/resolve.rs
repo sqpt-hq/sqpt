@@ -3,6 +3,7 @@
 mod contracts;
 mod functions;
 mod paths;
+mod scalar;
 mod scope;
 
 use functions::*;
@@ -12,7 +13,7 @@ use scope::*;
 use crate::eval::convert_constant;
 use crate::ir::*;
 use sqpt_syntax::ast::{self, BinOp, ExprKind, Item, Type};
-use sqpt_syntax::time::{DAY, Unit, add_months, clear_days_since, date_of, in_range, is_month_start, start_of_date};
+use sqpt_syntax::time::{DAY, Part, Unit, add_months, clear_days_since, date_of, in_range, is_month_start, start_of_date};
 use sqpt_syntax::{Diagnostic, Result, Span};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};

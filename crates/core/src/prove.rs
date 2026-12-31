@@ -13,6 +13,7 @@ mod nulls;
 mod range;
 mod references;
 mod rows;
+mod scalar;
 mod time;
 mod union;
 mod values;
@@ -248,6 +249,7 @@ impl<'a> Prover<'a> {
                 r.deps.extend(deps);
                 r
             }
+            Expr::Func(f, l) => self.func_range(f, l, float),
             Expr::Agg(AggFunc::Count, _, a) => {
                 // A group has at least one row, so the count is at least 1 if the counted value is not NULL
                 let one = if self.fault == Fault::CountAtLeastOne {
@@ -282,6 +284,22 @@ impl<'a> Prover<'a> {
         for (x, known) in &self.ranges {
             if x == e {
                 r.meet(known);
+            }
+        }
+        // From `x >= 0` and `x <> 0`, `x > 0`. The value is not NULL here, so it is enough that `x = 0` is not true
+        for (cond, is_true, deps) in &self.truths {
+            if let Expr::Bin(op, x, v) = cond
+                && *op == (if *is_true { BinOp::Ne } else { BinOp::Eq })
+                && **x == *e
+                && let Expr::Num { value, .. } = **v
+            {
+                let ends = [(r.lo, BinOp::Gt), (r.hi, BinOp::Lt)];
+                for (_, op) in ends.into_iter().filter(|(end, _)| *end == Some((value, false))) {
+                    r.meet(&Range {
+                        deps: deps.clone(),
+                        ..Range::from_cmp(op, value, ty == Some(Type::Int))
+                    });
+                }
             }
         }
         r

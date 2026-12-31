@@ -91,6 +91,21 @@ fn problems(e: &Expr, d: &dyn Dialect) -> Vec<String> {
     let mut v: Vec<String> = e.children().into_iter().flat_map(|c| problems(c, d)).collect();
     match e {
         Expr::Num { value, .. } if value.scale() > d.max_scale() => v.push(scale_error(d)),
+        // The rest is different there, such as `greatest` with NULL
+        Expr::Func(f, _)
+            if !d.supports(Type::Timestamp) && !matches!(f, Func::Lower | Func::Upper | Func::Concat | Func::Abs | Func::Substring(..)) =>
+        {
+            let what = match f {
+                Func::Trim => "`trim`",
+                Func::Round(_) => "`round`",
+                Func::Greatest => "`greatest`",
+                Func::Least => "`least`",
+                Func::Remainder(_) => "`%`",
+                Func::Extract(_) => "`extract`",
+                _ => "subtracting dates",
+            };
+            v.push(format!("{what} is not supported for {} yet", d.name()));
+        }
         Expr::Trunc(..) | Expr::Today(_) | Expr::AddDays(..) | Expr::AddMonths(..) | Expr::StartOfDay(..)
             if !d.supports(Type::Timestamp) =>
         {
