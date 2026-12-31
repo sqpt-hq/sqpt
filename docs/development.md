@@ -1,0 +1,53 @@
+# Development
+
+For people who change sqpt itself. [Architecture](architecture.md) explains how the parts work together and where to add things.
+
+## Repository layout
+
+| Path | Role |
+|---|---|
+| `crates/syntax` | Lexer, parser, and syntax tree with source positions |
+| `crates/core` | Name resolution, type checking, prover, counterexample search, and SQL output |
+| `crates/cli` | `init` / `check` / `build` / `docs` / `run` / `show` / `lsp` and error messages |
+| `crates/testing` | Random tests and fault tests |
+| `editors/vscode` | VS Code extension |
+| `install.sh` | Installs a released `sqpt` on macOS and Linux |
+
+## Testing
+
+```sh
+cargo test                                                 # tests for the rules and the CLI (needs the duckdb command)
+SQPT_TEST_POSTGRES=test_db cargo test --test postgres      # `run` and `show` on PostgreSQL (needs psql and a database for tests)
+cargo run --release -p sqpt-testing -- random 10000        # random tests
+cargo run --release -p sqpt-testing -- faults              # fault tests: break the prover on purpose and check that the random tests notice
+
+# VS Code extension. Opens a temporary VS Code window, separate from your usual settings
+cargo build && npm --prefix editors/vscode test
+
+# Compare with PostgreSQL (requires Node.js)
+npm install --ignore-scripts --prefix crates/testing/postgres
+cargo run --release -p sqpt-testing -- export 1000 | node crates/testing/postgres/check.mjs
+```
+
+`sqpt-testing` builds DuckDB from source, so the first build takes about 5 minutes. With `--no-default-features`, it downloads a prebuilt DuckDB instead, which is faster.
+If you change the rules of the prover, run both the random tests and the fault tests.
+
+GitHub Actions runs the same tests for pull requests and `main` (`.github/workflows/ci.yml`). The random tests use fewer cases there, and a different seed for each run. If one fails, use the seed shown in the log to reproduce it locally.
+
+The random tests found bugs in DuckDB itself. See [DuckDB bugs](duckdb-bugs.md).
+
+## Releasing
+
+There is no release yet. To make one:
+
+1. Set the new version in `Cargo.toml` (`workspace.package`) and `editors/vscode/package.json`. Run `cargo check` and `npm install --prefix editors/vscode` to update the lock files, and merge the change into `main`
+2. Push a tag with that version, such as `v0.1.0`. GitHub Actions builds the command for macOS, Linux and Windows and the VS Code extension, and puts them in a **draft** release (`.github/workflows/release.yml`)
+3. Check the draft on GitHub and publish it. Users cannot download anything before that
+
+While the repository is private, only people with access to it can download a release. Once it is public, this will install the latest version in `~/.local/bin` on macOS and Linux:
+
+```sh
+curl -fsSL https://github.com/okoshi-f/sqpt/releases/latest/download/install.sh | sh
+```
+
+On Windows, users will download and extract `sqpt-x86_64-pc-windows-msvc.zip`. The files are not signed, so macOS and Windows may block them when they are downloaded with a browser.

@@ -121,6 +121,13 @@ Says that there is only one row for each combination of these columns. `grain cu
 
 If a grain cannot be proven, sqpt shows what one row really represents and which `JOIN` multiplied the rows.
 
+### When the grain is not what you declared
+
+If a grain cannot be proven, sqpt shows what one output row really represents, which `JOIN` multiplied the rows, and how to fix it. For contracts on totals, it also shows the `JOIN` that multiplies rows.
+A fix is suggested only after sqpt has confirmed that it stops the rows from multiplying. sqpt never rewrites your SQL.
+
+Example: `sqpt check examples/grain`
+
 ## `ensures`
 
 ```text

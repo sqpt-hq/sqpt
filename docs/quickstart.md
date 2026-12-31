@@ -61,7 +61,7 @@ created in shop.duckdb:
   view customer_sales
 ```
 
-sqpt proved both promises from the SQL alone, checked that the data matches the `source`, and created a view. (It also prints a note about bugs in DuckDB. See [DuckDB bugs](../README.md#duckdb-bugs).)
+sqpt proved both promises from the SQL alone, checked that the data matches the `source`, and created a view. (It also prints a note about bugs in DuckDB. See [DuckDB bugs](duckdb-bugs.md).)
 
 Look at the result:
 
@@ -205,5 +205,5 @@ The SQL is still correct, but the data is not what you declared. Either fix the 
 ## Next steps
 
 - [Syntax reference](syntax.md): the promises you can write, and everything else that sqpt adds to SQL
-- [Editors](../README.md#editors): see errors while you type
+- [Editors](editors.md): see errors while you type
 - [`examples`](../examples): more models that succeed and fail

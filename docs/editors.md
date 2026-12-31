@@ -1,0 +1,26 @@
+# Editors
+
+`sqpt lsp` runs as a server for editors, using the Language Server Protocol. It shows the same results as `check` while you type.
+
+- Syntax errors, contracts that cannot be proven, and gaps in `case`, with the reasons, data that breaks the contract, and suggested fixes
+- Hover over a contract to see its proof status, or over a table name to see its columns and grain
+- Go to definition from a table name
+
+## VS Code
+
+The extension is not published. Install the `sqpt` command first, then build and install the extension:
+
+```sh
+cd editors/vscode
+npm install
+npm run package
+code --install-extension sqpt.vsix
+```
+
+If `sqpt` is not on your PATH, set its location in the `sqpt.path` setting.
+
+A directory with `sqpt.toml` is checked as [a project](projects.md). Without one, the whole open folder is checked together. If tables in different directories then have the same name, separate them with `sqpt.projects`. This repository uses `examples/*`.
+
+## Other editors
+
+Configure your editor to start `sqpt lsp` and communicate over standard input and output. You can pass `{"projects": [...], "dialect": "duckdb"}` as `initializationOptions`.

@@ -155,7 +155,7 @@ schema = "dev"
 ```
 
 - **`sqls`**: the directory with the `.sqpt` files. The default is `sqls`. Files outside it are not read
-- **`dialect`**: the [SQL dialect](../README.md#sql-dialects). The default is `duckdb`. The option `--dialect` has priority
+- **`dialect`**: the [SQL dialect](dialects.md). The default is `duckdb`. The option `--dialect` has priority
 - **`schema`**: where to create the views and tables (a dataset on BigQuery). The option `--schema` has priority
 - **`[env.name]`**: other schemas to write and read, for `--env name`. See [Environments](#environments)
 - **`[materialization]`**: how to save the models in a directory, `"view"` or `"table"`. It also applies to all directories below it. If several lines apply to a model, the one for the deepest directory is used. In this example, models in `facts` and `facts/monthly` are tables, and those in `facts/daily` and `facts/daily/recent` are views

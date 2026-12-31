@@ -8,7 +8,7 @@ use std::io::ErrorKind;
 use std::path::Path;
 use std::process::Command;
 
-/// Optimizers with bugs that change results (see "DuckDB bugs" in the README)
+/// Optimizers with bugs that change results (see `docs/duckdb-bugs.md`)
 const FAULTY_OPTIMIZERS: [&str; 3] = ["statistics_propagation", "common_subplan", "outer_join_simplification"];
 
 /// A note for people who use the generated SQL or the created views in other tools
@@ -16,7 +16,7 @@ pub fn optimizer_note() -> String {
     format!(
         "note: DuckDB 2.0.1 has bugs that change the results of correct SQL. To avoid them, run this first in connections that run the generated SQL or read the views:\n  \
          set disabled_optimizers = '{}';\n  \
-         See \"DuckDB bugs\" in the README",
+         See https://github.com/okoshi-f/sqpt/blob/main/docs/duckdb-bugs.md",
         FAULTY_OPTIMIZERS.join(",")
     )
 }
