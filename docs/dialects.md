@@ -20,6 +20,6 @@ sqpt handles each difference between dialects in one of these ways, so that the 
 - **Include it in the proof**: for example, rounding in products of two decimals. Only contracts that hold even with rounding are reported as proven, and sqpt warns about columns whose values may change
 - **Report an error**: for example, a constant with more digits than the dialect can represent
 
-To add a dialect, implement `Dialect` in `crates/core/src/dialect.rs` and add it to `ALL`.
+To add a dialect, implement `Dialect` in a new file in `crates/core/src/dialect/` and add it to `ALL` in `crates/core/src/dialect.rs`.
 An adapter does more than change the syntax. It must reproduce the meaning that the prover assumes, for example that division does not truncate.
 Differences that cannot be reproduced must be included in the proof or reported as errors.
