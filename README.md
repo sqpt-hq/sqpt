@@ -263,6 +263,22 @@ Some optimizers in DuckDB 2.0.1 change the results of correct SQL. Even when a c
 `run` and `show` turn these optimizers off for their own connection. To avoid the bugs in other tools, run `set disabled_optimizers = 'statistics_propagation,common_subplan,outer_join_simplification';` before the SQL. `run` and `build` also show this note when the output is for DuckDB.
 The random tests turn off the first two. When data causes an internal error, it is checked again with all optimizers turned off.
 
+## Releasing
+
+There is no release yet. To make one:
+
+1. Set the new version in `Cargo.toml` (`workspace.package`) and `editors/vscode/package.json`. Run `cargo check` and `npm install --prefix editors/vscode` to update the lock files, and merge the change into `main`
+2. Push a tag with that version, such as `v0.1.0`. GitHub Actions builds the command for macOS, Linux and Windows and the VS Code extension, and puts them in a **draft** release (`.github/workflows/release.yml`)
+3. Check the draft on GitHub and publish it. Users cannot download anything before that
+
+While the repository is private, only people with access to it can download a release. Once it is public, this will install the latest version in `~/.local/bin` on macOS and Linux:
+
+```sh
+curl -fsSL https://github.com/okoshi-f/sqpt/releases/latest/download/install.sh | sh
+```
+
+On Windows, users will download and extract `sqpt-x86_64-pc-windows-msvc.zip`. The files are not signed, so macOS and Windows may block them when they are downloaded with a browser.
+
 ## Repository layout
 
 | Path | Role |
@@ -272,3 +288,4 @@ The random tests turn off the first two. When data causes an internal error, it 
 | `crates/cli` | `check` / `build` / `run` / `show` / `lsp` and error messages |
 | `crates/testing` | Random tests and fault tests |
 | `editors/vscode` | VS Code extension |
+| `install.sh` | Installs a released `sqpt` on macOS and Linux |

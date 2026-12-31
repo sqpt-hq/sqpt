@@ -30,10 +30,13 @@ impl DuckDb {
     pub fn open(database: &OsStr, readonly: bool) -> Result<DuckDb, String> {
         let place = Path::new(database).display().to_string();
         // `duckdb` silently creates a missing file, so check first to catch typos
-        let path = std::fs::canonicalize(database).map_err(|e| match e.kind() {
-            ErrorKind::NotFound => format!("database {place} does not exist"),
-            _ => format!("database {place}: {e}"),
-        })?;
+        // An absolute path cannot be mistaken for an option
+        let path = std::fs::metadata(database)
+            .and_then(|_| std::path::absolute(database))
+            .map_err(|e| match e.kind() {
+                ErrorKind::NotFound => format!("database {place} does not exist"),
+                _ => format!("database {place}: {e}"),
+            })?;
         let mut command = Command::new("duckdb");
         // Do not depend on the user's configuration file or on output settings for AI agents
         command.env("DUCKDB_AGENT_MODE", "0").args(["-no-init", "-batch", "-bail", "-json"]);

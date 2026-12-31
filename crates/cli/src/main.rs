@@ -55,6 +55,7 @@ fn usage() -> String {
                                     do the same checks and show the result of a model
                                     (does not change the database)
   {NAME} lsp                          run the editor server on standard input and output
+  {NAME} --version                    show the version
 
 Each path is a .{EXTENSION} file or a directory (default: the current directory)
   --database DB   database to use (run and show only, required)
@@ -90,6 +91,10 @@ fn parse_args() -> Result<Args, String> {
         Some(c @ ("check" | "build" | "run" | "show")) => c.to_string(),
         Some("--help" | "-h" | "help") => {
             println!("{}", usage());
+            std::process::exit(0);
+        }
+        Some("--version" | "-V") => {
+            println!("{NAME} {}", env!("CARGO_PKG_VERSION"));
             std::process::exit(0);
         }
         _ => return Err(usage()),

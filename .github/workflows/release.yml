@@ -1,0 +1,136 @@
+name: Release
+
+# A tag such as v0.1.0 builds everything and creates a draft release. Nothing is public until you publish the draft
+on:
+  push:
+    tags: ["v*"]
+  # Only builds and checks the files, without creating a release
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - install.sh
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_VERSION: "1.99.1"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: Build (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      # Show the result of every system even if one fails
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux
+            os: ubuntu-latest
+            targets: x86_64-unknown-linux-musl aarch64-unknown-linux-musl
+          - name: macOS
+            os: macos-latest
+            targets: aarch64-apple-darwin x86_64-apple-darwin
+          - name: Windows
+            os: windows-latest
+            targets: x86_64-pc-windows-msvc
+    env:
+      TARGETS: ${{ matrix.targets }}
+      # The linker that comes with Rust can build for both processors, and musl needs nothing from the system
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install "$RUST_VERSION" --profile minimal --target "${TARGETS// /,}" && rustup default "$RUST_VERSION"
+      # The other systems are covered by ci.yml, or by the same code
+      - name: Test on Windows
+        if: runner.os == 'Windows'
+        run: cargo test --locked -p sqpt-syntax -p sqpt-core && cargo test --locked -p sqpt-cli --test cli
+      - name: Build and pack
+        run: |
+          mkdir dist
+          for target in $TARGETS; do
+            cargo build --locked --release -p sqpt-cli --target "$target"
+            dir=target/$target/release
+            cp README.md LICENSE "$dir"
+            if [ "$RUNNER_OS" = Windows ]; then
+              (cd "$dir" && 7z a "$GITHUB_WORKSPACE/dist/sqpt-$target.zip" sqpt.exe README.md LICENSE)
+            else
+              tar -czf "dist/sqpt-$target.tar.gz" -C "$dir" sqpt README.md LICENSE
+            fi
+          done
+      - name: Install an emulator for the other processor
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -yq qemu-user
+      - name: Run the commands
+        run: |
+          for target in $TARGETS; do
+            run=
+            [ "$target" = aarch64-unknown-linux-musl ] && run=qemu-aarch64
+            $run "target/$target/release/sqpt" --version
+            $run "target/$target/release/sqpt" check examples/ok
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sqpt-${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error
+
+  extension:
+    name: Build (VS Code extension)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+      - run: npm ci --ignore-scripts --prefix editors/vscode
+      - run: npm --prefix editors/vscode run package
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sqpt-vscode
+          path: editors/vscode/sqpt.vsix
+          if-no-files-found: error
+
+  release:
+    name: Check and release
+    needs: [build, extension]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Write the checksums and try the installer
+        run: |
+          cp install.sh dist
+          (cd dist && sha256sum -- * > SHA256SUMS && cat SHA256SUMS)
+          SQPT_BASE_URL="file://$PWD/dist" SQPT_INSTALL_DIR="$RUNNER_TEMP/bin" sh install.sh
+      - name: Check that the versions match the tag
+        if: github.ref_type == 'tag'
+        run: |
+          [ "$("$RUNNER_TEMP/bin/sqpt" --version)" = "sqpt ${TAG#v}" ]
+          [ "$(jq -r .version editors/vscode/package.json)" = "${TAG#v}" ]
+      - name: Create a draft release
+        if: github.ref_type == 'tag'
+        run: gh release create "$TAG" --draft --verify-tag --generate-notes --title "$TAG" dist/*
+        env:
+          GH_TOKEN: ${{ github.token }}
