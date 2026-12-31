@@ -66,8 +66,12 @@ impl Duck {
         Duck { c }
     }
 
-    /// False if DuckDB refuses a product with too many decimal places, which is an error and not a silently wrong value
+    /// False if sqpt or DuckDB refuses the program because of too many decimal places, which is an error and not a silently wrong value
     pub fn setup(&mut self, p: &Program) -> bool {
+        let refused = sqpt_core::dialect::check(p, &DuckDb, None);
+        if refused.iter().any(|e| e.message.contains("too many decimal places")) {
+            return false;
+        }
         // Drop the models of the previous program. Even with the same name, a view cannot replace a table or the other way round
         let old = "select 'drop view \"' || view_name || '\"' from duckdb_views() where not internal and schema_name = 'main'
             union all select 'drop table \"' || table_name || '\"' from duckdb_tables() where not internal and schema_name = 'main'";

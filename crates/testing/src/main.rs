@@ -586,7 +586,7 @@ fn random(count: u64, seed: u64) -> bool {
         crashed.into_inner()
     );
     println!(
-        "programs refused by DuckDB, with too many decimal places in a product: {}",
+        "programs refused by sqpt or DuckDB because of too many decimal places: {}",
         refused.into_inner()
     );
     println!("problems: {}", failures.len());

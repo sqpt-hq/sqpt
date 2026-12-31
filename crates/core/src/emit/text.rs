@@ -8,6 +8,7 @@ fn display(e: &Expr, col: &dyn Fn(usize, usize) -> String, ty: &dyn Fn(usize, us
         d: &DuckDb,
         col,
         ty,
+        digits: &|_, _| unreachable!("only for SQL"),
         language: true,
     }
     .expr(e)

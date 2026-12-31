@@ -1,4 +1,5 @@
 use super::*;
+use crate::digits::{DEFAULT_PLACES, ROUNDED};
 
 pub struct DuckDb;
 
@@ -36,10 +37,13 @@ impl Dialect for DuckDb {
     /// The result of `round` can have up to 38 digits before the decimal point. In a `union` or `coalesce` with a decimal that has
     /// decimal places, the common type would then have no room for them, and DuckDB would drop them without an error
     fn round(&self, x: &str, places: i64) -> String {
-        let scale = places.max(0);
-        format!("cast(round({x}, {places}) as decimal({}, {scale}))", 20 + scale)
+        let scale = places.max(0) as u32;
+        format!("cast(round({x}, {places}) as decimal({}, {scale}))", ROUNDED + scale)
     }
-    fn type_test(&self, _: &[String], from: &str, c: &str, ty: Type) -> String {
+    fn wide_decimal(&self, places: u32) -> Option<String> {
+        Some(format!("decimal(38, {places})"))
+    }
+    fn type_test(&self, _: &[String], from: &str, c: &str, ty: Type, digits: Option<(u32, u32)>) -> String {
         let ok = match ty {
             Type::Int => format!(
                 "typeof({c}) in ({})",
@@ -56,7 +60,15 @@ impl Dialect for DuckDb {
                     "UHUGEINT"
                 ])
             ),
-            Type::Decimal => format!("typeof({c}) like 'DECIMAL%'"),
+            // The type is written as `DECIMAL(12,2)`
+            Type::Decimal => {
+                let part = |n: u32| format!("try_cast(regexp_extract(typeof({c}), '([0-9]+),([0-9]+)', {n}) as int)");
+                let (all, places) = (part(1), part(2));
+                match digits {
+                    None => format!("typeof({c}) like 'DECIMAL%' and {places} <= {DEFAULT_PLACES}"),
+                    Some((n, s)) => format!("typeof({c}) like 'DECIMAL%' and {places} <= {s} and {all} - {places} <= {}", n - s),
+                }
+            }
             Type::Text => format!("typeof({c}) = 'VARCHAR'"),
             Type::Date => format!("typeof({c}) = 'DATE'"),
             Type::Timestamp => format!("typeof({c}) = 'TIMESTAMP'"),

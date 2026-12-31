@@ -502,3 +502,32 @@ fn checks_on_conversions_are_tested() {
     let (code, out) = db.run();
     assert!(code == 1 && out.contains("try_cast(day as date)"), "{out}");
 }
+
+#[test]
+fn digits_of_decimals() {
+    let db = Db::new("digits");
+    let write = |ty: &str| {
+        let source = format!("source t from raw.t (id int not null, d {ty}, e decimal(6, 4)) grain id;");
+        let model = "model m grain x tested because 'one row' as select coalesce(sum(d * e), sum(d)) as x from t where id > 1
+            union all select sum(d) as x from t;";
+        fs::write(db.0.join("a.sqpt"), source + model).unwrap();
+    };
+    db.sql("create table raw.t (id int, d decimal(12, 3), e decimal(6, 4)); insert into raw.t values (1, 0.125, 1), (2, 1.5, 0.0625)");
+    write("decimal(12, 3)");
+    let (code, out) = db.run();
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(db.sql("from m order by x"), "0.0937500\n1.6250000");
+    // Fewer decimal places, or fewer digits before the decimal point, than the column has
+    for ty in ["decimal(12, 2)", "decimal(11, 3)"] {
+        write(ty);
+        let (code, out) = db.run();
+        assert!(code == 1 && out.contains("DECIMAL(12,3)"), "{ty}: {code} {out}");
+    }
+    write("decimal");
+    assert_eq!(db.run().0, 0);
+    for ty in ["decimal(20, 10)", "int", "double"] {
+        db.sql(&format!("drop view if exists m; alter table raw.t alter d type {ty}"));
+        let (code, out) = db.run();
+        assert!(code == 1 && !out.contains("Conversion Error"), "{ty}: {code} {out}");
+    }
+}

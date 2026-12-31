@@ -343,8 +343,9 @@ impl Parser<'_> {
         if self.at_sym("(") {
             return Err(Diagnostic::new(
                 self.peek().span,
-                format!("precision and scale are not supported. Write just `{}`", ty.name()),
-            ));
+                format!("the number of digits is not supported here. Write just `{}`", ty.name()),
+            )
+            .note("only a `decimal` column of a source can have it, such as `decimal(12, 2)`"));
         }
         if ty == Type::Timestamp && (self.at("with") || self.at("without")) {
             return Err(Diagnostic::new(
@@ -353,6 +354,30 @@ impl Parser<'_> {
             ));
         }
         Ok((ty, t.span))
+    }
+
+    /// The number of digits after `decimal`
+    fn digits(&mut self) -> Result<(u32, u32)> {
+        let start = self.expect_sym("(")?;
+        let number = |p: &mut Self| match &p.peek().tok {
+            Tok::Number(n) => {
+                let n = n.parse::<u32>().ok();
+                p.next();
+                Ok(n)
+            }
+            _ => p.unexpected("a number of digits"),
+        };
+        let all = number(self)?;
+        let places = if self.eat_sym(",") { number(self)? } else { Some(0) };
+        let end = self.expect_sym(")")?;
+        match (all, places) {
+            (Some(all @ 1..=38), Some(places @ 0..=18)) if places <= all => Ok((all, places)),
+            _ => Err(Diagnostic::new(
+                start.to(end),
+                "write the number of digits and how many of them are decimal places, such as `decimal(12, 2)`",
+            )
+            .note("at most 38 digits, and at most 18 decimal places")),
+        }
     }
 
     fn function(&mut self) -> Result<Function> {
@@ -395,7 +420,12 @@ impl Parser<'_> {
 
     fn column_def(&mut self) -> Result<ColumnDef> {
         let name = self.ident("a column name")?;
-        let ty = self.ty("a column type", false)?.0;
+        let (ty, digits) = if self.at("decimal") && *self.peek_at(1) == Tok::Sym("(") {
+            self.next();
+            (Type::Decimal, Some(self.digits()?))
+        } else {
+            (self.ty("a column type", false)?.0, None)
+        };
         let (mut not_null, mut check, mut references, mut description) = (None, None, None, None);
         loop {
             if self.at("not") && not_null.is_none() {
@@ -418,6 +448,7 @@ impl Parser<'_> {
         Ok(ColumnDef {
             name,
             ty,
+            digits,
             not_null,
             check,
             references,

@@ -60,7 +60,7 @@ impl Dialect for Snowflake {
     fn product_scale(&self) -> Option<u32> {
         Some(12)
     }
-    fn type_test(&self, _: &[String], from: &str, c: &str, ty: Type) -> String {
+    fn type_test(&self, _: &[String], from: &str, c: &str, ty: Type, _: Option<(u32, u32)>) -> String {
         let like = match ty {
             Type::Int => "NUMBER(%,0)%",
             Type::Decimal => "NUMBER(%",

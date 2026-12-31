@@ -60,7 +60,7 @@ impl Dialect for BigQuery {
     fn max_scale(&self) -> u32 {
         9
     }
-    fn type_test(&self, table: &[String], _: &str, c: &str, ty: Type) -> String {
+    fn type_test(&self, table: &[String], _: &str, c: &str, ty: Type, _: Option<(u32, u32)>) -> String {
         let like = match ty {
             Type::Int => "INT64",
             Type::Decimal => "NUMERIC%",

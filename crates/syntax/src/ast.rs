@@ -76,6 +76,8 @@ pub struct Descriptions {
 pub struct ColumnDef {
     pub name: Ident,
     pub ty: Type,
+    /// For `decimal(12, 2)`, the number of digits and how many of them are decimal places
+    pub digits: Option<(u32, u32)>,
     pub not_null: Option<Span>,
     pub check: Option<Expr>,
     pub references: Option<Reference>,

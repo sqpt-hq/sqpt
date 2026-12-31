@@ -116,6 +116,12 @@ pub trait Dialect: Sync {
         format!("round({x}, {places})")
     }
 
+    /// If combining decimals can silently drop decimal places, a type with this number of places that has room for all of them.
+    /// See `digits`
+    fn wide_decimal(&self, _places: u32) -> Option<String> {
+        None
+    }
+
     /// Functions to use where min / max do not accept bool
     fn bool_min_max(&self) -> Option<(&'static str, &'static str)> {
         None
@@ -141,8 +147,9 @@ pub trait Dialect: Sync {
         format!("create or replace table {name} as\n{select};\n")
     }
 
-    /// SQL that returns rows if a column does not have the declared type. `table` is the name of the table, `from` is how the SQL refers to it
-    fn type_test(&self, table: &[String], from: &str, column: &str, ty: Type) -> String;
+    /// SQL that returns rows if a column does not have the declared type. `table` is the name of the table, `from` is how the SQL refers to it,
+    /// `digits` is the declared number of digits and decimal places of a decimal
+    fn type_test(&self, table: &[String], from: &str, column: &str, ty: Type, digits: Option<(u32, u32)>) -> String;
 }
 
 /// The available dialects. The first one is the default

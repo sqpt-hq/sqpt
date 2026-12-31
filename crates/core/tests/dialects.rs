@@ -246,3 +246,91 @@ fn casts_check_the_form_of_the_text() {
         }
     }
 }
+
+/// DuckDB drops decimal places without an error when it combines a sum with a number that has more of them
+#[test]
+fn combined_decimals_keep_their_decimal_places() {
+    let sql = |dialect: &str, columns: &str, query: &str| {
+        let src = format!("source a from raw.t (id int not null, {columns}) grain id; model m grain unproven as {query};")
+            .replace("grain unproven", "grain x tested because 'not important here'");
+        let p = sqpt_core::resolve(sqpt_syntax::parse(0, &src).unwrap()).unwrap();
+        let errors = dialect::check(&p, d(dialect), None);
+        let emitter = Emitter {
+            p: &p,
+            d: d(dialect),
+            schema: None,
+        };
+        match errors.first() {
+            Some(e) => e.message.clone(),
+            None => emitter.create_sql(p.rels.len() - 1),
+        }
+    };
+    let (plain, short) = ("d decimal, e decimal", "d decimal(12, 2), e decimal(6, 4)");
+    for (columns, query, want) in [
+        (
+            plain,
+            "select coalesce(sum(d), 0.125) as x from a",
+            "coalesce(cast(sum(a.d) as decimal(38, 9)), 0.125)",
+        ),
+        (
+            short,
+            "select coalesce(sum(d), 0.125) as x from a",
+            "coalesce(cast(sum(a.d) as decimal(38, 3)), 0.125)",
+        ),
+        (
+            short,
+            "select greatest(sum(d), min(e)) as x from a",
+            "greatest(cast(sum(a.d) as decimal(38, 4)), cast(min(a.e) as decimal(38, 4)))",
+        ),
+        (
+            short,
+            "select case when count(*) > 1 then sum(d) else sum(d * e) end as x from a",
+            "then cast(sum(a.d) as decimal(38, 6)) else cast(sum(a.d * a.e) as decimal(38, 6)) end",
+        ),
+        (
+            short,
+            "select sum(d) as x from a union all select sum(e) as x from a",
+            "cast(sum(a.d) as decimal(38, 4)) as x",
+        ),
+        (
+            short,
+            "select coalesce(max(e), 12345678901234567.5 * 123456789012345678) as x from a",
+            "12345678901234567.5 * 123456789012345678 as decimal(38, 4))",
+        ),
+        // These have room for everything
+        (plain, "select coalesce(sum(d), 0) as x from a", "coalesce(sum(a.d), 0)"),
+        (plain, "select coalesce(max(d), sum(d)) as x from a", "coalesce(max(a.d), sum(a.d))"),
+        (short, "select coalesce(d, e) as x from a", "coalesce(a.d, a.e)"),
+        (
+            short,
+            "select coalesce(sum(d) / 2, sum(d)) as x from a",
+            "coalesce(sum(a.d) / 2, sum(a.d))",
+        ),
+        (
+            plain,
+            "select coalesce(sum(d * e * d), sum(d)) as x from a",
+            "too many decimal places",
+        ),
+        (
+            plain,
+            "select sum(d * e * d) as x from a union all select sum(d) as x from a",
+            "too many decimal places",
+        ),
+        (short, "select coalesce(sum(d * e * d), sum(d)) as x from a", "decimal(38, 8)"),
+    ] {
+        let got = sql("duckdb", columns, query);
+        assert!(got.contains(want), "{query}\n{got}");
+        assert!(!sql("postgres", columns, query).contains("decimal"), "{query}");
+    }
+}
+
+#[test]
+fn digits_are_declared_only_in_sources() {
+    let error = |src: &str| sqpt_syntax::parse(0, src).unwrap_err().message;
+    for ty in ["decimal(2, 3)", "decimal(39, 2)", "decimal(38, 19)", "decimal(0)"] {
+        let e = error(&format!("source a from t (d {ty}) grain unknown;"));
+        assert!(e.contains("such as `decimal(12, 2)`"), "{ty}: {e}");
+    }
+    let e = error("source a from t (d text) grain unknown; model m grain x as select cast(d as decimal(12, 2)) as x from a;");
+    assert!(e.contains("not supported here"), "{e}");
+}

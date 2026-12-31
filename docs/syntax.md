@@ -56,10 +56,31 @@ grain order_id;
 
 - The proofs assume that these declarations are true. `sqpt run` checks them on the real data, and so do the files that `sqpt build` writes to `tests/`
 - List only the columns that you use
-- The types are `int`, `decimal`, `text`, `date`, `timestamp`, `timestamptz` and `bool`. Write `decimal` without precision or scale. See [Dates and times](#dates-and-times) for the difference between the two timestamps
+- The types are `int`, `decimal`, `text`, `date`, `timestamp`, `timestamptz` and `bool`. You can add the number of digits to `decimal` in a source: see [Digits of decimals](#digits-of-decimals). See [Dates and times](#dates-and-times) for the difference between the two timestamps
 - `check` has the same meaning as in a database: NULL passes. Add `not null` if NULL is not allowed. The condition can use other columns of the same row, and functions
 - `check` can also state a rule across columns. For "A implies B", write `not A or B`, such as `check (status <> 'cancelled' or amount is null)`. The proofs use both parts
 - `grain` is required. If you do not know what one row represents, write `grain unknown`. Many contracts then cannot be proven
+
+### Digits of decimals
+
+`decimal(12, 2)` declares that a column has at most 12 digits, of which at most 2 are decimal places. It is optional. Without it, sqpt assumes at most 9 decimal places in DuckDB, and `sqpt run` stops if the column has a type with more.
+
+```sql
+source price_history from raw.price_history (
+  price_id int not null,
+  price    decimal(12, 2) not null,
+  rate     decimal(6, 4)
+)
+grain price_id;
+```
+
+This matters in DuckDB, where every decimal has room for 38 digits. When `coalesce`, `case`, `greatest`, `least` or `union` combines a sum with a number that has more decimal places, DuckDB would drop decimal places without an error. sqpt converts the values first, so that they stay exact:
+
+- A number that is too large for the converted type is an error in the database, not a wrong result
+- Without declared digits, some columns have more zeros at the end than needed, such as `1.250000000`. Declare the digits to avoid that
+- If more than 18 decimal places would be needed, sqpt reports an error. Declare the digits, or use `round` first
+
+The digits can be declared only in a source. Elsewhere, write just `decimal`.
 
 ## `model`
 

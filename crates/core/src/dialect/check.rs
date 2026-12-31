@@ -1,10 +1,19 @@
 //! Finds what a dialect cannot express with the same meaning, and results that it may change.
 
 use super::*;
+use crate::digits;
 
 /// Whether this dialect can express SQL with the same meaning as the proofs
 pub fn check(p: &Program, d: &dyn Dialect, schema: Option<&str>) -> Vec<Diagnostic> {
     let mut errors = vec![];
+    let too_many_places = |rel: &Rel, what: String| {
+        Diagnostic::new(
+            rel.span,
+            format!("`{}`, {what}: the values can have too many decimal places for {} to combine them", rel.name, d.name()),
+        )
+        .note("round them first, such as `round(price * rate, 4)`")
+        .note("or declare the digits of the columns in the source, such as `price decimal(12, 2)`. Without them, a column can have 9 decimal places")
+    };
     let target = schema.or(d.default_schema());
     for rel in &p.rels {
         let mut exprs: Vec<&Expr> = vec![];
@@ -23,6 +32,12 @@ pub fn check(p: &Program, d: &dyn Dialect, schema: Option<&str>) -> Vec<Diagnost
                     d.max_name()
                 ),
             ));
+        }
+        if let Some((parts, _)) = rel.union()
+            && d.wide_decimal(0).is_some()
+            && let Some(c) = digits::union_has_too_many(p, parts)
+        {
+            errors.push(too_many_places(rel, format!("column `{}` of the `union`", rel.cols[c].name)));
         }
         match &rel.kind {
             RelKind::Source { table, checks, .. } => {
@@ -65,6 +80,9 @@ pub fn check(p: &Program, d: &dyn Dialect, schema: Option<&str>) -> Vec<Diagnost
                 exprs.extend(query.tables.iter().filter_map(|t| t.on.as_ref()));
                 exprs.extend(query.items.iter().chain(&query.where_).chain(&query.group_by).chain(&query.having));
                 for e in exprs {
+                    if d.wide_decimal(0).is_some() && digits::has_too_many(e, &|t, c| p.digits[query.tables[t].rel][c]) {
+                        errors.push(too_many_places(rel, format!("`{}`", p.show(query, e))));
+                    }
                     for m in problems(e, d) {
                         errors.push(Diagnostic::new(rel.span, format!("`{}`, `{}`: {m}", rel.name, p.show(query, e))));
                     }
