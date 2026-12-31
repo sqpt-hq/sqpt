@@ -572,7 +572,7 @@ fn materialization_of_directories() {
     let model = |name: &str| format!("model {name} grain order_id as select order_id from /sources/orders;");
     d.write("sqls/facts/daily/a.sqpt", &model("a"));
     d.write("sqls/facts/daily/recent/b.sqpt", &model("b"));
-    d.write("sqls/facts/daily/c.sqpt", &model("c materialized"));
+    d.write("sqls/facts/daily/c.sqpt", &model("c materialization table"));
     d.write("sqls/facts_old/d.sqpt", &model("d"));
     let tables = |settings: &str| {
         d.write("sqpt.toml", settings);
@@ -598,6 +598,20 @@ fn materialization_of_directories() {
         tables("[materialization]\n\".\" = \"table\"\n\"facts\" = \"view\"\n\"facts/daily/recent\" = \"table\""),
         "dimensions__customers facts__daily__c facts__daily__recent__b facts_old__d"
     );
+    // The model decides over all settings, and `check` shows it
+    d.write("sqls/facts/daily/a.sqpt", &model("a materialization view"));
+    assert_eq!(
+        tables("[materialization]\n\".\" = \"table\""),
+        "dimensions__customers facts__daily__c facts__daily__recent__b facts__orders facts_old__d"
+    );
+    let (_, out) = d.run(&["check"]);
+    for want in [
+        "/facts/daily/a (view, set in the model)",
+        "/facts/daily/c (table, set in the model)",
+        "/facts/orders (table)",
+    ] {
+        assert!(out.contains(&format!("model {want}\n")), "{out}");
+    }
     for (settings, want) in [
         ("[materialization]\n\"fact\" = \"table\"", "no directory `fact` in `sqls`"),
         ("[materialization]\n\"facts\" = \"tabel\"", "but found \"tabel\""),

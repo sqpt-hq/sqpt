@@ -113,14 +113,14 @@ fn run_creates_and_replaces_models() {
     assert_ne!(db.id("big"), big);
     assert_eq!(db.objects(), "v big, v n");
     // Switching to a table. It can be created again even if a view reads it
-    let table = BIG.replace("model big", "model big materialized");
+    let table = BIG.replace("model big", "model big materialization table");
     db.write(&format!("{table}{N}"));
     for _ in 0..2 {
         let out = db.run(0);
         assert!(out.contains("table big") && out.contains("view n"), "{out}");
         assert_eq!(db.objects(), "r big, v n");
     }
-    db.write(&format!("{BIG}{}", N.replace("model n", "model n materialized")));
+    db.write(&format!("{BIG}{}", N.replace("model n", "model n materialization table")));
     db.run(0);
     assert_eq!(db.objects(), "v big, r n");
 }
@@ -150,7 +150,7 @@ fn failures_change_nothing() {
     let raw = db.raw();
     let model = |min: i32| {
         format!(
-            "model m materialized grain id tested amount >= {min} because 'x' as select id, amount from orders where amount is not null;"
+            "model m materialization table grain id tested amount >= {min} because 'x' as select id, amount from orders where amount is not null;"
         )
     };
     db.write(&model(10));
@@ -218,7 +218,7 @@ fn other_objects_are_kept() {
     db.run(0);
     db.sql("create view mine as select id from big");
     db.run(0);
-    db.write(&BIG.replace("model big", "model big materialized"));
+    db.write(&BIG.replace("model big", "model big materialization table"));
     let out = db.run(2);
     assert!(out.contains("cannot replace view big") && out.contains("mine"), "{out}");
     assert_eq!(db.objects(), "v big, v mine, v n");

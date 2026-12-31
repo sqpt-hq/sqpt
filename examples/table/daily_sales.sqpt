@@ -1,4 +1,4 @@
--- Saving as a table: make a slow aggregate materialized, so that it is not calculated again on each read
+-- Saving as a table: make a slow aggregate a table, so that it is not calculated again on each read
 source orders from raw.orders (
   order_id   int not null,
   ordered_on date not null,
@@ -6,7 +6,8 @@ source orders from raw.orders (
 )
 grain order_id;
 
-model daily_sales materialized
+model daily_sales
+materialization table
 grain ordered_on
 ensures total >= 0
 ensures sum(total) = sum(orders.amount)

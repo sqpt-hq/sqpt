@@ -141,7 +141,7 @@ fn rounding_only_affects_bounds_finer_than_the_scale() {
 
 #[test]
 fn materialized_models_are_tables() {
-    let m = "model m materialized grain id as select id from a;";
+    let m = "model m materialization table grain id as select id from a;";
     for n in ["duckdb", "bigquery", "snowflake"] {
         assert!(view(n, m).contains("\ncreate or replace table marts.m as\nselect"), "{n}");
     }
@@ -155,7 +155,7 @@ fn materialized_models_are_tables() {
     ]
     .map(at);
     assert!(order.is_sorted(), "{sql}");
-    assert!(view("duckdb", "model materialized grain id as select id from a;").contains("create or replace view marts.materialized"));
+    assert!(view("duckdb", "model materialization grain id as select id from a;").contains("create or replace view marts.materialization"));
 }
 
 #[test]
@@ -173,12 +173,15 @@ fn postgres_model_names_are_not_cut() {
 }
 
 #[test]
-fn materialized_comes_right_after_the_name() {
-    for m in [
-        "model m grain id materialized as select id from a;",
-        "model m materialized materialized grain id as select id from a;",
+fn materialization_comes_right_after_the_name() {
+    let once = "right after the model name";
+    for (m, want) in [
+        ("grain id materialization table", once),
+        ("materialization view materialization table grain id", once),
+        ("materialization tabel grain id", "expected `view` or `table`"),
     ] {
+        let m = &format!("model m {m} as select id from a;");
         let e = sqpt_syntax::parse(0, m).unwrap_err();
-        assert!(e.message.contains("right after the model name"), "{}", e.message);
+        assert!(e.message.contains(want), "{}", e.message);
     }
 }

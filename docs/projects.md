@@ -116,6 +116,17 @@ sqls = "sqls"
 - **`sqls`**: the directory with the `.sqpt` files. The default is `sqls`. Files outside it are not read
 - **`[materialization]`**: how to save the models in a directory, `"view"` or `"table"`. It also applies to all directories below it. If several lines apply to a model, the one for the deepest directory is used. In this example, models in `facts` and `facts/monthly` are tables, and those in `facts/daily` and `facts/daily/recent` are views
 
-Write the directories from `sqls`, in quotes. `"."` means all models. Models are views if no line applies. A model with [`materialized`](syntax.md#materialized) is always a table, whatever the settings say.
+Write the directories from `sqls`, in quotes. `"."` means all models. Models are views if no line applies.
+
+To change a single model, for example for performance, write [`materialization`](syntax.md#materialization) in the model. It has priority over all settings, and the name in the database stays the same:
+
+```text
+model orders
+materialization view
+grain order_id
+...
+```
+
+`sqpt check` shows how each model is saved, and marks those that are set in the model.
 
 A misspelled setting, or a directory that does not exist, is an error.

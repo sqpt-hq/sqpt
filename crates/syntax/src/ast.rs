@@ -78,8 +78,8 @@ pub struct Reference {
 #[derive(Debug, Clone)]
 pub struct Model {
     pub name: Ident,
-    /// Save as a table instead of a view
-    pub materialized: bool,
+    /// `materialization table` is true and `materialization view` is false. None if the model does not say it
+    pub table: Option<bool>,
     pub contract: Contract,
     pub query: Query,
 }

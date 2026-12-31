@@ -2,7 +2,6 @@
 
 use sqpt_core::ir::Program;
 use sqpt_core::{EXTENSION, NAME, resolve, resolve_project};
-use sqpt_syntax::ast::Item;
 use sqpt_syntax::{Diagnostic, SourceFile, Span, parse};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -21,7 +20,8 @@ sqls = "sqls"
 
 # How to save the models in a directory and in all directories below it: "view" or "table".
 # If several lines apply to a model, the one for the deepest directory is used.
-# Models are views if no line applies. "." means all models
+# Models are views if no line applies. "." means all models. A model can also say it itself,
+# with `materialization view` or `materialization table` after its name
 [materialization]
 # "facts" = "table"
 # "facts/daily" = "view"
@@ -45,7 +45,7 @@ struct Layout {
     dirs: Vec<String>,
     /// The path from the project directory
     origins: Vec<String>,
-    /// Whether models are saved as tables
+    /// Whether models are saved as tables, unless they say something else
     tables: Vec<bool>,
 }
 
@@ -73,12 +73,7 @@ impl Input {
             return Err(errors);
         }
         let Some(layout) = &self.layout else { return resolve(items) };
-        for it in &mut items {
-            if let Item::Model(m) = it {
-                m.materialized |= layout.tables[m.name.span.file];
-            }
-        }
-        let mut program = resolve_project(items, &layout.dirs)?;
+        let mut program = resolve_project(items, &layout.dirs, &layout.tables)?;
         program.files = layout.origins.clone();
         Ok(program)
     }

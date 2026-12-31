@@ -64,7 +64,7 @@ sqpt init my_project
 ```
 
 This creates a settings file, an empty README and the directories `sqls/sources`, `sqls/facts` and `sqls/dimensions`.
-Each directory is a namespace, so `facts/orders` and `sources/orders` can both exist. Refer to other directories with a path, such as `from ../sources/orders`. In `sqpt.toml`, you choose for each directory whether its models are saved as views or tables.
+Each directory is a namespace, so `facts/orders` and `sources/orders` can both exist. Refer to other directories with a path, such as `from ../sources/orders`. In `sqpt.toml`, you choose for each directory whether its models are saved as views or tables. A single model can override this with `materialization view` or `materialization table`.
 
 **[Projects](docs/projects.md)** describes the paths, the settings and the names in the database.
 
@@ -117,7 +117,7 @@ Views read the current data each time, so run `sqpt run` again when the data cha
 `--database` takes a database name, a URL such as `postgresql://user@host/shop`, or connection settings such as `service=shop`. It is passed to `psql -d`.
 
 - **Passwords**: sqpt does not ask for a password. Put it in [`~/.pgpass`](https://www.postgresql.org/docs/current/libpq-pgpass.html) or the `PGPASSWORD` environment variable. Do not put it in `--database`, where other users of the computer can see it
-- **What is replaced**: `run` replaces a view in place if its columns stay the same or are only added at the end. Otherwise it drops the view and creates it again, together with the views of your models that read it. A `materialized` table is always created again
+- **What is replaced**: `run` replaces a view in place if its columns stay the same or are only added at the end. Otherwise it drops the view and creates it again, together with the views of your models that read it. A table is always created again
 - **Permissions and indexes**: anything that is created again loses the permissions and indexes you added by hand. `alter default privileges` can set the permissions of new views and tables
 - **Views of other people**: if a view that `run` did not create reads something that must be dropped, `run` stops with an error and changes nothing. The same happens with a view of a model that you have removed from your files
 - **Locks**: queries that read a dropped or replaced view or table wait until `run` finishes
@@ -129,7 +129,7 @@ A `.sqpt` file is SQL with these additions. **[Syntax reference](docs/syntax.md)
 | Syntax | What it is for |
 |---|---|
 | `source` | Declare a table in the database and what you know about it |
-| `model` | Name a query and its contracts. Add `materialized` to save the result as a table instead of a view |
+| `model` | Name a query and its contracts. Add `materialization table` to save the result as a table instead of a view |
 | `grain` | Say what one row represents |
 | `ensures`, `implies` | Contracts that must be proven |
 | `references` | Say that every value is also in another table, so that a join finds a match for every row |
@@ -157,7 +157,7 @@ sqpt check --dialect all examples/tax   # compare what changes between dialects
 | Dialect | Tested on a real engine | Notes |
 |---|---|---|
 | `duckdb` | Yes (2.0.1) | |
-| `postgres` | Yes (PGlite, PostgreSQL 19) | If you change the columns of a view or their types, drop the view by hand first. `create or replace view` cannot replace it: it fails and the old view remains. A `materialized` table cannot be rebuilt while a view reads from it, so drop that view first. `sqpt run` does both for the models in your files |
+| `postgres` | Yes (PGlite, PostgreSQL 19) | If you change the columns of a view or their types, drop the view by hand first. `create or replace view` cannot replace it: it fails and the old view remains. A table cannot be rebuilt while a view reads from it, so drop that view first. `sqpt run` does both for the models in your files |
 | `bigquery` | **Not yet** | `--schema dataset` is required. Products of two decimals may be rounded |
 | `snowflake` | **Not yet** | Products of two decimals may be rounded |
 

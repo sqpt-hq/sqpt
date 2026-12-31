@@ -6,7 +6,7 @@ A `.sqpt` file is SQL with a few additions. This page describes the additions. T
 |---|---|
 | [`source`](#source) | Declare a table in the database and what you know about it |
 | [`model`](#model) | Name a query and its contracts. Creates a view |
-| [`materialized`](#materialized) | Save a model as a table instead |
+| [`materialization`](#materialization) | Choose whether a model is saved as a view or a table |
 | [`grain`](#grain) | Say what one row represents |
 | [`ensures`](#ensures) | A contract that must be proven |
 | [`implies`](#implies) | A contract for some of the rows |
@@ -59,7 +59,8 @@ grain order_id;
 ## `model`
 
 ```text
-model name [materialized]
+model name
+[materialization view | table]
 contracts
 as
 query;
@@ -83,12 +84,13 @@ The contracts are `grain`, `ensures` and `tested`, in any order. `grain` is requ
 
 If any contract is unproven, sqpt writes no SQL and does not touch the database.
 
-## `materialized`
+## `materialization`
 
-Saves the result as a table instead of a view, for example for a slow aggregate. Write it right after the name.
+Chooses how a model is saved: `materialization table` or `materialization view`. A table can help with a slow aggregate, for example. Write it right after the name, before the contracts. Without it, the model is a view, or what the [settings of the project](projects.md#settings) say for its directory.
 
 ```sql
-model status_sales materialized
+model status_sales
+materialization table
 grain status
 ensures sum(total) = sum(orders.amount)
 as
@@ -97,11 +99,10 @@ from orders
 group by status;
 ```
 
+- `materialization` in a model has priority over the settings of the project
 - The whole table is rebuilt each time you run `sqpt run` or the output of `build`. Updating only new rows is not supported
 - Until then, the table keeps the old data. A contract that compares totals with another table, such as `sum(total) = sum(orders.amount)`, holds for the data at the time of the run
 - The proofs are the same as for a view, and other models can use the table in the same way
-
-In a [project](projects.md#settings), you can also set this for a whole directory.
 
 ## `grain`
 

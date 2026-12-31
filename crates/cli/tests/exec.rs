@@ -307,7 +307,7 @@ fn materialized_models_become_tables() {
         )
     };
     let tables = || db.sql("select table_name from duckdb_tables() where schema_name = 'main' order by 1");
-    write(" materialized", "");
+    write(" materialization table", "");
     for _ in 0..2 {
         let (code, out) = db.run();
         assert_eq!(code, 0, "{out}");
@@ -323,13 +323,13 @@ fn materialized_models_become_tables() {
     assert_eq!(db.run().0, 0);
     assert_eq!(db.sql("select count(*) from n"), "2");
     // Switching between a view and a table replaces what sqpt created
-    write("", " materialized");
+    write("", " materialization table");
     let (code, out) = db.run();
     assert_eq!(code, 0, "{out}");
     assert_eq!((tables().as_str(), db.views().as_str()), ("n", "main.big"));
     // After a failure, a view is still a view and a table is still a table
     db.sql("insert into raw.orders values (5, -1, 'e')");
-    write(" materialized", "");
+    write(" materialization table", "");
     assert_eq!(db.run().0, 1);
     assert_eq!((tables().as_str(), db.views().as_str()), ("n", "main.big"));
     // What sqpt did not create is never touched, whether a view or a table

@@ -187,6 +187,22 @@ pub fn kind_name(p: &Program, r: RelId) -> &'static str {
     }
 }
 
+/// How a model is saved, to add after its name
+pub fn storage(p: &Program, r: RelId) -> &'static str {
+    match p.rels[r].kind {
+        RelKind::Model { .. } if p.is_function => "",
+        RelKind::Model {
+            materialized, explicit, ..
+        } => match (materialized, explicit) {
+            (true, true) => " (table, set in the model)",
+            (true, false) => " (table)",
+            (false, true) => " (view, set in the model)",
+            (false, false) => " (view)",
+        },
+        _ => "",
+    }
+}
+
 pub fn missing_grain(p: &Program, r: RelId, candidates: &[Vec<usize>]) -> Diagnostic {
     let rel = &p.rels[r];
     Diagnostic::new(
@@ -330,7 +346,7 @@ fn print_claims(p: &Program, proof: &Proof, s: &mut Summary, list: bool) {
         if rel.is_source() || rel.is_part() {
             continue;
         }
-        say!("{} {}", kind_name(p, r), name(r));
+        say!("{} {}{}", kind_name(p, r), name(r), storage(p, r));
         for (c, o) in rel.claims.iter().zip(&proof.outcomes[r]) {
             let text = p.claim_text(r, c);
             match o {

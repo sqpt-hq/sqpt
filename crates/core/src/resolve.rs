@@ -8,13 +8,13 @@ use std::collections::{HashMap, HashSet};
 
 /// Resolves the declarations of all files and puts them in dependency order.
 pub fn resolve(items: Vec<Item>) -> std::result::Result<Program, Vec<Diagnostic>> {
-    resolve_all(items, Paths { dirs: None })
+    resolve_all(items, Paths { dirs: None, tables: &[] })
 }
 
 /// Resolves a project, where each directory is a namespace. `dirs` has the directory of each file, such as `/facts/daily`, or an empty
-/// string for the top directory
-pub fn resolve_project(items: Vec<Item>, dirs: &[String]) -> std::result::Result<Program, Vec<Diagnostic>> {
-    resolve_all(items, Paths { dirs: Some(dirs) })
+/// string for the top directory. `tables` says for each file whether models are saved as tables unless they say something else
+pub fn resolve_project(items: Vec<Item>, dirs: &[String], tables: &[bool]) -> std::result::Result<Program, Vec<Diagnostic>> {
+    resolve_all(items, Paths { dirs: Some(dirs), tables })
 }
 
 /// Finds the full name, such as `/facts/orders`, for a name in a file
@@ -22,6 +22,7 @@ pub fn resolve_project(items: Vec<Item>, dirs: &[String]) -> std::result::Result
 struct Paths<'a> {
     /// None outside a project, where all names are in one namespace
     dirs: Option<&'a [String]>,
+    tables: &'a [bool],
 }
 
 impl Paths<'_> {
@@ -438,6 +439,7 @@ impl Builder<'_> {
                 ctes: vec![],
                 body: Body::Select(query),
                 materialized: false,
+                explicit: false,
             },
             claims,
         };
@@ -672,7 +674,10 @@ impl Builder<'_> {
             kind: RelKind::Model {
                 ctes,
                 body,
-                materialized: m.materialized,
+                materialized: m
+                    .table
+                    .unwrap_or_else(|| self.fns.paths.tables.get(m.name.span.file) == Some(&true)),
+                explicit: m.table.is_some(),
             },
             claims,
         }))
