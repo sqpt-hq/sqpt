@@ -58,7 +58,7 @@ pub struct Description {
 
 pub struct ColumnDoc {
     pub name: String,
-    pub ty: &'static str,
+    pub ty: String,
     pub description: Option<Description>,
     pub known: Vec<Statement>,
     /// How it is calculated. Empty if it is a column of another table without changes
@@ -100,7 +100,7 @@ pub struct WithDoc {
 
 pub struct WithColumn {
     pub name: String,
-    pub ty: &'static str,
+    pub ty: String,
     pub description: Option<String>,
     pub known: Vec<Statement>,
     pub inside: Inside,
@@ -171,7 +171,7 @@ fn with_doc(p: &Program, proof: &Proof, r: RelId) -> WithDoc {
     let rel = &p.rels[r];
     let columns = (0..rel.cols.len()).map(|c| WithColumn {
         name: rel.cols[c].name.clone(),
-        ty: rel.cols[c].ty.name(),
+        ty: rel.type_text(c),
         description: description(p, r, c).map(|d| d.0),
         known: known(p, proof, r, c),
         inside: one_step(p, r, c),
@@ -286,7 +286,7 @@ fn column_doc(p: &Program, proof: &Proof, (r, c): Column, table: &[About]) -> Co
     calculation(p, r, c, "", &mut steps);
     ColumnDoc {
         name: col.name.clone(),
-        ty: col.ty.name(),
+        ty: p.rels[r].type_text(c),
         description: description(p, r, c).map(|(text, from)| Description {
             text,
             from: (from.0 != r && is_table(p, from.0)).then_some(from),

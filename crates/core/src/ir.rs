@@ -1,5 +1,6 @@
 //! The program after names and types are resolved. Only contracts keep their positions.
 
+use crate::digits::Digits;
 use sqpt_syntax::ast::{AggFunc, BinOp, JoinKind, Type};
 use sqpt_syntax::time::{Part, Unit};
 use sqpt_syntax::{Dec, Span};
@@ -12,6 +13,8 @@ pub type RelId = usize;
 pub struct Program {
     pub rels: Vec<Rel>,
     pub functions: Vec<Function>,
+    /// For each column of each table, limits for the type if it is a decimal
+    pub digits: Vec<Vec<Digits>>,
     /// Where functions are called, with the index into `functions`
     pub calls: Vec<(Span, usize)>,
     /// Whether this program exists to check the contracts of a function
@@ -73,6 +76,8 @@ pub enum RelKind {
         checks: Vec<Expr>,
         /// For each column, the source column that has all of its values except NULL
         references: Vec<Option<(RelId, usize)>>,
+        /// For each column, the declared number of digits, and how many of them are decimal places
+        digits: Vec<Option<(u32, u32)>>,
     },
     Model {
         ctes: Vec<RelId>,
@@ -107,6 +112,14 @@ pub fn sql_name(name: &str) -> String {
 }
 
 impl Rel {
+    /// The type of a column as it is declared, such as `decimal(12, 2)`
+    pub fn type_text(&self, c: usize) -> String {
+        let name = self.cols[c].ty.name();
+        match &self.kind {
+            RelKind::Source { digits, .. } => digits[c].map_or(name.into(), |(all, places)| format!("{name}({all}, {places})")),
+            _ => name.into(),
+        }
+    }
     pub fn sql_name(&self) -> String {
         sql_name(&self.name)
     }

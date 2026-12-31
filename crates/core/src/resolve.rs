@@ -129,6 +129,7 @@ fn resolve_all(items: Vec<Item>, paths: Paths) -> std::result::Result<Program, V
     calls.sort_by_key(|(s, _)| (s.file, s.start));
     calls.dedup();
     b.program.calls = calls;
+    b.program.digits = crate::digits::find(&b.program);
     Ok(b.program)
 }
 
@@ -277,6 +278,7 @@ impl Builder<'_> {
                 checks,
                 // Added at the end, because sources can refer to each other
                 references: vec![None; s.columns.len()],
+                digits: s.columns.iter().map(|c| c.digits).collect(),
             },
             claims: vec![],
             docs,

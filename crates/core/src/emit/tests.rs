@@ -55,7 +55,7 @@ impl Emitter<'_> {
                 let filter = cond.as_ref().map_or(String::new(), |c| format!(" where {}", self.row_expr(*t, c)));
                 format!(
                     "select {names}, case when sum(sqpt_count) < 0 then 'missing' else 'extra' end as row_problem from (\n  select {names}, 1 as sqpt_count from (\n    {}\n  ) as used_rows\n  union all\n  select {names}, -1 as sqpt_count from {}{filter}\n) as compared\ngroup by {names}\nhaving sum(sqpt_count) <> 0",
-                    self.query_sql(&q, other).replace('\n', "\n    "),
+                    self.query_sql(&q, other, &[]).replace('\n', "\n    "),
                     self.physical(*t)
                 )
             }
@@ -128,18 +128,18 @@ impl Emitter<'_> {
             not_null,
             checks,
             references,
-            ..
+            digits,
         } = &rel.kind
         else {
             return vec![];
         };
         let from = self.physical(r);
         let mut out = vec![];
-        for c in &rel.cols {
-            let sql = self.d.type_test(table, &from, &self.ident(&c.name), c.ty);
+        for (i, c) in rel.cols.iter().enumerate() {
+            let sql = self.d.type_test(table, &from, &self.ident(&c.name), c.ty, digits[i]);
             out.push(SourceTest {
                 name: format!("{}_type", c.name),
-                text: format!("{} {}", c.name, c.ty.name()),
+                text: format!("{} {}", c.name, rel.type_text(i)),
                 sql,
                 is_type: true,
                 violated: None,

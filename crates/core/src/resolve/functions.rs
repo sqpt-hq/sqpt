@@ -187,6 +187,7 @@ impl Builder<'_> {
                 not_null: vec![false; params.len()],
                 checks: vec![],
                 references: vec![None; params.len()],
+                digits: vec![None; params.len()],
             },
             claims: vec![],
             docs: Docs::default(),

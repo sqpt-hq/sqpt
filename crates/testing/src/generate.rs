@@ -128,8 +128,8 @@ fn cast_chance(t: Type, often: usize, rarely: usize) -> usize {
 impl Gen<'_> {
     fn ty(&mut self) -> Type {
         match self.rng.below(25) {
-            0..13 => Type::Int,
-            13 | 14 => Type::Decimal,
+            0..12 => Type::Int,
+            12..15 => Type::Decimal,
             15..18 => Type::Text,
             18 | 19 => Type::Date,
             20 => Type::Timestamp,
@@ -145,7 +145,7 @@ impl Gen<'_> {
     fn constant(&mut self, ty: Type) -> String {
         match ty {
             Type::Int => self.num(),
-            Type::Decimal | Type::Float => self.rng.pick(&["-1.5", "-1", "0", "0.5", "1.0", "2"]).to_string(),
+            Type::Decimal | Type::Float => self.rng.pick(&["-1.5", "-1", "0", "0.5", "1.0", "2", "0.125"]).to_string(),
             Type::Text => self.rng.pick(&["'a'", "'a'", "'b'", "'b'", "''", "'1'", "'A'"]).to_string(),
             Type::Date => self
                 .rng
@@ -677,7 +677,7 @@ impl Gen<'_> {
                 (format!("{c} / {d}"), Type::Float)
             }
             5 if t.is_numeric() => (format!("{c} / 2"), Type::Float),
-            6 | 7 | 8 if t == Type::Decimal => {
+            6..=8 if t == Type::Decimal => {
                 let (d, _) = self.column(cols, Some(t)).unwrap();
                 (format!("{c} * {d}"), t)
             }
@@ -733,6 +733,12 @@ impl Gen<'_> {
         }
         let t = scope[self.rng.below(scope.len())].clone();
         let cols: Vec<Column> = t.cols.iter().map(|(c, t)| (format!("t0.{c}"), *t)).collect();
+        if let [Type::Decimal] = types
+            && let Some((c, _)) = self.column(&cols, Some(Type::Decimal))
+            && self.rng.chance(70)
+        {
+            return format!("select sum({c}) as c0 from {} t0", t.name);
+        }
         let mut items = vec![];
         for (i, ty) in types.iter().enumerate() {
             let mut e = None;
@@ -914,6 +920,18 @@ impl Gen<'_> {
                 return ("count(*)".into(), Type::Int);
             };
             let any = g.column(&cols, None).unwrap();
+            // A sum in DuckDB has many digits before the decimal point, so it has no room for many decimal places
+            if t == Type::Decimal && g.rng.chance(70) {
+                let (d, _) = g.column(pool, Some(t)).unwrap();
+                let form = g.rng.pick(&[
+                    "coalesce(sum(C), 0.125)",
+                    "coalesce(sum(C * D), sum(C))",
+                    "greatest(sum(C), min(C * D))",
+                    "least(sum(C), sum(D), 0.125)",
+                    "case when count(*) > 1 then sum(C) else sum(C * D) end",
+                ]);
+                return (form.replace('C', &c).replace('D', &d), t);
+            }
             match g.rng.below(11) {
                 0 => ("count(*)".into(), Type::Int),
                 1 => (format!("count({c})"), Type::Int),

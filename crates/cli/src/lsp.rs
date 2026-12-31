@@ -690,7 +690,7 @@ fn describe(a: &Analysis, r: RelId) -> String {
         for (i, ((c, n), x)) in rel.cols.iter().zip(not_null).zip(references).enumerate() {
             let mut notes: Vec<String> = n.then(|| "not null".into()).into_iter().collect();
             notes.extend(x.map(|(t, _)| format!("references `{}`", p.rels[t].name)));
-            s += &format!("| `{}` | {} | {} | {} |\n", c.name, c.ty.name(), notes.join(", "), about(i));
+            s += &format!("| `{}` | {} | {} | {} |\n", c.name, rel.type_text(i), notes.join(", "), about(i));
         }
         return s;
     }

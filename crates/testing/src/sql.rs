@@ -31,10 +31,13 @@ pub fn create_tables(e: &Emitter) -> String {
             let cols: Vec<_> = rel
                 .cols
                 .iter()
-                .map(|c| {
+                .enumerate()
+                .map(|(i, c)| {
                     let ty = match c.ty {
                         Type::Int => "integer",
-                        Type::Decimal => "decimal(12, 2)",
+                        // Not always the same, so that DuckDB has to find a common type
+                        Type::Decimal if i % 2 == 0 => "decimal(12, 3)",
+                        Type::Decimal => "decimal(15, 5)",
                         Type::Text => "varchar",
                         Type::Date => "date",
                         Type::Timestamp => "timestamp",

@@ -64,7 +64,7 @@ impl Dialect for Postgres {
         };
         format!("cast(null as {name})")
     }
-    fn type_test(&self, _: &[String], from: &str, c: &str, ty: Type) -> String {
+    fn type_test(&self, _: &[String], from: &str, c: &str, ty: Type, digits: Option<(u32, u32)>) -> String {
         let names: &[&str] = match ty {
             Type::Int => &["smallint", "integer", "bigint"],
             Type::Decimal => &["numeric"],
@@ -79,6 +79,12 @@ impl Dialect for Postgres {
         if ty == Type::Decimal {
             // numeric can also be NaN or infinity. Proofs about ranges assume that these do not occur
             ok += &format!(" and ({c} is null or {c}::text not in ('NaN', 'Infinity', '-Infinity'))");
+            if let Some((all, places)) = digits {
+                ok += &format!(
+                    " and ({c} is null or ({c} = round({c}, {places}) and abs({c}) < 1e{}))",
+                    all - places
+                );
+            }
         }
         format!("select pg_typeof({c})::text as actual_type, {c} as actual_value from {from} where not ({ok}) limit 1")
     }

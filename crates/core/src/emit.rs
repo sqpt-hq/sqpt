@@ -7,6 +7,7 @@ pub use tests::{ClaimTest, SourceTest};
 
 use crate::NAME;
 use crate::dialect::{Dialect, DuckDb};
+use crate::digits::{self, Digits};
 use crate::eval::convert_constant;
 use crate::ir::*;
 use sqpt_syntax::ast::{AggFunc, BinOp, JoinKind, Type};
@@ -19,6 +20,7 @@ struct Printer<'a> {
     /// How to write a column
     col: &'a dyn Fn(usize, usize) -> String,
     ty: &'a dyn Fn(usize, usize) -> Type,
+    digits: &'a dyn Fn(usize, usize) -> Digits,
     /// Whether to write expressions as in a `.sqpt` file, for messages
     language: bool,
 }
@@ -31,7 +33,34 @@ fn nullif<'e>(whens: &'e [(Expr, Expr)], els: Option<&Expr>) -> Option<(&'e Expr
     }
 }
 
+/// Converts one of several values that are combined, if decimal places could be lost
+fn converted(d: &dyn Dialect, e: &Expr, sql: String, places: Option<u32>) -> String {
+    // There is always room for 20 digits before the decimal point, so shorter constants are not converted
+    let short = e.is_const() && sql.len() <= 20;
+    match places.and_then(|n| d.wide_decimal(n)) {
+        Some(ty) if *e != Expr::Null && !short => format!("cast({sql} as {ty})"),
+        _ => sql,
+    }
+}
+
 impl Printer<'_> {
+    fn places(&self, e: &Expr) -> Option<u32> {
+        if self.language {
+            None
+        } else {
+            digits::common_places(e, self.digits)
+        }
+    }
+
+    /// The values that `e` combines into one type
+    fn values(&self, e: &Expr, l: &[Expr]) -> String {
+        let places = self.places(e);
+        l.iter()
+            .map(|x| converted(self.d, x, self.expr(x), places))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
     fn func(&self, f: &Func, l: &[Expr]) -> String {
         let all = |op: &str| l.iter().map(|x| self.sub(x)).collect::<Vec<_>>().join(op);
         let list = self.list(l);
@@ -47,8 +76,7 @@ impl Printer<'_> {
             Func::Round(places) if self.language => format!("round({list}, {places})"),
             Func::Round(places) => self.d.round(&list, *places),
             Func::Abs => format!("abs({list})"),
-            Func::Greatest => format!("greatest({list})"),
-            Func::Least => format!("least({list})"),
+            Func::Greatest | Func::Least => unreachable!("see `values`"),
             Func::Remainder(n) if *n < 0 => format!("{} % ({n})", self.sub(&l[0])),
             Func::Remainder(n) => format!("{} % {n}", self.sub(&l[0])),
             Func::Extract(part) if self.language => format!("extract({} from {list})", part.name()),
@@ -152,18 +180,22 @@ impl Printer<'_> {
             Expr::Cast { x, from, to, .. } => self.d.cast(&self.sub(x), *from, *to),
             // Some dialects do not accept coalesce with one argument
             Expr::Coalesce(l) if l.len() == 1 => format!("({})", self.expr(&l[0])),
-            Expr::Coalesce(l) => format!("coalesce({})", self.list(l)),
+            Expr::Coalesce(l) => format!("coalesce({})", self.values(e, l)),
+            Expr::Func(Func::Greatest, l) => format!("greatest({})", self.values(e, l)),
+            Expr::Func(Func::Least, l) => format!("least({})", self.values(e, l)),
             Expr::Func(f, l) => self.func(f, l),
             Expr::Case(w, els) if let Some((x, y)) = nullif(w, els.as_deref()) => {
                 format!("nullif({}, {})", self.expr(x), self.expr(y))
             }
             Expr::Case(w, els) => {
+                let places = self.places(e);
+                let value = |x: &Expr| converted(self.d, x, self.expr(x), places);
                 let mut s = "case".to_string();
                 for (c, v) in w {
-                    s += &format!(" when {} then {}", self.expr(c), self.expr(v));
+                    s += &format!(" when {} then {}", self.expr(c), value(v));
                 }
                 if let Some(x) = els {
-                    s += &format!(" else {}", self.expr(x));
+                    s += &format!(" else {}", value(x));
                 }
                 s + " end"
             }
@@ -229,6 +261,7 @@ impl Emitter<'_> {
             d: self.d,
             col: &col,
             ty: &self.p.query_col_ty(q),
+            digits: &|t, c| self.p.digits[q.tables[t].rel][c],
             language: false,
         }
         .expr(e)
@@ -241,6 +274,7 @@ impl Emitter<'_> {
             d: self.d,
             col: &|_, c| self.ident(&cols[c].name),
             ty: &|_, c| cols[c].ty,
+            digits: &|_, c| self.p.digits[r][c],
             language: false,
         }
         .expr(e)
@@ -263,22 +297,29 @@ impl Emitter<'_> {
         let rel = &self.p.rels[r];
         if let Some((parts, all)) = rel.union() {
             let word = if all { "union all" } else { self.d.union_distinct() };
-            let parts: Vec<_> = parts.iter().map(|x| self.select_sql(*x)).collect();
+            let places: Vec<_> = (0..rel.cols.len()).map(|c| digits::union_places(self.p, parts, c)).collect();
+            let part = |x: &RelId| {
+                let part = &self.p.rels[*x];
+                self.query_sql(part.query().expect("a SELECT"), &part.cols, &places)
+            };
+            let parts: Vec<_> = parts.iter().map(part).collect();
             return parts.join(&format!("\n{word}\n"));
         }
-        self.query_sql(rel.query().expect("a source has no SELECT"), &rel.cols)
+        self.query_sql(rel.query().expect("a source has no SELECT"), &rel.cols, &[])
     }
 
-    fn query_sql(&self, q: &Query, cols: &[Col]) -> String {
+    /// `places` has the decimal places that the values of each column must be converted to, if any
+    fn query_sql(&self, q: &Query, cols: &[Col], places: &[Option<u32>]) -> String {
         let items: Vec<_> = q
             .items
             .iter()
             .zip(cols)
-            .map(|(e, c)| {
+            .zip(places.iter().chain(std::iter::repeat(&None)))
+            .map(|((e, c), places)| {
                 let value = if *e == Expr::Null {
                     self.d.null(c.ty)
                 } else {
-                    self.query_expr(q, e)
+                    converted(self.d, e, self.query_expr(q, e), *places)
                 };
                 format!("  {value} as {}", self.ident(&c.name))
             })
