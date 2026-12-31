@@ -818,10 +818,13 @@ impl Gen<'_> {
         let ints: Vec<Column> = cols.iter().filter(|c| c.1 == Type::Int).cloned().collect();
         if !ints.is_empty() && self.rng.chance(5) {
             let c = self.rng.pick(&ints).0.clone();
-            let key = format!("case when {c} > {} then 1 when {c} < {} then 1 else 0 end", self.num(), self.num());
+            let (above, below) = (self.num(), self.num());
+            let key = format!("case when {c} > {above} then 1 when {c} < {below} then 1 else 0 end");
             let out: Vec<Column> = ["c0", "c1", "c2"].map(|n| (n.to_string(), Type::Int)).to_vec();
             let sql = format!("select {key} as c0, min({c}) as c1, max({c}) as c2 {from} group by {key}");
-            let contract = self.contract(&out, &[], &[]);
+            let mut contract = self.contract(&out, &[], &[]);
+            // True in every branch, but not in a group with rows from both
+            contract += &format!(" ensures c0 = 1 and c1 <= {above} implies c2 < {below}");
             return (
                 Table {
                     name,
