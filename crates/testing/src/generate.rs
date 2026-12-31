@@ -50,6 +50,12 @@ fn choose(text: &str, expand: bool) -> String {
     out + rest
 }
 
+/// Whether it divides by something else than 2. The sum of such values depends on the order of the rows,
+/// so later queries do not use them
+fn is_inexact(sql: &str) -> bool {
+    sql.replace(" / 2", "").contains(" / ")
+}
+
 /// Text to compare, without positions
 fn shape(p: &Program) -> String {
     let mut p = p.clone();
@@ -616,6 +622,10 @@ impl Gen<'_> {
                 )
             }
             10 => (format!("case when {} then 0 else 1 end", self.condition(cols)), Type::Int),
+            5 if matches!(t, Type::Int | Type::Decimal) && self.rng.chance(40) => {
+                let (d, _) = self.column(cols, Some(t)).unwrap();
+                (format!("{c} / {d}"), Type::Float)
+            }
             5 if t.is_numeric() => (format!("{c} / 2"), Type::Float),
             6 | 7 | 8 if t == Type::Decimal => {
                 let (d, _) = self.column(cols, Some(t)).unwrap();
@@ -667,7 +677,7 @@ impl Gen<'_> {
         // A SELECT with aggregates or joins can be used too, if the column types match
         for _ in 0..3 {
             let (t, _, sql) = self.select("x".into(), scope);
-            if t.cols.iter().map(|c| c.1).eq(types.iter().copied()) {
+            if t.cols.iter().map(|c| c.1).eq(types.iter().copied()) && !is_inexact(&sql) {
                 return sql;
             }
         }
@@ -906,6 +916,9 @@ impl Gen<'_> {
                 for _ in 0..1 + self.rng.below(2) {
                     items.push(agg(self));
                 }
+                if self.rng.chance(40) {
+                    items.extend(self.related(&cols));
+                }
                 if self.rng.chance(20) {
                     let (a, t) = agg(self);
                     tail += &format!(" having {a} {} {}", self.cmp(), self.constant(t));
@@ -918,6 +931,13 @@ impl Gen<'_> {
         if shape < 6 && self.rng.chance(25) {
             let rank = self.row_number(&usable, n);
             items.push((rank, Type::Int));
+        }
+        if items.iter().all(|i| is_inexact(&i.0)) {
+            items.push(if shape < 6 {
+                usable[0].clone()
+            } else {
+                ("count(*)".into(), Type::Int)
+            });
         }
         let out: Vec<Column> = items.iter().enumerate().map(|(i, (_, t))| (format!("c{i}"), *t)).collect();
         let sql = format!(
@@ -966,16 +986,84 @@ impl Gen<'_> {
             .filter(|(i, _)| i.0.starts_with("row_number"))
             .map(|(_, o)| o.0.clone())
             .collect();
+        let exact = items.iter().zip(out).filter(|(i, _)| !is_inexact(&i.0));
         (
             Table {
                 name,
-                cols: out,
+                cols: exact.map(|(_, o)| o).collect(),
                 bases,
                 ranks,
             },
             contract,
             sql,
         )
+    }
+
+    /// Aggregates of the same rows that are often in a known order, or add up
+    fn related(&mut self, cols: &[Column]) -> Vec<Column> {
+        let numeric: Vec<Column> = cols.iter().filter(|c| matches!(c.1, Type::Int | Type::Decimal)).cloned().collect();
+        let Some((c, t)) = self.column(&numeric, None) else { return vec![] };
+        let (d, _) = self.column(&numeric, Some(t)).unwrap();
+        let cond = self.condition(cols);
+        let part = format!("sum(case when {cond} then {c} else 0 end)");
+        let rate = format!("count(case when {cond} then 1 end)");
+        let same = |l: Vec<String>, t: Type| l.into_iter().map(|x| (x, t)).collect::<Vec<_>>();
+        match self.rng.below(6) {
+            0 => same(
+                vec![part, format!("sum(case when {cond} then 0 else {c} end)"), format!("sum({c})")],
+                t,
+            ),
+            1 => same(
+                vec![rate, format!("count(distinct {c})"), format!("count({c})"), "count(*)".into()],
+                Type::Int,
+            ),
+            2 => same(
+                vec![format!("min({c})"), format!("max({c})"), format!("min({d})"), format!("max({d})")],
+                t,
+            ),
+            3 => same(vec![format!("sum({c})"), format!("sum({d})"), format!("sum({c} + {d})")], t),
+            4 => same(vec![format!("{part} / sum({c})"), format!("sum({c}) / sum({d})")], Type::Float),
+            _ => same(vec![format!("{rate} / count(*)"), format!("avg({c})")], Type::Float),
+        }
+    }
+
+    /// Contracts that compare columns with each other
+    fn comparisons(&mut self, out: &[Column]) -> Vec<String> {
+        let mut claims = vec![];
+        let mut add = |g: &mut Self, all: &[&str], claim: String| {
+            claims.push(if g.rng.chance(60) {
+                let set: Vec<_> = all.iter().map(|c| format!("{c} is not null")).collect();
+                format!("{} implies {claim}", set.join(" and "))
+            } else {
+                claim
+            });
+        };
+        for (i, (a, t)) in out.iter().enumerate() {
+            for (b, u) in &out[i + 1..] {
+                if t != u || matches!(t, Type::Float | Type::Bool) {
+                    continue;
+                }
+                for _ in 0..2 {
+                    let op = self.rng.pick(&["<=", "<=", ">=", ">=", "<", ">", "=", "<>"]).to_string();
+                    add(self, &[a, b], format!("{a} {op} {b}"));
+                }
+            }
+        }
+        let exact: Vec<&Column> = out.iter().filter(|c| matches!(c.1, Type::Int | Type::Decimal)).collect();
+        for w in exact.windows(3) {
+            let op = self.rng.pick(&["=", "=", "<=", ">="]).to_string();
+            add(
+                self,
+                &[&w[0].0, &w[1].0, &w[2].0],
+                format!("{} + {} {op} {}", w[0].0, w[1].0, w[2].0),
+            );
+        }
+        for (c, _) in out.iter().filter(|c| c.1 == Type::Float) {
+            for claim in ["<= 1", ">= 0", "<= 0", ">= 1", "> 0"] {
+                add(self, &[c], format!("{c} {claim}"));
+            }
+        }
+        claims
     }
 
     /// `condition implies contract`
@@ -1010,6 +1098,9 @@ impl Gen<'_> {
         if self.rng.chance(20) {
             s += " tested because 'random'";
         }
+        for x in self.comparisons(out) {
+            s += &format!(" ensures {x}");
+        }
         for (c, t) in out {
             let mut claims = vec![format!("{c} is not null"), format!("{c} is null")];
             if t.is_numeric() {
@@ -1030,8 +1121,14 @@ impl Gen<'_> {
             }
             if *t == Type::Int {
                 for (b, bc) in targets {
-                    claims.push(format!("{c} references {b} ({bc})"));
+                    claims.push(format!("{c} {} {b} ({bc})", self.rng.pick(&["references", "covers"])));
                 }
+            }
+            if *t != Type::Float {
+                claims.push(format!("{c} <> {}", self.constant(*t)));
+            }
+            if matches!(t, Type::Int | Type::Decimal) {
+                claims.push(format!("{c} between {} and {}", self.num(), self.num()));
             }
             if matches!(t, Type::Text | Type::Int) {
                 for null in [String::new(), format!("{c} is null or ")] {

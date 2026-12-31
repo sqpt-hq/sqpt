@@ -131,8 +131,10 @@ pub struct Claim {
     /// The A in `A implies B`
     pub when: Option<Expr>,
     pub expr: Expr,
-    /// The right side of `column references table`
+    /// The right side of `column references table` or `column covers table`
     pub references: Option<Reference>,
+    /// Whether it is `covers`: the column has all values of the other one, not the other way around
+    pub covers: bool,
     /// The table in `all table where condition`. The condition is `expr`, or `true` if there is none
     pub all: Option<Ident>,
     /// The reason in `tested ... because 'reason'`. None for `ensures`

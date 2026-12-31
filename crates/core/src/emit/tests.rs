@@ -67,6 +67,14 @@ impl Emitter<'_> {
                     self.ident(&self.p.rels[*t].cols[*j].name)
                 )
             }
+            ClaimKind::Covers(i, t, j) => {
+                let c = self.ident(&self.p.rels[*t].cols[*j].name);
+                format!(
+                    "select * from {} as v where v.{c} is not null and not exists (select 1 from {from} as r where r.{} = v.{c})",
+                    self.physical(*t),
+                    self.ident(&cols[*i].name)
+                )
+            }
             _ => {
                 let cond = match kind.row_condition().expect("a contract on single rows") {
                     // A condition that is never NULL is written as it is

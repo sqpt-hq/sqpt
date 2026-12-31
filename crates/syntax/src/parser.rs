@@ -407,7 +407,7 @@ impl Parser<'_> {
                 check = Some(self.expr()?);
                 self.expect_sym(")")?;
             } else if self.at("references") && references.is_none() {
-                references = self.reference()?;
+                references = self.reference("references")?;
             } else if self.at("description") && description.is_none() {
                 self.next();
                 description = Some(self.description_text()?);
@@ -425,10 +425,10 @@ impl Parser<'_> {
         })
     }
 
-    /// `references table [(column)]`, if it is there
-    fn reference(&mut self) -> Result<Option<Reference>> {
+    /// `references table [(column)]` or `covers table [(column)]`, if it is there
+    fn reference(&mut self, word: &str) -> Result<Option<Reference>> {
         let start = self.peek().span;
-        if !self.eat("references") {
+        if !self.eat(word) {
             return Ok(None);
         }
         let table = self.path("the name of a source or model")?;
@@ -438,7 +438,7 @@ impl Parser<'_> {
             if self.at_sym(",") {
                 return Err(Diagnostic::new(
                     self.peek().span,
-                    "`references` with several columns is not supported",
+                    format!("`{word}` with several columns is not supported"),
                 ));
             }
             self.expect_sym(")")?;
@@ -490,13 +490,14 @@ impl Parser<'_> {
         Ok(s)
     }
 
-    /// `B`, `A implies B`, `column references table` or `all table where condition`, without `tested` and the final position
+    /// `B`, `A implies B`, `column references table`, `column covers table` or `all table where condition`, without `tested` and the final position
     fn claim(&mut self) -> Result<Claim> {
         let claim = |when, expr: Expr, references, all| Claim {
             when,
             span: expr.span,
             expr,
             references,
+            covers: false,
             all,
             tested: None,
         };
@@ -514,8 +515,14 @@ impl Parser<'_> {
             return Ok(claim(None, cond, None, Some(table)));
         }
         let e = self.expr()?;
-        if let Some(r) = self.reference()? {
+        if let Some(r) = self.reference("references")? {
             return Ok(claim(None, e, Some(r), None));
+        }
+        if let Some(r) = self.reference("covers")? {
+            return Ok(Claim {
+                covers: true,
+                ..claim(None, e, Some(r), None)
+            });
         }
         if !self.eat("implies") {
             return Ok(claim(None, e, None, None));
@@ -526,6 +533,9 @@ impl Parser<'_> {
                 self.peek().span,
                 "`implies` cannot be chained. Write separate contracts",
             ));
+        }
+        if self.at("covers") {
+            return Err(Diagnostic::new(self.peek().span, "`covers` cannot be used with `implies`"));
         }
         if self.at("references") {
             return Err(Diagnostic::new(

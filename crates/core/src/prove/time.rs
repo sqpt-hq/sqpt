@@ -414,35 +414,6 @@ impl<'a> Prover<'a> {
         Some(((first..end).map(|n| Expr::Date(date_of(n * DAY))).collect(), &d | &f))
     }
 
-    /// A contract that compares dates or times
-    pub(super) fn time_claim(&self, when: Option<&Expr>, e: &Expr) -> Outcome {
-        let item = |e: &Expr| {
-            e.replace(&|x| {
-                if let Expr::Col(_, c) = x {
-                    Some(self.q.items[*c].clone())
-                } else {
-                    None
-                }
-            })
-        };
-        let mut p = self.clone();
-        if let Some(a) = when {
-            p.assume(&item(a), &Deps::new());
-        }
-        p.settle();
-        p.settle();
-        let e = item(e);
-        let truth = p.truth(&e);
-        if truth.certain() {
-            return Outcome::Proven(truth.deps);
-        }
-        let null = e.children().into_iter().find(|x| p.non_null(x).is_none());
-        Outcome::Unproven(vec![match null {
-            Some(x) if !truth.f => format!("`{}` can be NULL{}", p.p.show(p.q, x), p.null_hint(x)),
-            _ => format!("the conditions of the query do not limit it to `{}`", p.p.show(p.q, &e)),
-        }])
-    }
-
     /// Whether the query uses each row of the first table where `cond` is true exactly once, and no others
     pub(super) fn uses_all(&self, cond: Option<&Expr>) -> Outcome {
         let head = self.label(0);

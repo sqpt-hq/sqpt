@@ -179,6 +179,21 @@ impl<'a> Union<'a> {
                     self.p.rels[*t].name
                 )]);
             }
+            // It is enough that one of the SELECTs has all values
+            ClaimKind::Covers(i, t, j) => {
+                let parts = self.provers.iter().zip(&self.inner);
+                let has = |p: &Prover| p.covers_all(*i, (*t, *j));
+                let found = parts.filter_map(|(p, inner)| has(p).or_else(|| inner.as_ref().and_then(|(p, d)| Some(&has(p)? | d))));
+                return found.min_by_key(Deps::len).map_or_else(
+                    || {
+                        Outcome::Unproven(vec![format!(
+                            "none of the SELECTs is known to have all values of `{}`",
+                            self.p.rels[*t].name
+                        )])
+                    },
+                    Outcome::Proven,
+                );
+            }
             _ => {}
         }
         let target = if let ClaimKind::Implies(_, k) = kind { k } else { kind };

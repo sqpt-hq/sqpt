@@ -8,6 +8,7 @@ mod explain;
 mod facts;
 mod fault;
 mod keys;
+mod linear;
 mod nulls;
 mod range;
 mod references;
@@ -121,6 +122,8 @@ struct Prover<'a> {
     fds: Rc<Vec<Fd>>,
     /// Whether this is part of a proof that a text can be converted
     converting: bool,
+    /// In an aggregate query, whether this is about one row and not about its group
+    one_row: bool,
 }
 
 impl<'a> Prover<'a> {
@@ -153,6 +156,7 @@ impl<'a> Prover<'a> {
             truths: vec![],
             fds: Rc::new(vec![]),
             converting: false,
+            one_row: false,
         }
     }
 
@@ -196,14 +200,24 @@ impl<'a> Prover<'a> {
 
     /// 4.3: the range of the value when it is not NULL
     fn range(&self, e: &Expr) -> Range {
-        // No claims about ranges of floating-point values, because of rounding errors
-        if !matches!(self.ty(e), Some(Type::Int | Type::Decimal)) {
+        let ty = self.ty(e);
+        if !ty.is_some_and(Type::is_numeric) {
             return Range {
                 empty: *e == Expr::Null,
                 ..Range::any()
             };
         }
+        let float = ty == Some(Type::Float);
+        // The range of a part whose value becomes the value of `e`
+        let part = |p: &Self, x: &Expr| {
+            let r = p.range(x);
+            if float && p.ty(x) != Some(Type::Float) { r.in_float() } else { r }
+        };
         let mut r = match e {
+            Expr::Bin(BinOp::Div, a, b) => self.ratio(a, b),
+            Expr::Agg(AggFunc::Avg, _, Some(a)) => self.average(a),
+            // Rounding errors can add up
+            Expr::Bin(..) | Expr::Agg(AggFunc::Sum, ..) if float => Range::any(),
             Expr::Num { value, .. } => Range::point(*value),
             Expr::Col(t, c) => self.facts[*t].cols[*c].range.clone(),
             Expr::Neg(x) => self.range(x).neg(),
@@ -222,13 +236,13 @@ impl<'a> Prover<'a> {
                     _ => r,
                 }
             }
-            Expr::Cast { x, from: Type::Int, .. } => self.range(x),
-            Expr::Coalesce(l) => l.iter().map(|x| self.range(x)).reduce(Range::hull).unwrap_or(Range::any()),
+            Expr::Cast { x, from: Type::Int, .. } => part(self, x),
+            Expr::Coalesce(l) => l.iter().map(|x| part(self, x)).reduce(Range::hull).unwrap_or(Range::any()),
             Expr::Case(w, els) => {
                 let (values, deps) = self.reachable(w, els);
                 let mut r = values
                     .iter()
-                    .filter_map(|(v, p)| Some(p.range((*v)?)))
+                    .filter_map(|(v, p)| Some(part(p, (*v)?)))
                     .reduce(Range::hull)
                     .unwrap_or(Range::empty());
                 r.deps.extend(deps);
@@ -373,13 +387,13 @@ impl<'a> Prover<'a> {
         let row = |when, k| self.row_claim(when, k).map_or_else(Outcome::Unproven, Outcome::Proven);
         match kind {
             ClaimKind::Grain(g) => proven(self.grain(g), self.grain_reasons(g)),
-            ClaimKind::NotNull(_) | ClaimKind::IsNull(_) | ClaimKind::Cmp(..) | ClaimKind::NullOr(..) | ClaimKind::OneOf { .. } => {
-                row(None, kind)
-            }
-            ClaimKind::Implies(a, k) => match &**k {
-                ClaimKind::Row(e) => self.time_claim(Some(a), e),
-                k => row(Some(a), k),
-            },
+            ClaimKind::NotNull(_)
+            | ClaimKind::IsNull(_)
+            | ClaimKind::Cmp(..)
+            | ClaimKind::NullOr(..)
+            | ClaimKind::OneOf { .. }
+            | ClaimKind::Row(_) => row(None, kind),
+            ClaimKind::Implies(a, k) => row(Some(a), k),
             ClaimKind::All(_, cond) => self.uses_all(cond.as_ref()),
             ClaimKind::SumEq(i, t, j) => {
                 let (v, mut why) = self.totals(*i);
@@ -400,7 +414,7 @@ impl<'a> Prover<'a> {
                 let why = self.reference_reason(&self.q.items[*i], (*t, *j));
                 proven(self.refers(&self.q.items[*i], (*t, *j)), vec![why])
             }
-            ClaimKind::Row(e) => self.time_claim(None, e),
+            ClaimKind::Covers(i, t, j) => proven(self.covers_all(*i, (*t, *j)), self.covers_reasons(*i)),
         }
     }
 }

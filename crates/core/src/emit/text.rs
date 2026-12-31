@@ -50,6 +50,7 @@ impl Program {
                 )
             }
             ClaimKind::References(i, t, j) => self.reference_text(&cols[*i].name, *t, *j),
+            ClaimKind::Covers(i, t, j) => format!("{} covers {} ({})", cols[*i].name, self.rels[*t].name, self.rels[*t].cols[*j].name),
             ClaimKind::All(t, None) => format!("all {}", self.rels[*t].name),
             ClaimKind::All(t, Some(e)) => format!("all {} where {}", self.rels[*t].name, self.condition_text(*t, e)),
             ClaimKind::Implies(a, k) => format!("{} implies {}", show(a), self.kind_text(r, k)),

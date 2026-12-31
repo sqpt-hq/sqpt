@@ -675,6 +675,11 @@ pub fn holds(p: &Program, db: &Db, r: RelId, kind: &ClaimKind) -> R<bool> {
             let other: HashSet<_> = db[*t].as_ref().expect("already calculated").iter().map(|r| &r[*j]).collect();
             rows.iter().all(|r| r[*c] == Value::Null || other.contains(&r[*c]))
         }
+        ClaimKind::Covers(c, t, j) => {
+            let own: HashSet<_> = rows.iter().map(|r| &r[*c]).collect();
+            let other = db[*t].as_ref().expect("already calculated");
+            other.iter().all(|r| r[*j] == Value::Null || own.contains(&r[*j]))
+        }
         _ => {
             let cond = kind.row_condition().expect("a contract on single rows");
             for r in rows {
