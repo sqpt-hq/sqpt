@@ -27,7 +27,7 @@ sqpt check examples/fanout   # a failing example: shows the cause and data that 
 
 The output of `build` has two kinds of SQL.
 
-- `models/`: SQL that creates views. Run the files in numeric order
+- `models/`: SQL that creates views and tables. Run the files in numeric order
 - `tests/`: SQL that checks the `source` declarations and the `tested` contracts. A test passes when it returns 0 rows
 
 The proofs assume that the `source` declarations match the real data. Run `tests/` to check this, or let `sqpt run` do it for you.
@@ -37,7 +37,7 @@ The proofs assume that the `source` declarations match the real data. Run `tests
 `check` and `build` never connect to a database. `run` and `show` do. They currently support only DuckDB and need the [`duckdb` command](https://duckdb.org/install/).
 
 ```sh
-sqpt run --database shop.duckdb examples/ok                   # create the views
+sqpt run --database shop.duckdb examples/ok                   # create the views and tables
 sqpt show --database shop.duckdb customer_sales examples/ok   # show the first 20 rows of a model
 ```
 
@@ -45,15 +45,15 @@ sqpt show --database shop.duckdb customer_sales examples/ok   # show the first 2
 
 1. Prove the contracts. If any is unproven, it does not connect to the database
 2. Check that the real data matches the `source` declarations. If not, it shows rows that do not match
-3. Create the views, in the schema given by `--schema` if there is one
+3. Create the views and tables, in the schema given by `--schema` if there is one
 4. Check the `tested` contracts on the real data
 
 Steps 2 to 4 are one transaction, so if anything fails, the database stays as it was.
-`run` never replaces a view that it did not create itself, including views created from the output of `build`. Drop such a view first if you want `run` to manage it.
+`run` never replaces a view or table that it did not create itself, including those created from the output of `build`. Drop them first if you want `run` to manage them.
 
-`show` does steps 1 and 2, and then calculates the model from your files. It opens the database read-only and does not use existing views of the models. It does not check `tested` contracts.
+`show` does steps 1 and 2, and then calculates the model from your files. It opens the database read-only and does not use the existing views and tables of the models. It does not check `tested` contracts.
 
-The views read the current data each time, so run `sqpt run` again when the data changes, to check that the `source` declarations still hold.
+Views read the current data each time, so run `sqpt run` again when the data changes, to check that the `source` declarations still hold.
 
 ## What contracts mean
 
@@ -139,6 +139,26 @@ select 'online' as channel, order_id, amount from online_orders;
 
 Example: `sqpt check examples/union`
 
+### Saving a model as a table (`materialized`)
+
+A model is a view by default, so it is calculated each time you read it. Write `materialized` after the name to save the result as a table instead, for example for a slow aggregate.
+
+```
+model daily_sales materialized
+grain ordered_on
+ensures sum(total) = sum(orders.amount)
+as
+select ordered_on, sum(amount) as total
+from orders
+group by ordered_on;
+```
+
+- The whole table is rebuilt each time you run `sqpt run` or the output of `build`. Updating only new rows is not supported
+- Until then, the table keeps the old data. A contract that compares totals with another table, such as `sum(total) = sum(orders.amount)`, holds for the data at the time of the run
+- The proofs are the same as for a view, and other models can use the table in the same way
+
+Example: `sqpt check examples/table`
+
 ### When the grain is not what you declared
 
 If a grain cannot be proven, sqpt shows what one output row really represents, which `JOIN` multiplied the rows, and how to fix it. For contracts on totals, it also shows the `JOIN` that multiplies rows.
@@ -158,7 +178,7 @@ sqpt check --dialect all examples/tax   # compare what changes between dialects
 | Dialect | Tested on a real engine | Notes |
 |---|---|---|
 | `duckdb` | Yes (2.0.1) | |
-| `postgres` | Yes (PGlite, PostgreSQL 19) | If you change the columns of a view or their types, drop the view by hand first. `create or replace view` cannot replace it: it fails and the old view remains |
+| `postgres` | Yes (PGlite, PostgreSQL 19) | If you change the columns of a view or their types, drop the view by hand first. `create or replace view` cannot replace it: it fails and the old view remains. A `materialized` table cannot be rebuilt while a view reads from it, so drop that view first |
 | `bigquery` | **Not yet** | `--schema dataset` is required. Products of two decimals may be rounded |
 | `snowflake` | **Not yet** | Products of two decimals may be rounded |
 

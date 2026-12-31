@@ -345,11 +345,23 @@ impl Parser<'_> {
 
     fn model(&mut self) -> Result<Model> {
         let name = self.ident("model の名前")?;
+        let materialized = self.eat("materialized");
         let contract = self.contract()?;
+        if self.at("materialized") {
+            return Err(Diagnostic::new(
+                self.peek().span,
+                "`materialized` は、model の名前のすぐ後に1回だけ書いてください",
+            ));
+        }
         self.expect("as")?;
         let query = self.query()?;
         self.expect_sym(";")?;
-        Ok(Model { name, contract, query })
+        Ok(Model {
+            name,
+            materialized,
+            contract,
+            query,
+        })
     }
 
     fn because(&mut self) -> Result<String> {

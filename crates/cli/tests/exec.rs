@@ -203,3 +203,47 @@ fn errors() {
     assert!(String::from_utf8_lossy(&o.stderr).contains("`duckdb` コマンドが見つかりません"));
     assert_eq!(db.views(), "");
 }
+
+#[test]
+fn materialized_models_become_tables() {
+    let db = Db::new("materialized");
+    let write = |a: &str, b: &str| {
+        db.write(
+            &MODELS
+                .replace("model big", &format!("model big{a}"))
+                .replace("model n", &format!("model n{b}")),
+        )
+    };
+    let tables = || db.sql("select table_name from duckdb_tables() where schema_name = 'main' order by 1");
+    write(" materialized", "");
+    for _ in 0..2 {
+        let (code, out) = db.run();
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains("テーブル big") && out.contains("ビュー n"), "{out}");
+        assert_eq!((tables().as_str(), db.views().as_str()), ("big", "main.n"));
+        assert_eq!(db.sql("from n"), "2,40");
+    }
+    // 保存した結果は、もう一度実行するまで変わらない。show は今のデータから計算する
+    db.sql("insert into raw.orders values (4, 30, 'd')");
+    assert_eq!(db.sql("select count(*) from n"), "1");
+    assert!(db.sqpt(&["show", "--database", "t.db", "n"]).1.contains("| 60"));
+    assert_eq!(db.sql("select count(*) from big"), "1");
+    assert_eq!(db.run().0, 0);
+    assert_eq!(db.sql("select count(*) from n"), "2");
+    // 種類を入れ替えても、自分が作ったものなら置き換える
+    write("", " materialized");
+    let (code, out) = db.run();
+    assert_eq!(code, 0, "{out}");
+    assert_eq!((tables().as_str(), db.views().as_str()), ("n", "main.big"));
+    // 失敗したときは、種類も元のまま
+    db.sql("insert into raw.orders values (5, -1, 'e')");
+    write(" materialized", "");
+    assert_eq!(db.run().0, 1);
+    assert_eq!((tables().as_str(), db.views().as_str()), ("n", "main.big"));
+    // 自分が作ったものでなければ、どちらの種類でも触らない
+    db.sql("delete from raw.orders where id = 5; drop view big; create table big as select 'mine' as x");
+    let (code, out) = db.run();
+    assert_eq!(code, 2, "{out}");
+    assert!(out.contains("テーブル big がすでにあり"), "{out}");
+    assert_eq!((db.sql("from big").as_str(), tables().as_str()), ("mine", "big\nn"));
+}

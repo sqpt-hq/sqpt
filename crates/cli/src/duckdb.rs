@@ -14,10 +14,10 @@ const END: &str = "@@sqpt-end";
 /// 結果を変える不具合のある最適化（README の「DuckDB bugs」）
 const FAULTY_OPTIMIZERS: [&str; 3] = ["statistics_propagation", "common_subplan", "outer_join_simplification"];
 
-/// 作ったビューを、ほかのツールで読む人への注意
+/// 出力した SQL や、作ったビューを、ほかのツールで使う人への注意
 pub fn optimizer_note() -> String {
     format!(
-        "注意: DuckDB 2.0.1 には、正しい SQL でも結果が変わる不具合があります。避けるには、作ったビューを読む接続で次を実行してください\n  \
+        "注意: DuckDB 2.0.1 には、正しい SQL でも結果が変わる不具合があります。避けるには、出力した SQL を実行する接続と、ビューを読む接続で、先に次を実行してください\n  \
          set disabled_optimizers = '{}';\n  \
          詳しくは README の「DuckDB bugs」にあります",
         FAULTY_OPTIMIZERS.join(",")

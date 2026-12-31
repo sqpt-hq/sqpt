@@ -77,6 +77,11 @@ pub trait Dialect: Sync {
         18
     }
 
+    /// SELECT の結果をテーブルに保存する文。すでにあれば置き換える
+    fn create_table(&self, name: &str, select: &str) -> String {
+        format!("create or replace table {name} as\n{select};\n")
+    }
+
     /// 列の型が宣言と違うときに行を返す SQL。`table` は実テーブルの名前、`from` はその SQL での表記
     fn type_test(&self, table: &[String], from: &str, column: &str, ty: Type) -> String;
 }
@@ -169,6 +174,10 @@ impl Dialect for Postgres {
     }
     fn default_schema(&self) -> Option<&'static str> {
         Some("public")
+    }
+    fn create_table(&self, name: &str, select: &str) -> String {
+        // PostgreSQL に create or replace table はない。ほかのビューが参照していれば、cascade で消さずにエラーにする
+        format!("begin;\ndrop table if exists {name};\ncreate table {name} as\n{select};\ncommit;\n")
     }
     fn float_type(&self) -> Option<&'static str> {
         Some("double precision")
@@ -352,7 +361,7 @@ pub fn check(p: &Program, d: &dyn Dialect, schema: Option<&str>) -> Vec<Diagnost
                     errors.push(Diagnostic::new(
                         m.span,
                         format!(
-                            "model `{}` のビューは、source `{}` の実テーブル {s}.{t} と同じ名前になり、衝突します",
+                            "model `{}` の出力先は、source `{}` の実テーブル {s}.{t} と同じ名前になり、衝突します",
                             m.name, rel.name
                         ),
                     ));

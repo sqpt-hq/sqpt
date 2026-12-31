@@ -316,6 +316,7 @@ impl Builder<'_> {
             kind: RelKind::Model {
                 ctes: vec![],
                 body: Body::Select(query),
+                materialized: false,
             },
             claims,
         };
@@ -475,7 +476,11 @@ impl Builder<'_> {
             name: m.name.name.clone(),
             span: m.name.span,
             cols,
-            kind: RelKind::Model { ctes, body },
+            kind: RelKind::Model {
+                ctes,
+                body,
+                materialized: m.materialized,
+            },
             claims,
         }))
     }
