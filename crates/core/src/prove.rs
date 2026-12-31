@@ -82,6 +82,10 @@ pub enum Fault {
     FirstBranchOnly,
     /// Assumes that a branch inside a GROUP BY key is the same for the whole group
     SplitsGroupKeys,
+    /// Treats the right side of a LEFT JOIN as always NULL
+    LeftIsNull,
+    /// Treats a part of `or` in a `check` as true when the other part is false, although it can be NULL
+    CheckOrIgnoresNull,
     /// Accepts NULL in comparison contracts
     ComparisonIgnoresNull,
     /// Assumes that a `case` that covers all possible values also covers rows with NULL
@@ -131,6 +135,8 @@ impl Fault {
         Fault::LeftKeepsRowContracts,
         Fault::FirstBranchOnly,
         Fault::SplitsGroupKeys,
+        Fault::LeftIsNull,
+        Fault::CheckOrIgnoresNull,
         Fault::ComparisonIgnoresNull,
         Fault::CoverageIgnoresNull,
         Fault::RowNumberIgnoresPartition,
@@ -963,7 +969,9 @@ impl<'a> Prover<'a> {
         let row = |when, k| self.row_claim(when, k).map_or_else(Outcome::Unproven, Outcome::Proven);
         match kind {
             ClaimKind::Grain(g) => proven(self.grain(g), self.grain_reasons(g)),
-            ClaimKind::NotNull(_) | ClaimKind::Cmp(..) | ClaimKind::NullOr(..) | ClaimKind::OneOf { .. } => row(None, kind),
+            ClaimKind::NotNull(_) | ClaimKind::IsNull(_) | ClaimKind::Cmp(..) | ClaimKind::NullOr(..) | ClaimKind::OneOf { .. } => {
+                row(None, kind)
+            }
             ClaimKind::Implies(a, k) => row(Some(a), k),
             ClaimKind::SumEq(i, t, j) => {
                 let (v, mut why) = self.totals(*i);
@@ -1049,7 +1057,7 @@ pub fn prove_with(p: &Program, product_scale: Option<u32>, fault: Fault) -> Proo
         let (mut facts, outcomes) = match &rel.kind {
             RelKind::Source {
                 grain, not_null, checks, ..
-            } => (source_facts(rel, grain, not_null, checks), vec![]),
+            } => (source_facts(rel, grain, not_null, checks, fault), vec![]),
             _ => {
                 let claims = |claim: &dyn Fn(&ClaimKind) -> Outcome| {
                     let one = |c: &Claim| {
@@ -1129,7 +1137,7 @@ fn assume(rel: &Rel, f: &mut Facts, kind: &ClaimKind, deps: Deps) {
         // The range of non-NULL values also holds on the right side of a LEFT JOIN
         ClaimKind::Cmp(i, op, v) | ClaimKind::NullOr(i, op, v) => range(*i, *op, *v),
         ClaimKind::OneOf { col, values, .. } if rel.cols[*col].ty != Type::Float => values::narrow(&mut f.cols[*col].domain, values, &deps),
-        ClaimKind::NotNull(_) | ClaimKind::OneOf { .. } | ClaimKind::Implies(..) | ClaimKind::Row(_) => {}
+        ClaimKind::NotNull(_) | ClaimKind::IsNull(_) | ClaimKind::OneOf { .. } | ClaimKind::Implies(..) | ClaimKind::Row(_) => {}
     }
     if let ClaimKind::NotNull(i) | ClaimKind::Cmp(i, ..) | ClaimKind::OneOf { col: i, null: false, .. } = kind {
         f.cols[*i].not_null = better(f.cols[*i].not_null.take(), Some(deps.clone()));
@@ -1139,7 +1147,7 @@ fn assume(rel: &Rel, f: &mut Facts, kind: &ClaimKind, deps: Deps) {
     }
 }
 
-fn source_facts(rel: &Rel, grain: &Option<Vec<usize>>, not_null: &[bool], checks: &[Expr]) -> Facts {
+fn source_facts(rel: &Rel, grain: &Option<Vec<usize>>, not_null: &[bool], checks: &[Expr], fault: Fault) -> Facts {
     let mut f = Facts {
         stable: Some(Deps::new()),
         rows: vec![],
@@ -1180,7 +1188,40 @@ fn source_facts(rel: &Rel, grain: &Option<Vec<usize>>, not_null: &[bool], checks
             _ => {}
         }
     }
+    // `A or B` is not false, so where A is false, B is not false, and the other way around
+    for e in checks.iter().flat_map(|c| c.conjuncts()) {
+        if let Expr::Bin(BinOp::Or, a, b) = e {
+            for (a, b) in [(a, b), (b, a)] {
+                if let Some(b) = true_if_not_false(b, &f, fault) {
+                    f.rows.push((Some(Expr::Not(a.clone())), b, Deps::new()));
+                }
+            }
+        }
+    }
     f
+}
+
+/// What is true about a row of a source when the condition is not false. None if nothing simple can be said
+fn true_if_not_false(e: &Expr, f: &Facts, fault: Fault) -> Option<Expr> {
+    fn never_null(e: &Expr, f: &Facts) -> bool {
+        match e {
+            Expr::Col(_, c) => f.cols[*c].not_null.is_some(),
+            Expr::IsNull(..) => true,
+            Expr::Not(_) | Expr::Neg(_) | Expr::In(..) | Expr::Between(..) => e.children().into_iter().all(|x| never_null(x, f)),
+            Expr::Bin(op, ..) if *op != BinOp::Div => e.children().into_iter().all(|x| never_null(x, f)),
+            e => e.is_const() && *e != Expr::Null,
+        }
+    }
+    if never_null(e, f) || fault == Fault::CheckOrIgnoresNull {
+        return Some(e.clone());
+    }
+    match e {
+        // The column is NULL, or the comparison is true
+        Expr::Bin(op, x, v) if op.is_comparison() && matches!(**x, Expr::Col(..)) && never_null(v, f) => {
+            Some(Expr::Bin(BinOp::Or, Box::new(Expr::IsNull(x.clone(), false)), Box::new(e.clone())))
+        }
+        _ => None,
+    }
 }
 
 /// Grains that can be proven and have no unnecessary column (up to 3 columns)

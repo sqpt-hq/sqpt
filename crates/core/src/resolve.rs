@@ -773,7 +773,7 @@ impl Builder<'_> {
             None => {
                 return Err(Some(
                     Diagnostic::new(e.span, "sqpt cannot prove contracts of this form")
-                        .note("forms that can be proven: `column is not null`, `column (= < <= > >=) number`, `column in (value, ...)`, `column is null or column >= number`, `sum(output_column) = sum(source_table.column)`, these joined with `and`, and these after `condition implies`")
+                        .note("forms that can be proven: `column is not null`, `column is null`, `column (= < <= > >=) number`, `column in (value, ...)`, `column is null or column >= number`, `sum(output_column) = sum(source_table.column)`, these joined with `and`, and these after `condition implies`")
                         .note("to check it on the real data instead, write `tested condition because 'reason'`"),
                 ));
             }
@@ -784,8 +784,8 @@ impl Builder<'_> {
 /// Classifies a contract into the forms that can be proven
 fn classify(x: &Expr, cols: &[Col]) -> Option<ClaimKind> {
     match x {
-        Expr::IsNull(e, true) => match &**e {
-            Expr::Col(_, c) => Some(ClaimKind::NotNull(*c)),
+        Expr::IsNull(e, negated) => match &**e {
+            Expr::Col(_, c) => Some(if *negated { ClaimKind::NotNull(*c) } else { ClaimKind::IsNull(*c) }),
             _ => None,
         },
         // The form that allows NULL. The two parts can be in either order

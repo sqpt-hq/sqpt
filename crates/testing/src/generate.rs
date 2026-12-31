@@ -172,6 +172,15 @@ impl Gen<'_> {
                             format!(" check ({n} {op} {v})")
                         }
                     };
+                } else if self.rng.chance(25) {
+                    // A rule across columns, such as "a cancelled order has no amount"
+                    let (w, wt) = self.column(&cols, None).unwrap();
+                    let when = format!("{w} {} {}", self.rng.pick(&["=", "<>", "<>"]), self.constant(wt));
+                    s += &match self.rng.below(4) {
+                        0 => format!(" check ({when} or {n} is not null)"),
+                        1 => format!(" check ({when} or {n} = {})", self.constant(*t)),
+                        _ => format!(" check ({n} is null or {when})"),
+                    };
                 }
                 s
             })
@@ -687,7 +696,8 @@ impl Gen<'_> {
             1 => format!("{w} {} {}", self.cmp(), self.constant(wt)),
             _ => format!("{w} = {}", self.constant(wt)),
         };
-        let then = match self.rng.below(5) {
+        let then = match self.rng.below(7) {
+            5 | 6 => format!("{c} is null"),
             0 | 1 => format!("{c} is not null"),
             2 if t == Type::Text => format!("{c} = {}", self.constant(t)),
             _ if t == Type::Text => format!("{c} in ({}, {})", self.constant(t), self.constant(t)),
@@ -708,7 +718,7 @@ impl Gen<'_> {
             s += " tested because 'random'";
         }
         for (c, t) in out {
-            let mut claims = vec![format!("{c} is not null")];
+            let mut claims = vec![format!("{c} is not null"), format!("{c} is null")];
             if t.is_numeric() {
                 for _ in 0..2 {
                     // 0.25 is 0.5 * 0.5. In the test that rounds to 1 decimal place, this bound is violated if rounding is ignored

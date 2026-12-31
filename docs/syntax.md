@@ -52,6 +52,7 @@ grain order_id;
 - List only the columns that you use
 - The types are `int`, `decimal`, `text`, `date` and `bool`. Write `decimal` without precision or scale
 - `check` has the same meaning as in a database: NULL passes. Add `not null` if NULL is not allowed. The condition can use other columns of the same row, and functions
+- `check` can also state a rule across columns. For "A implies B", write `not A or B`, such as `check (status <> 'cancelled' or amount is null)`. The proofs use both parts
 - `grain` is required. If you do not know what one row represents, write `grain unknown`. Many contracts then cannot be proven
 
 ## `model`
@@ -126,10 +127,11 @@ A contract that sqpt must prove. These forms can be proven:
 | Form | Example |
 |---|---|
 | Not NULL | `total is not null` |
+| Always NULL, usually after [`implies`](#implies) | `discount is null` |
 | Compare a column with a number, using `=` `<` `<=` `>` `>=` | `total >= 0` |
 | One of a list of values | `label in ('active', 'cancelled')` |
 | Equal to a text, date or bool value | `label = 'active'` |
-| Any of the last three, or NULL | `total is null or total >= 0` |
+| Any of the three forms above, or NULL | `total is null or total >= 0` |
 | The total is the same as in another table | `sum(total) = sum(orders.amount)` |
 
 ```sql
@@ -163,6 +165,34 @@ A condition in a contract means "there is a value, and it satisfies the conditio
 | `ensures status = 'cancelled' implies amount = 0` | Violation if `amount` is NULL. Rows where `status` is NULL are not checked |
 
 This is different from `check` in a `source`, where NULL passes.
+
+### Saying what "no value" is
+
+"A cancelled order has no sales" can mean `0`, an empty text or NULL in the data. A contract says which one, so that nobody has to look at the data to find out.
+
+| What the data contains | Contract |
+|---|---|
+| `0` | `ensures status = 'cancelled' implies sales = 0` |
+| An empty text | `ensures status = 'cancelled' implies label = ''` |
+| NULL | `ensures status = 'cancelled' implies sales is null` |
+
+The same rule about a table in the database is a `check` in its `source`. `sqpt run` then finds the rows that do not follow it.
+
+```sql
+source refunds from raw.refunds (
+  refund_id   int not null,
+  state       text not null check (state in ('open', 'paid')),
+  paid_amount int check (state <> 'open' or paid_amount is null)
+)
+grain refund_id;
+
+model refund_amounts
+grain refund_id
+ensures state = 'open' implies paid_amount is null
+as
+select refund_id, state, paid_amount
+from refunds;
+```
 
 ## `implies`
 

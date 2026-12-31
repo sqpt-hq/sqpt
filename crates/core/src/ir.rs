@@ -166,6 +166,8 @@ pub struct Claim {
 pub enum ClaimKind {
     Grain(Vec<usize>),
     NotNull(usize),
+    /// `column is null`: never set
+    IsNull(usize),
     /// There is a value, and the comparison holds
     Cmp(usize, BinOp, Dec),
     /// `column is null or column >= 0`: not set (NULL), or the comparison holds
@@ -233,6 +235,7 @@ impl ClaimKind {
         Some(match self {
             ClaimKind::Grain(_) | ClaimKind::SumEq(..) => return None,
             ClaimKind::NotNull(c) => Expr::IsNull(col(c), true),
+            ClaimKind::IsNull(c) => Expr::IsNull(col(c), false),
             ClaimKind::Cmp(c, op, v) => cmp(c, op, v),
             ClaimKind::NullOr(c, op, v) => Expr::Bin(BinOp::Or, Box::new(Expr::IsNull(col(c), false)), Box::new(cmp(c, op, v))),
             ClaimKind::OneOf { col: c, values, null } => {

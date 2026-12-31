@@ -359,6 +359,83 @@ fn implications() {
 }
 
 #[test]
+fn columns_that_are_null() {
+    for (q, c, want) in [
+        ("select id, k from a where k is null", "ensures k is null", true),
+        ("select id, k + v as s, k from a where k is null", "ensures s is null", true),
+        ("select id, k from a", "ensures k is null", false),
+        (
+            "select id, k, case when k = 1 then null else v end as n from a",
+            "ensures k = 1 implies n is null",
+            true,
+        ),
+        // A NULL k also reaches else
+        (
+            "select id, k, case when k <> 1 then v end as n from a",
+            "ensures k is null implies n is null",
+            true,
+        ),
+        (
+            "select id, k, case when k = 1 then null else v end as n from a",
+            "ensures k is null implies n is null",
+            false,
+        ),
+        (
+            "select id, coalesce(k, v) as n, k from a",
+            "ensures k is null implies n is null",
+            false,
+        ),
+        // The right side of a LEFT JOIN is NULL only in rows without a match
+        ("select a.id, b.w from a left join b on a.k = b.id", "ensures w is null", false),
+        // A total is NULL only if all of its rows are
+        (
+            "select k, sum(v) as s from a group by k",
+            "ensures k is null implies s is null",
+            false,
+        ),
+        // Forms that allow NULL
+        ("select id, k from a where k is null", "ensures k is null or k = 3", true),
+    ] {
+        check(q, c, want);
+    }
+    let first = "model m1 grain id ensures k = 1 implies n is null as select id, k, case when k = 1 then null else v end as n from a;";
+    let (_, o) = last(&format!(
+        "{first} model m2 grain id ensures n is null as select id, n from m1 where k = 1;"
+    ));
+    assert!(matches!(o, Outcome::Proven(_)), "{o:?}");
+}
+
+/// `check` is only "not false", so NULL needs care
+#[test]
+fn rules_across_columns_in_a_check() {
+    let proven = |not_null: &str, check: &str, contract: &str| {
+        let src = format!(
+            "source o from raw.o (id int not null, s text {not_null}, n int, m int not null check ({check})) grain id;
+             model x grain id ensures {contract} as select id, s, n, m from o;"
+        );
+        let p = resolve(&src).unwrap();
+        let o = prove(&p).outcomes.last().unwrap().last().unwrap().clone();
+        let proven = matches!(o, Outcome::Proven(_));
+        let found = counterexample(&p, 1, &p.rels[1].claims.last().unwrap().kind).is_some();
+        assert_ne!(proven, found, "{src}: {o:?}");
+        proven
+    };
+    for not_null in ["", "not null"] {
+        assert!(proven(not_null, "s <> 'c' or n is null", "s = 'c' implies n is null"));
+        assert!(proven(not_null, "n is not null or s = 'c'", "s = 'o' implies n is not null"));
+        assert!(proven(not_null, "s <> 'c' or m = 0", "s = 'c' implies m = 0"));
+        // `n = 0` can be NULL, and then the check passes
+        assert!(!proven(not_null, "s <> 'c' or n = 0", "s = 'c' implies n = 0"));
+        assert!(proven(not_null, "s <> 'c' or n = 0", "s = 'c' implies (n is null or n = 0)"));
+        assert!(!proven(not_null, "s <> 'c' or n is null", "s = 'o' implies n is null"));
+    }
+    // Each part of `and` is a rule of its own
+    let both = "(s <> 'c' or n is null) and (s = 'c' or n is not null)";
+    assert!(proven("not null", both, "s = 'c' implies n is null"));
+    assert!(proven("not null", both, "s = 'o' implies n is not null"));
+}
+
+#[test]
 fn implications_pass_through_models() {
     let first = "model m1 grain id ensures s = 'c' implies n = 0
         as select id, case when k = 1 then 'c' else 'o' end as s, case when k = 1 then 0 else 7 end as n from a;";
