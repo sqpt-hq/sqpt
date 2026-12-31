@@ -32,6 +32,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
+      # Show the result of every system even if one fails
+      fail-fast: false
       matrix:
         include:
           - name: Linux
