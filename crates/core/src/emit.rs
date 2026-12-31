@@ -10,6 +10,7 @@ use crate::dialect::{Dialect, DuckDb};
 use crate::eval::convert_constant;
 use crate::ir::*;
 use sqpt_syntax::ast::{AggFunc, BinOp, JoinKind, Type};
+use sqpt_syntax::time::format_timestamp;
 use sqpt_syntax::{Dec, Span};
 
 /// Turns expressions into SQL
@@ -36,7 +37,7 @@ impl Printer<'_> {
         let bare = match x {
             Expr::Num { value, .. } => !value.is_negative(),
             Expr::Bin(BinOp::Div, ..) | Expr::Neg(_) | Expr::Not(_) | Expr::Bin(..) => false,
-            Expr::IsNull(..) | Expr::In(..) | Expr::Between(..) => false,
+            Expr::IsNull(..) | Expr::In(..) | Expr::Between(..) | Expr::AtZone(..) => false,
             _ => true,
         };
         if bare { self.expr(x) } else { format!("({})", self.expr(x)) }
@@ -53,6 +54,9 @@ impl Printer<'_> {
             Expr::Num { value, decimal } => self.number(*value, *decimal),
             Expr::Str(s) => self.d.string(s),
             Expr::Date(d) => format!("date '{d}'"),
+            Expr::Timestamp(t) => format!("timestamp '{}'", format_timestamp(*t)),
+            Expr::TimestampTz(t) => format!("timestamptz '{}+00:00'", format_timestamp(*t)),
+            Expr::AtZone(x, zone) => format!("{} at time zone '{zone}'", self.sub(x)),
             Expr::Bool(b) => b.to_string(),
             Expr::Null => "null".into(),
             Expr::Neg(x) => format!("-{}", self.sub(x)),

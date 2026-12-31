@@ -3,6 +3,7 @@
 
 use crate::ir::*;
 use sqpt_syntax::ast::{AggFunc, BinOp, JoinKind, Type};
+use sqpt_syntax::time::{date_of, format_timestamp, local_time};
 use sqpt_syntax::{Dec, Round, valid_date};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -35,6 +36,9 @@ pub enum Value {
     Float(Float),
     Text(String),
     Date(String),
+    Timestamp(i64),
+    /// In UTC
+    TimestampTz(i64),
     Bool(bool),
 }
 
@@ -47,6 +51,7 @@ impl PartialEq for Value {
             (Value::Float(a), Value::Float(b)) => a == b,
             (Value::Num(d), Value::Float(f)) | (Value::Float(f), Value::Num(d)) => Float(d.to_f64()) == *f,
             (Value::Text(a), Value::Text(b)) | (Value::Date(a), Value::Date(b)) => a == b,
+            (Value::Timestamp(a), Value::Timestamp(b)) | (Value::TimestampTz(a), Value::TimestampTz(b)) => a == b,
             (Value::Bool(a), Value::Bool(b)) => a == b,
             _ => false,
         }
@@ -60,6 +65,7 @@ impl std::hash::Hash for Value {
             Value::Num(d) => Float(d.to_f64()).hash(h),
             Value::Float(f) => f.hash(h),
             Value::Text(s) | Value::Date(s) => s.hash(h),
+            Value::Timestamp(t) | Value::TimestampTz(t) => t.hash(h),
             Value::Bool(b) => b.hash(h),
         }
     }
@@ -73,6 +79,8 @@ impl fmt::Display for Value {
             Value::Float(x) => write!(f, "{}", x.0),
             Value::Text(s) => write!(f, "'{s}'"),
             Value::Date(s) => write!(f, "{s}"),
+            Value::Timestamp(t) => write!(f, "{}", format_timestamp(*t)),
+            Value::TimestampTz(t) => write!(f, "{}+00:00", format_timestamp(*t)),
             Value::Bool(b) => write!(f, "{b}"),
         }
     }
@@ -88,7 +96,7 @@ pub type Db = Vec<Option<Vec<Row>>>;
 /// The limit on rows during joins. Many joins can multiply the rows and take too long
 const MAX_ROWS: usize = 2000;
 
-/// Overflow, division by zero or too many rows. Gives up on this data
+/// Overflow, division by zero, a time zone with unknown rules or too many rows. Gives up on this data
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GiveUp;
 type R<T> = Result<T, GiveUp>;
@@ -104,6 +112,7 @@ fn compare(a: &Value, b: &Value) -> Option<Ordering> {
         (Value::Num(a), Value::Num(b)) => Some(a.cmp(b)),
         (Value::Float(_), _) | (_, Value::Float(_)) => f(a).partial_cmp(&f(b)),
         (Value::Text(a), Value::Text(b)) | (Value::Date(a), Value::Date(b)) => Some(a.cmp(b)),
+        (Value::Timestamp(a), Value::Timestamp(b)) | (Value::TimestampTz(a), Value::TimestampTz(b)) => Some(a.cmp(b)),
         (Value::Bool(a), Value::Bool(b)) => Some(a.cmp(b)),
         _ => unreachable!("types are already checked"),
     }
@@ -195,6 +204,7 @@ fn convert(v: Value, to: Type) -> Value {
         (Value::Text(s), Type::Date) => valid_date(&s).then_some(Value::Date(s)),
         (Value::Num(d), Type::Text) => Some(Value::Text(d.to_string())),
         (Value::Date(s), Type::Text) => Some(Value::Text(s)),
+        (Value::Timestamp(t), Type::Date) => Some(Value::Date(date_of(t))),
         (v, _) => Some(v),
     };
     v.unwrap_or(Value::Null)
@@ -214,7 +224,7 @@ pub fn convert_constant(e: &Expr, to: Type) -> Option<Expr> {
         }),
         Value::Text(s) => Some(Expr::Str(s)),
         Value::Date(s) => Some(Expr::Date(s)),
-        Value::Bool(_) | Value::Float(_) | Value::Null => None,
+        Value::Bool(_) | Value::Timestamp(_) | Value::TimestampTz(_) | Value::Float(_) | Value::Null => None,
     }
 }
 
@@ -236,6 +246,8 @@ fn eval(e: &Expr, env: &Env) -> R<Value> {
         Expr::Num { value, .. } => Value::Num(*value),
         Expr::Str(s) => Value::Text(s.clone()),
         Expr::Date(s) => Value::Date(s.clone()),
+        Expr::Timestamp(t) => Value::Timestamp(*t),
+        Expr::TimestampTz(t) => Value::TimestampTz(*t),
         Expr::Bool(b) => Value::Bool(*b),
         Expr::Null => Value::Null,
         Expr::Neg(x) => match ev(x)? {
@@ -266,6 +278,10 @@ fn eval(e: &Expr, env: &Env) -> R<Value> {
             truth(r.map(|b| b != *n))
         }
         Expr::Cast { x, to, .. } => convert(ev(x)?, *to),
+        Expr::AtZone(x, zone) => match ev(x)? {
+            Value::TimestampTz(t) => Value::Timestamp(local_time(t, zone).ok_or(GiveUp)?),
+            v => v,
+        },
         Expr::Coalesce(l) => {
             for x in l {
                 let v = ev(x)?;

@@ -3,7 +3,7 @@ import { PGlite } from '@electric-sql/pglite'
 import { createInterface } from 'node:readline'
 
 const db = await PGlite.create()
-await db.exec('create schema raw')
+await db.exec("create schema raw; set timezone = 'America/New_York'")
 
 const same = (want, got) => {
   if (want === null || got === null) return want === got

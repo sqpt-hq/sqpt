@@ -307,3 +307,16 @@ fn casts_accept_the_same_texts_everywhere() {
         assert_eq!(db.sql(&format!("set datestyle = '{style}'; {}", cast_differences(&raw))), "");
     }
 }
+
+/// The same dates and clock times in every time zone of the connection
+#[test]
+fn times_do_not_depend_on_the_connection() {
+    let Some(db) = Db::new("times") else { return };
+    let raw = db.raw();
+    db.sql(&time_table(&raw));
+    db.write(&time_model(&raw));
+    db.run(0);
+    for zone in ["UTC", "Asia/Tokyo", "America/New_York"] {
+        assert_eq!(db.sql(&format!("set timezone = '{zone}'; {TIME_DIFFERENCES}")), "");
+    }
+}

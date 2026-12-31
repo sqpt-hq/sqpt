@@ -127,13 +127,34 @@ impl<'a> Scope<'a> {
         Ok((x, t))
     }
 
+    /// The operand of `at time zone`
+    fn point_in_time(&self, e: &ast::Expr) -> Result<Expr> {
+        let (x, t) = self.typed(e)?;
+        if t == Type::TimestampTz {
+            return Ok(x);
+        }
+        let d = Diagnostic::new(e.span, format!("`at time zone` needs timestamptz, but this is {}", t.name()));
+        Err(match t {
+            Type::Timestamp => {
+                d.note("converting timestamp to timestamptz is not supported, because some times happen twice or never when clocks change")
+            }
+            _ => d,
+        })
+    }
+
     pub(super) fn comparable(&self, a: &ast::Expr, b: &ast::Expr) -> Result<(Expr, Expr)> {
         let ((x, t), (y, u)) = (self.typed(a)?, self.typed(b)?);
         if unify(Some(t), Some(u)).is_err() {
-            return Err(Diagnostic::new(
+            let d = Diagnostic::new(
                 a.span.to(b.span),
                 format!("cannot compare different types ({} and {})", t.name(), u.name()),
-            ));
+            );
+            return Err(match (t, u) {
+                (Type::TimestampTz, Type::Timestamp | Type::Date) | (Type::Timestamp | Type::Date, Type::TimestampTz) => d
+                    .note("the result would depend on the time zone of the connection")
+                    .note("convert the timestamptz first, such as `ordered_at at time zone 'Asia/Tokyo'`"),
+                _ => d,
+            });
         }
         Ok((x, y))
     }
@@ -159,14 +180,22 @@ impl<'a> Scope<'a> {
             return Ok((x, Some(to)));
         }
         use Type::*;
-        if !matches!((from, to), (Text, Int | Decimal | Date) | (Int, Decimal | Text) | (Date, Text)) {
+        if !matches!(
+            (from, to),
+            (Text, Int | Decimal | Date) | (Int, Decimal | Text) | (Date, Text) | (Timestamp, Date)
+        ) {
             let d = Diagnostic::new(span, format!("converting {} to {} is not supported", from.name(), to.name()));
             return Err(match (from, to) {
                 (Decimal | Float, Int) => d.note("databases round in different ways, so the result would depend on the database"),
                 (Decimal | Float, Text) => {
                     d.note("databases write decimal places in different ways, so the result would depend on the database")
                 }
-                _ => d.note("the supported conversions are text to int / decimal / date, int to decimal / text, and date to text"),
+                (TimestampTz, Date) => d
+                    .note("the date depends on the time zone, so it would change with the settings of the connection")
+                    .note("write the time zone, such as `cast(ordered_at at time zone 'Asia/Tokyo' as date)`"),
+                _ => d.note(
+                    "the supported conversions are text to int / decimal / date, int to decimal / text, date to text, and timestamp to date",
+                ),
             });
         }
         if x.is_const()
@@ -280,6 +309,9 @@ impl<'a> Scope<'a> {
             ),
             ExprKind::Str(s) => (Expr::Str(s.clone()), Some(Type::Text)),
             ExprKind::Date(s) => (Expr::Date(s.clone()), Some(Type::Date)),
+            ExprKind::Timestamp(t) => (Expr::Timestamp(*t), Some(Type::Timestamp)),
+            ExprKind::TimestampTz(t) => (Expr::TimestampTz(*t), Some(Type::TimestampTz)),
+            ExprKind::AtZone { expr, zone } => (Expr::AtZone(b(self.point_in_time(expr)?), zone.clone()), Some(Type::Timestamp)),
             ExprKind::Bool(v) => (Expr::Bool(*v), bool_),
             ExprKind::Null => (Expr::Null, None),
             ExprKind::Neg(a) => {

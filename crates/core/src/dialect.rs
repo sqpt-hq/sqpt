@@ -62,6 +62,11 @@ pub trait Dialect: Sync {
         "null".into()
     }
 
+    /// Whether it has this type
+    fn supports(&self, _: Type) -> bool {
+        true
+    }
+
     /// The type to convert to in a `cast`
     fn cast_type(&self, ty: Type) -> &'static str;
 
@@ -223,6 +228,8 @@ impl Dialect for DuckDb {
             Type::Decimal => format!("typeof({c}) like 'DECIMAL%'"),
             Type::Text => format!("typeof({c}) = 'VARCHAR'"),
             Type::Date => format!("typeof({c}) = 'DATE'"),
+            Type::Timestamp => format!("typeof({c}) = 'TIMESTAMP'"),
+            Type::TimestampTz => format!("typeof({c}) = 'TIMESTAMP WITH TIME ZONE'"),
             Type::Bool => format!("typeof({c}) = 'BOOLEAN'"),
             Type::Float => unreachable!("a source cannot declare a float"),
         };
@@ -287,6 +294,8 @@ impl Dialect for Postgres {
             Type::Decimal => "numeric",
             Type::Text => "text",
             Type::Date => "date",
+            Type::Timestamp => "timestamp",
+            Type::TimestampTz => "timestamptz",
             Type::Bool => "boolean",
             Type::Float => "double precision",
         };
@@ -298,6 +307,8 @@ impl Dialect for Postgres {
             Type::Decimal => &["numeric"],
             Type::Text => &["text", "character varying"],
             Type::Date => &["date"],
+            Type::Timestamp => &["timestamp without time zone"],
+            Type::TimestampTz => &["timestamp with time zone"],
             Type::Bool => &["boolean"],
             Type::Float => unreachable!("a source cannot declare a float"),
         };
@@ -321,6 +332,9 @@ impl Dialect for BigQuery {
     }
     fn verified(&self) -> bool {
         false
+    }
+    fn supports(&self, ty: Type) -> bool {
+        !matches!(ty, Type::Timestamp | Type::TimestampTz)
     }
     /// References inside a view need the dataset name
     fn requires_schema(&self) -> bool {
@@ -373,6 +387,7 @@ impl Dialect for BigQuery {
             Type::Decimal => "NUMERIC%",
             Type::Text => "STRING%",
             Type::Date => "DATE",
+            Type::Timestamp | Type::TimestampTz => unreachable!("not supported"),
             Type::Bool => "BOOL",
             Type::Float => unreachable!("a source cannot declare a float"),
         };
@@ -394,6 +409,9 @@ impl Dialect for Snowflake {
     }
     fn verified(&self) -> bool {
         false
+    }
+    fn supports(&self, ty: Type) -> bool {
+        !matches!(ty, Type::Timestamp | Type::TimestampTz)
     }
     fn default_schema(&self) -> Option<&'static str> {
         Some("public")
@@ -449,6 +467,7 @@ impl Dialect for Snowflake {
             Type::Decimal => "NUMBER(%",
             Type::Text => "VARCHAR%",
             Type::Date => "DATE%",
+            Type::Timestamp | Type::TimestampTz => unreachable!("not supported"),
             Type::Bool => "BOOLEAN%",
             Type::Float => unreachable!("a source cannot declare a float"),
         };
@@ -482,6 +501,10 @@ pub fn check(p: &Program, d: &dyn Dialect, schema: Option<&str>) -> Vec<Diagnost
         }
         match &rel.kind {
             RelKind::Source { table, checks, .. } => {
+                for c in rel.cols.iter().filter(|c| !d.supports(c.ty)) {
+                    let m = format!("column `{}` of source `{}`: {}", c.name, rel.name, type_error(d, c.ty));
+                    errors.push(Diagnostic::new(rel.span, m));
+                }
                 for m in checks.iter().flat_map(|e| problems(e, d)) {
                     errors.push(Diagnostic::new(rel.span, format!("check of source `{}`: {m}", rel.name)));
                 }
@@ -535,10 +558,16 @@ fn scale_error(d: &dyn Dialect) -> String {
     )
 }
 
+fn type_error(d: &dyn Dialect, ty: Type) -> String {
+    format!("the type {} is not supported for {} yet", ty.name(), d.name())
+}
+
 fn problems(e: &Expr, d: &dyn Dialect) -> Vec<String> {
     let mut v: Vec<String> = e.children().into_iter().flat_map(|c| problems(c, d)).collect();
     match e {
         Expr::Num { value, .. } if value.scale() > d.max_scale() => v.push(scale_error(d)),
+        Expr::Timestamp(_) if !d.supports(Type::Timestamp) => v.push(type_error(d, Type::Timestamp)),
+        Expr::TimestampTz(_) if !d.supports(Type::TimestampTz) => v.push(type_error(d, Type::TimestampTz)),
         _ => {}
     }
     v

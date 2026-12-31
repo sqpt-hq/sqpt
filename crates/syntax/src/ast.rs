@@ -25,6 +25,10 @@ pub enum Type {
     Decimal,
     Text,
     Date,
+    /// What a clock shows, without a time zone
+    Timestamp,
+    /// A point in time
+    TimestampTz,
     Bool,
     /// Appears only as the result of a division or avg
     Float,
@@ -40,6 +44,8 @@ impl Type {
             Type::Decimal => "decimal",
             Type::Text => "text",
             Type::Date => "date",
+            Type::Timestamp => "timestamp",
+            Type::TimestampTz => "timestamptz",
             Type::Bool => "bool",
             Type::Float => "float",
         }
@@ -293,6 +299,9 @@ pub enum ExprKind {
     },
     Str(String),
     Date(String),
+    /// Microseconds. See `time`
+    Timestamp(i64),
+    TimestampTz(i64),
     Bool(bool),
     Null,
     /// `row_number() over (partition by ... order by ...)`
@@ -330,6 +339,11 @@ pub enum ExprKind {
         ty: Type,
         safe: bool,
     },
+    /// `expr at time zone 'zone'`
+    AtZone {
+        expr: Box<Expr>,
+        zone: String,
+    },
     Case {
         whens: Vec<(Expr, Expr)>,
         else_: Option<Box<Expr>>,
@@ -350,11 +364,17 @@ impl Expr {
             | ExprKind::Number { .. }
             | ExprKind::Str(_)
             | ExprKind::Date(_)
+            | ExprKind::Timestamp(_)
+            | ExprKind::TimestampTz(_)
             | ExprKind::Bool(_)
             | ExprKind::Null => {
                 vec![]
             }
-            ExprKind::Neg(a) | ExprKind::Not(a) | ExprKind::IsNull { expr: a, .. } | ExprKind::Cast { expr: a, .. } => vec![a],
+            ExprKind::Neg(a)
+            | ExprKind::Not(a)
+            | ExprKind::IsNull { expr: a, .. }
+            | ExprKind::Cast { expr: a, .. }
+            | ExprKind::AtZone { expr: a, .. } => vec![a],
             ExprKind::Binary(_, a, b) => vec![a, b],
             ExprKind::In { expr, list, .. } => std::iter::once(&**expr).chain(list).collect(),
             ExprKind::Between { expr, lo, hi, .. } => vec![expr, lo, hi],

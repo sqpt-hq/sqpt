@@ -7,6 +7,7 @@ use sqpt_core::ir::*;
 use sqpt_core::prove::{Deps, Outcome, Proof};
 use sqpt_syntax::Dec;
 use sqpt_syntax::ast::BinOp;
+use sqpt_syntax::time::format_timestamp;
 use std::collections::BTreeSet;
 
 pub(super) fn tests(p: &Program, deps: &Deps) -> Vec<String> {
@@ -41,6 +42,8 @@ pub(super) fn constants(values: &[Expr]) -> String {
     let one = |v: &Expr| match v {
         Expr::Str(s) if s.is_empty() => "an empty text".to_string(),
         Expr::Str(s) | Expr::Date(s) => s.clone(),
+        Expr::Timestamp(t) => format_timestamp(*t),
+        Expr::TimestampTz(t) => format!("{}+00:00", format_timestamp(*t)),
         Expr::Num { value, .. } => value.to_string(),
         Expr::Bool(b) => b.to_string(),
         _ => unreachable!("constants only"),

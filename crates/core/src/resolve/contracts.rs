@@ -154,7 +154,7 @@ fn classify(x: &Expr, cols: &[Col]) -> Option<ClaimKind> {
             _ => None,
         },
         // `=` on values other than numbers is the same as `in` with one value
-        Expr::Bin(BinOp::Eq, a, b) if matches!(**b, Expr::Str(_) | Expr::Date(_) | Expr::Bool(_)) => match **a {
+        Expr::Bin(BinOp::Eq, a, b) if b.is_const() && !matches!(**b, Expr::Num { .. }) => match **a {
             Expr::Col(_, col) => Some(ClaimKind::OneOf {
                 col,
                 values: vec![(**b).clone()],
@@ -162,7 +162,7 @@ fn classify(x: &Expr, cols: &[Col]) -> Option<ClaimKind> {
             }),
             _ => None,
         },
-        Expr::Bin(BinOp::Eq, a, b) if matches!(**a, Expr::Str(_) | Expr::Date(_) | Expr::Bool(_)) => match **b {
+        Expr::Bin(BinOp::Eq, a, b) if a.is_const() && !matches!(**a, Expr::Num { .. }) => match **b {
             Expr::Col(_, col) => Some(ClaimKind::OneOf {
                 col,
                 values: vec![(**a).clone()],

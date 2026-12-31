@@ -2,6 +2,7 @@ mod expr;
 
 use crate::ast::*;
 use crate::lexer::{Tok, Token, lex};
+use crate::time::{check_zone, parse_timestamp, parse_timestamptz};
 use crate::{Dec, Diagnostic, Result, Span};
 
 /// Words that cannot be used as names.
@@ -328,11 +329,13 @@ impl Parser<'_> {
             "decimal" => Type::Decimal,
             "text" => Type::Text,
             "date" => Type::Date,
+            "timestamp" => Type::Timestamp,
+            "timestamptz" => Type::TimestampTz,
             "bool" => Type::Bool,
             "float" if float => Type::Float,
             o => {
                 return Err(Diagnostic::new(t.span, format!("type `{o}` is not supported")).note(format!(
-                    "the supported types are int / decimal / text / date / bool{}",
+                    "the supported types are int / decimal / text / date / timestamp / timestamptz / bool{}",
                     if float { " / float" } else { "" }
                 )));
             }
@@ -340,7 +343,13 @@ impl Parser<'_> {
         if self.at_sym("(") {
             return Err(Diagnostic::new(
                 self.peek().span,
-                "precision and scale are not supported. Write just `decimal`",
+                format!("precision and scale are not supported. Write just `{}`", ty.name()),
+            ));
+        }
+        if ty == Type::Timestamp && (self.at("with") || self.at("without")) {
+            return Err(Diagnostic::new(
+                self.peek().span,
+                "write `timestamptz` for a timestamp with time zone, and `timestamp` for one without",
             ));
         }
         Ok((ty, t.span))

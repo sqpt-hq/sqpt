@@ -4,6 +4,14 @@ use sqpt_core::emit::Emitter;
 use sqpt_core::eval::{Db, Value};
 use sqpt_core::ir::*;
 use sqpt_syntax::ast::Type;
+use sqpt_syntax::time::format_timestamp;
+
+/// A column as text. The text of a point in time depends on the connection, so show it in UTC
+pub fn shown(e: &Emitter, c: &Col) -> String {
+    let name = e.d.ident(&c.name);
+    let zone = if c.ty == Type::TimestampTz { " at time zone 'UTC'" } else { "" };
+    format!("({name}{zone})::varchar")
+}
 
 fn is_source(rel: &Rel) -> bool {
     matches!(rel.kind, RelKind::Source { .. })
@@ -23,6 +31,8 @@ pub fn create_tables(e: &Emitter) -> String {
                         Type::Decimal => "decimal(12, 2)",
                         Type::Text => "varchar",
                         Type::Date => "date",
+                        Type::Timestamp => "timestamp",
+                        Type::TimestampTz => "timestamptz",
                         _ => "boolean",
                     };
                     format!("{} {ty}", e.d.ident(&c.name))
@@ -62,6 +72,8 @@ pub fn insert_rows(e: &Emitter, db: &Db) -> String {
         Value::Num(d) => d.to_string(),
         Value::Text(s) => e.d.string(s),
         Value::Date(s) => format!("date '{s}'"),
+        Value::Timestamp(t) => format!("timestamp '{}'", format_timestamp(*t)),
+        Value::TimestampTz(t) => format!("timestamptz '{}+00:00'", format_timestamp(*t)),
         Value::Bool(b) => b.to_string(),
         Value::Float(_) => unreachable!("a source has no float"),
     };

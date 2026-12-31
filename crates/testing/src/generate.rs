@@ -110,13 +110,24 @@ pub fn program(rng: &mut Rng) -> (String, Program) {
     (text, p)
 }
 
+/// How often to convert a value of this type
+fn cast_chance(t: Type, often: usize, rarely: usize) -> usize {
+    if matches!(t, Type::Text | Type::Timestamp | Type::TimestampTz) {
+        often
+    } else {
+        rarely
+    }
+}
+
 impl Gen<'_> {
     fn ty(&mut self) -> Type {
-        match self.rng.below(20) {
+        match self.rng.below(22) {
             0..13 => Type::Int,
             13 | 14 => Type::Decimal,
             15..18 => Type::Text,
             18 => Type::Date,
+            19 => Type::Timestamp,
+            20 => Type::TimestampTz,
             _ => Type::Bool,
         }
     }
@@ -131,6 +142,14 @@ impl Gen<'_> {
             Type::Decimal | Type::Float => self.rng.pick(&["-1.5", "-1", "0", "0.5", "1.0", "2"]).to_string(),
             Type::Text => self.rng.pick(&["'a'", "'a'", "'b'", "'b'", "''", "'1'"]).to_string(),
             Type::Date => self.rng.pick(&["date '2024-01-01'", "date '2024-01-02'"]).to_string(),
+            Type::Timestamp => self
+                .rng
+                .pick(&["timestamp '2024-01-01 00:00:00'", "timestamp '2024-01-01 15:00:00'"])
+                .to_string(),
+            Type::TimestampTz => self
+                .rng
+                .pick(&["timestamptz '2024-01-01 09:00:00+09:00'", "timestamptz '2024-01-01 10:00:00-05:00'"])
+                .to_string(),
             Type::Bool => self.rng.pick(&["true", "false"]).to_string(),
         }
     }
@@ -339,6 +358,15 @@ impl Gen<'_> {
 
     /// A conversion. None if the type of the column has none
     fn cast(&mut self, c: &str, t: Type) -> Option<Column> {
+        if t == Type::TimestampTz {
+            let zone = self.rng.pick(&["UTC", "Asia/Tokyo"]);
+            let local = format!("{c} at time zone '{zone}'");
+            return Some(if self.rng.chance(60) {
+                (format!("cast({local} as date)"), Type::Date)
+            } else {
+                (format!("({local})"), Type::Timestamp)
+            });
+        }
         let (to, ty) = match t {
             Type::Text => match self.target() {
                 "int" => ("int", Type::Int),
@@ -347,6 +375,7 @@ impl Gen<'_> {
             },
             Type::Int if self.rng.chance(50) => ("decimal", Type::Decimal),
             Type::Int | Type::Date => ("text", Type::Text),
+            Type::Timestamp => ("date", Type::Date),
             _ => return None,
         };
         let name = self.rng.pick(&["cast", "cast", "try_cast"]);
@@ -356,7 +385,7 @@ impl Gen<'_> {
     /// A simple condition on a column
     fn condition(&mut self, cols: &[Column]) -> String {
         let (mut c, mut t) = self.column(cols, None).unwrap();
-        if self.rng.chance(if t == Type::Text { 40 } else { 3 })
+        if self.rng.chance(cast_chance(t, 40, 3))
             && let Some(x) = self.cast(&c, t)
         {
             (c, t) = x;
@@ -385,7 +414,7 @@ impl Gen<'_> {
             return x;
         }
         let (c, t) = self.column(cols, None).unwrap();
-        if self.rng.chance(if t == Type::Text { 50 } else { 5 })
+        if self.rng.chance(cast_chance(t, 50, 5))
             && let Some((x, ty)) = self.cast(&c, t)
         {
             return match self.rng.below(8) {

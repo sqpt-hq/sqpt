@@ -255,6 +255,14 @@ impl Prover<'_> {
                 ));
             }
         }
+        for i in cols {
+            if let Expr::Cast { from: Type::Timestamp, .. } = &q.items[*i] {
+                out.push(format!(
+                    "`{}` turns all times of a day into the same date",
+                    self.p.show(q, &q.items[*i])
+                ));
+            }
+        }
         if q.distinct {
             out.push("there is a DISTINCT, but the grain does not determine the other output columns".into());
         }
