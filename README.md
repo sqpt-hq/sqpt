@@ -104,111 +104,22 @@ Views read the current data each time, so run `sqpt run` again when the data cha
 - **Views of other people**: if a view that `run` did not create reads something that must be dropped, `run` stops with an error and changes nothing. The same happens with a view of a model that you have removed from your files
 - **Locks**: queries that read a dropped or replaced view or table wait until `run` finishes
 
-## What contracts mean
+## Syntax
 
-A condition in a contract means "there is a value, and it satisfies the condition". NULL means "not set" and is different from `0`.
+A `.sqpt` file is SQL with these additions. **[Syntax reference](docs/syntax.md)** describes each one, with examples.
 
-| Contract | Rows with NULL |
+| Syntax | What it is for |
 |---|---|
-| `ensures total >= 0` | Violation |
-| `ensures total is null or total >= 0` | Pass ("not set" is allowed) |
-| `ensures status = 'cancelled' implies amount = 0` | Violation if `amount` is NULL. Rows where `status` is NULL are not checked |
+| `source` | Declare a table in the database and what you know about it |
+| `model` | Name a query and its contracts. Add `materialized` to save the result as a table instead of a view |
+| `grain` | Say what one row represents |
+| `ensures`, `implies` | Contracts that must be proven |
+| `tested ... because` | A contract that is checked on the real data instead of proven |
+| `function` | Name a calculation, with its own contracts |
 
-Only `check` in a `source` has the same meaning as a database CHECK constraint, where NULL passes.
+NULL means "not set" in a contract, so `ensures total >= 0` does not allow it. Write `total is null or total >= 0` if it is allowed.
 
-`implies` is proven by following the branches of `case` and `coalesce`.
-
-`ensures label in ('active', 'cancelled')` proves that the column can only have the listed values. The possible values come from `check (status in (...))` in a `source`, integer ranges, and the contracts of upstream models.
-
-### Gaps in `case`
-
-If a `case` has no `else` and some rows may match none of its conditions, sqpt warns you even when there is no contract. The exit code does not change. Write `else null` if you want NULL. A `case` with a fallback such as `else 'other'` is not treated as having a gap.
-
-Example: `sqpt check examples/status`
-
-### Functions
-
-You can name a common calculation and reuse it.
-
-```
-function net_amount(amount int, cancelled_at date) returns int
-ensures cancelled_at is not null implies result = 0
-as
-case when cancelled_at is not null then 0 else amount end;
-```
-
-- The contract is proven where the function is defined, for all arguments including NULL. `result` is the result of the function
-- Where the function is used, its expression is expanded before proving, so sqpt can also prove properties that the function's contract does not mention
-- The expression is expanded in the output SQL too, so no function is created in the database
-- A function can only calculate a single value. `select`, aggregates, recursion, and `tested` are not allowed
-
-Example: `sqpt check examples/function`
-
-### Keeping only the latest row
-
-If you number rows with `row_number()` and keep only number 1, sqpt can prove a grain such as "one row per customer".
-
-```
-with numbered
-grain change_id
-as (
-  select change_id, customer_id, plan,
-    row_number() over (partition by customer_id order by changed_at desc, change_id desc) as n
-  from plan_changes
-)
-select customer_id, plan
-from numbered
-where n = 1
-```
-
-- sqpt warns you if the order may have ties, because it is then undefined which row is kept and the result can change between runs. The exit code does not change
-- NULLs come last, even with `desc`. Write `nulls first` to put them first. The output SQL always states the position, so that dialects do not differ
-- `row_number()` is only allowed as a column of a SELECT. Other window functions, such as `rank()` and `sum(...) over (...)`, and `qualify` are not supported
-
-Example: `sqpt check examples/latest`
-
-### Combining tables (`union all`)
-
-You can combine rows from several tables, such as store orders and online orders.
-
-```
-model all_orders
-grain channel, order_id
-as
-select 'store' as channel, order_id, amount from store_orders
-union all
-select 'online' as channel, order_id, amount from online_orders;
-```
-
-- A grain is proven only when rows from different SELECTs cannot overlap. Add a column with a different constant in each SELECT, or use `where` conditions that keep the values apart
-- Contracts on individual rows are proven by checking that they hold in every SELECT
-- Columns are matched by position, so different names are an error. This catches columns written in the wrong order
-- If only one side has a column, write `null as column_name` on the other side
-- `union`, which removes duplicates, is also supported. `intersect`, `except`, and contracts on the total of a combined result are not
-
-Example: `sqpt check examples/union`
-
-### Saving a model as a table (`materialized`)
-
-A model is a view by default, so it is calculated each time you read it. Write `materialized` after the name to save the result as a table instead, for example for a slow aggregate.
-
-```
-model daily_sales materialized
-grain ordered_on
-ensures sum(total) = sum(orders.amount)
-as
-select ordered_on, sum(amount) as total
-from orders
-group by ordered_on;
-```
-
-- The whole table is rebuilt each time you run `sqpt run` or the output of `build`. Updating only new rows is not supported
-- Until then, the table keeps the old data. A contract that compares totals with another table, such as `sum(total) = sum(orders.amount)`, holds for the data at the time of the run
-- The proofs are the same as for a view, and other models can use the table in the same way
-
-Example: `sqpt check examples/table`
-
-### When the grain is not what you declared
+## When the grain is not what you declared
 
 If a grain cannot be proven, sqpt shows what one output row really represents, which `JOIN` multiplied the rows, and how to fix it. For contracts on totals, it also shows the `JOIN` that multiplies rows.
 A fix is suggested only after sqpt has confirmed that it stops the rows from multiplying. sqpt never rewrites your SQL.

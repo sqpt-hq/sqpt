@@ -204,6 +204,6 @@ The SQL is still correct, but the data is not what you declared. Either fix the 
 
 ## Next steps
 
-- [What contracts mean](../README.md#what-contracts-mean): the promises you can write
+- [Syntax reference](syntax.md): the promises you can write, and everything else that sqpt adds to SQL
 - [Editors](../README.md#editors): see errors while you type
 - [`examples`](../examples): more models that succeed and fail
