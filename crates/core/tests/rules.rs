@@ -1699,6 +1699,31 @@ fn conditions_on_sums_with_filter() {
     assert!(!matches!(o, Outcome::Proven(_)), "{o:?}");
 }
 
+/// The same for the first part of an `implies` in an upstream contract
+#[test]
+fn upstream_conditions_with_casts() {
+    let start = std::time::Instant::now();
+    let (_, o) = last(
+        "source s from raw.s (n int not null check (n in (1, 2)), a timestamptz not null, t text not null) grain n;
+        model m grain r as
+        with x grain p, q
+          ensures not (nullif(try_cast(u as int), 3) in (2, 1)) implies p = 'a'
+          ensures u in ('', 'a')
+        as (
+          select lower(t) as p, least(a, timestamptz '2024-01-01 09:00:00+09:00') as q,
+            case when t <> 'b' then 'a' when n = 3 then 'b' else '' end as u
+          from s
+        )
+        select case when try_cast(y.u as int) is not null then cast(y.p as date) else null end as c,
+          cast(y.q at time zone 'Asia/Tokyo' as date) as r
+        from x cross join x y
+        where cast(x.q at time zone 'Asia/Tokyo' as date) = date_trunc('month', today('Asia/Tokyo')) - interval '1 month';",
+    );
+    assert!(!matches!(o, Outcome::Proven(_)), "{o:?}");
+    // Far more than needed, but much less than without the limit
+    assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+}
+
 #[test]
 fn using_and_filter() {
     for (query, contract, proven) in [

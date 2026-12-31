@@ -125,7 +125,10 @@ struct Prover<'a> {
     converting: bool,
     /// In an aggregate query, whether this is about one row and not about its group
     one_row: bool,
-    /// Whether this is part of checking which side of a known `A or B` is true
+    /// Whether this is part of checking A, to use a known `A or B` or `A implies B`.
+    ///
+    /// This can enter the branches of a `case` in A, where the same conditions are known. Checking them again there would multiply the
+    /// time with each level, so they are not used. Knowing less there is safe
     choosing: bool,
 }
 

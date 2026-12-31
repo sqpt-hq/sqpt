@@ -266,8 +266,6 @@ impl<'a> Prover<'a> {
                 self.assume_false(&e, &(&deps | &d));
             }
         }
-        // Checking A below can enter the branches of a `case` in it, which leads here again. Without this limit, the time
-        // multiplies with each level. Knowing less there is safe
         if self.choosing {
             return self.apply_upstream();
         }
@@ -308,7 +306,12 @@ impl<'a> Prover<'a> {
         for (when, then, deps) in &self.facts[t].rows {
             let mut deps = deps.clone();
             if let Some(a) = when {
+                if self.choosing {
+                    continue;
+                }
+                self.choosing = true;
                 let truth = self.truth(&here(a));
+                self.choosing = false;
                 if !truth.certain() {
                     continue;
                 }
