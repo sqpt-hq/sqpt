@@ -1040,7 +1040,7 @@ mod tests {
             ("select k from a where k not like 'x'", "LIKE"),
             ("select k from a where k = 1 = 2", "chained"),
             ("select k from a where k is true", "is"),
-            ("select k from {{ ref('a') }}", "Jinja"),
+            ("select k from {{ name }}", "templates are not supported"),
             ("select \"k\" from a", "quoted"),
             ("select k from a where d = date '2025-02-29'", "date"),
             ("select k || 'x' as k from a", "character"),
