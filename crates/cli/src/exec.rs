@@ -64,8 +64,9 @@ pub fn supports(d: &dyn Dialect) -> bool {
 }
 
 /// Creates the views and tables. If anything fails, nothing changes
-pub fn run(sql: &Emitter, database: &OsStr, files: &[SourceFile]) -> u8 {
-    exit_code(create(sql, database, files), "the database was not changed")
+/// `verify` also checks the proven contracts on the real data
+pub fn run(sql: &Emitter, database: &OsStr, verify: bool, files: &[SourceFile]) -> u8 {
+    exit_code(create(sql, database, verify, files), "the database was not changed")
 }
 
 /// Shows the result of a model. Opens the database read-only
@@ -78,7 +79,7 @@ pub fn models(p: &Program) -> impl Iterator<Item = RelId> {
     (0..p.rels.len()).filter(|r| matches!(p.rels[*r].kind, RelKind::Model { .. }))
 }
 
-fn create(sql: &Emitter, database: &OsStr, files: &[SourceFile]) -> Result<(), Failure> {
+fn create(sql: &Emitter, database: &OsStr, verify: bool, files: &[SourceFile]) -> Result<(), Failure> {
     let p = sql.p;
     let mut db = open(sql.d, database, false)?;
     db.begin()?;
@@ -93,30 +94,16 @@ fn create(sql: &Emitter, database: &OsStr, files: &[SourceFile]) -> Result<(), F
         db.execute(&db.create_sql(sql, r)).map_err(failed)?;
         db.execute(&format!("comment on {kind} {name} is '{}'", mark())).map_err(failed)?;
     }
-    let mut violated = false;
-    let mut tests = 0;
-    for r in models(p) {
-        for t in sql.claim_tests(r) {
-            tests += 1;
-            let rows = violations(&mut *db, &t.sql).map_err(|e| format!("{}: cannot check the contract `{}`\n{e}", t.owner, t.text))?;
-            if !rows.is_empty() {
-                violated = true;
-                report(
-                    files,
-                    t.span,
-                    &format!("the data in {} does not satisfy the contract `{}`", t.owner, t.text),
-                    &rows,
-                );
-            }
-        }
-    }
-    if violated {
-        return Err(Failure::Violated);
-    }
+    let tested = check_contracts(&mut *db, sql, true, files)?;
+    // The proofs rely on the `tested` contracts, so this comes after them
+    let proven = if verify { check_contracts(&mut *db, sql, false, files)? } else { 0 };
     let place = db.place()?;
     db.execute("commit").map_err(Failure::Commit)?;
-    if tests > 0 {
-        println!("`tested` contracts that hold on the real data: {tests}");
+    if tested > 0 {
+        println!("`tested` contracts that hold on the real data: {tested}");
+    }
+    if verify {
+        println!("proven contracts that also hold on the real data: {proven}");
     }
     println!("created in {place}:");
     for r in models(p) {
@@ -126,6 +113,28 @@ fn create(sql: &Emitter, database: &OsStr, files: &[SourceFile]) -> Result<(), F
         eprintln!("{note}");
     }
     Ok(())
+}
+
+/// Checks the `tested` contracts, or the proven ones, on the created models. Returns how many it checked
+fn check_contracts(db: &mut dyn Database, sql: &Emitter, tested: bool, files: &[SourceFile]) -> Result<usize, Failure> {
+    let (mut violated, mut n) = (false, 0);
+    for t in models(sql.p).flat_map(|r| sql.claim_tests(r, tested)) {
+        n += 1;
+        let rows = violations(db, &t.sql).map_err(|e| format!("{}: cannot check the contract `{}`\n{e}", t.owner, t.text))?;
+        if !rows.is_empty() {
+            violated = true;
+            let proven = if tested { "" } else { "proven " };
+            let message = format!("the data in {} does not satisfy the {proven}contract `{}`", t.owner, t.text);
+            report(files, t.span, &message, &rows);
+        }
+    }
+    if violated && !tested {
+        eprintln!(
+            "note: a proven contract should always hold. This is a bug in {NAME} or {}, or a source gives different data each time it is read",
+            sql.d.name()
+        );
+    }
+    if violated { Err(Failure::Violated) } else { Ok(n) }
 }
 
 /// What to create, as the SQL keyword

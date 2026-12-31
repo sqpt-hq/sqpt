@@ -83,12 +83,14 @@ sqpt run --dialect postgres --database shop examples/ok       # the same on Post
 1. Prove the contracts. If any is unproven, it does not connect to the database
 2. Check that the real data matches the `source` declarations. If not, it shows rows that do not match
 3. Create the views and tables, in the schema given by `--schema` if there is one
-4. Check the `tested` contracts on the real data
+4. Check the `tested` contracts on the real data. With `--verify`, check the proven contracts too
 
 Steps 2 to 4 are one transaction and see the data at one point in time. If anything fails, the database stays as it was.
 `run` never replaces a view or table that it did not create itself, including those created from the output of `build`. Drop them first if you want `run` to manage them.
 
 `show` does steps 1 and 2, and then calculates the model from your files. It opens the database read-only and does not use the existing views and tables of the models. It does not check `tested` contracts.
+
+Proven contracts do not need a check, because the proofs hold for any data that matches the `source` declarations. `--verify` is a second safety net against bugs in sqpt or the database. It adds a query for each contract, so it is slower. Contracts of functions are not included, because they have no data of their own.
 
 Views read the current data each time, so run `sqpt run` again when the data changes, to check that the `source` declarations still hold.
 

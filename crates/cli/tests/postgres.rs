@@ -95,6 +95,9 @@ const N: &str =
 fn run_creates_and_replaces_models() {
     let Some(db) = Db::new("run") else { return };
     db.write(&format!("{BIG}{N}"));
+    let (code, out) = db.sqpt(&["run", "--verify"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("proven contracts that also hold on the real data: 4"), "{out}");
     let out = db.run(0);
     assert!(out.contains("view big") && !out.contains("DuckDB"), "{out}");
     assert_eq!(db.sql("select * from n"), "2|24691357802469135780.50");

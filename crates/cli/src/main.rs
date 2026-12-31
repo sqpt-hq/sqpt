@@ -34,6 +34,8 @@ enum Mode {
 struct Args {
     mode: Mode,
     strict: bool,
+    /// Also check proven contracts on the real data
+    verify: bool,
     /// All dialects for `--dialect all`. Only one for build
     dialects: Vec<&'static dyn Dialect>,
     schema: Option<String>,
@@ -61,6 +63,7 @@ Each path is a .{EXTENSION} file or a directory (default: the current directory)
   --database DB   database to use (run and show only, required)
                   duckdb: a file. postgres: a database name or a connection, as in `psql -d`
   --strict        fail if there is any `tested` contract
+  --verify        also check the proven contracts on the real data (run only, slower)
   --dialect NAME  SQL dialect: {} (default: {})
                   check also accepts `all`, which compares the dialects
   --schema NAME   schema for the views and tables (a dataset on BigQuery, where build requires it)
@@ -104,6 +107,7 @@ fn parse_args() -> Result<Args, String> {
     let mut a = Args {
         mode: Mode::Check,
         strict: false,
+        verify: false,
         dialects: vec![dialect::ALL[0]],
         schema: None,
         out: format!("{NAME}-out").into(),
@@ -113,6 +117,7 @@ fn parse_args() -> Result<Args, String> {
     while let Some(s) = it.next() {
         match s.to_str() {
             Some("--strict") => a.strict = true,
+            Some("--verify") if command == "run" => a.verify = true,
             Some("--dialect") => {
                 let name = it.next().and_then(|s| s.into_string().ok()).unwrap_or_default();
                 a.dialects = match dialect::find(&name) {
@@ -276,7 +281,7 @@ fn run(args: &Args) -> u8 {
     };
     match &args.mode {
         Mode::Check => return 0,
-        Mode::Run => return exec::run(&sql, &args.database, &files),
+        Mode::Run => return exec::run(&sql, &args.database, args.verify, &files),
         Mode::Show(name) => {
             let model = find_model(&program, name).expect("checked above");
             return exec::show(&program, sql.d, model, &args.database, &files);
@@ -431,7 +436,7 @@ fn write_sql(sql: &Emitter, out: &Path) -> std::io::Result<(usize, usize)> {
                 models += 1;
                 // In numeric order, each file comes after the ones it refers to
                 write("models", format!("{models:03}_{}.sql", rel.name), sql.create_sql(r))?;
-                for t in sql.claim_tests(r) {
+                for t in sql.claim_tests(r, true) {
                     tests += 1;
                     write(
                         "tests",
