@@ -61,14 +61,19 @@ pub fn postgres(count: u64, seed: u64) -> bool {
                 }
                 if matches!(rel.kind, RelKind::Model { .. }) {
                     let cols: Vec<_> = rel.cols.iter().map(|c| format!("{0}::text as {0}", e.d.ident(&c.name))).collect();
-                    let sql = format!("select {} from {}", cols.join(", "), e.physical(r));
+                    let select = |from: &str| json(&format!("select {} from {from}", cols.join(", ")));
                     let rows: Vec<_> = db[r]
                         .as_ref()
                         .unwrap()
                         .iter()
                         .map(|r| format!("[{}]", r.iter().map(value).collect::<Vec<_>>().join(",")))
                         .collect();
-                    queries.push(format!("[{},[{}]]", json(&sql), rows.join(",")));
+                    let rows = rows.join(",");
+                    queries.push(format!("[{},[{rows}]]", select(&e.physical(r))));
+                    // `sqpt show` が使う、ビューを使わない計算
+                    if rng.chance(20) {
+                        queries.push(format!("[{},[{rows}]]", select(&format!("(\n{}\n) as t", e.calculation_sql(r)))));
+                    }
                 }
                 for c in &rel.claims {
                     let other = if let ClaimKind::SumEq(_, t, _) = c.kind {

@@ -1,4 +1,4 @@
-//! `run` と `show` の試験。`duckdb` コマンドが必要
+//! DuckDB での `run` と `show` の試験。`duckdb` コマンドが必要
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -171,7 +171,8 @@ fn errors() {
         (&["run", "--database", "typo.db"], "typo.db does not exist"),
         (&["run", "--database", "a.sqpt"], "error: "),
         (&["run", "--database", "t.db", "--schema", "nope"], "nope"),
-        (&["run", "--database", "t.db", "--dialect", "postgres"], "only duckdb"),
+        (&["run", "--database", "t.db", "--dialect", "bigquery"], "only duckdb and postgres"),
+        (&["run", "--database", "postgresql://u:secret@h/d"], "add `--dialect postgres`"),
         (&["run", "--database", "t.db", "--dialect", "all"], "only with check"),
         (&["show", "--database", "t.db"], "the name of a model"),
         (&["show", "--database", "t.db", "--schema", "x", "n"], "--schema"),
@@ -180,6 +181,7 @@ fn errors() {
         let (code, out) = db.sqpt(args);
         assert_eq!(code, 2, "{args:?}\n{out}");
         assert!(out.contains(want), "{args:?}\n{out}");
+        assert!(!out.contains("secret"), "{out}");
     }
     assert!(!db.0.join("typo.db").exists());
     // 表がない
@@ -191,16 +193,18 @@ fn errors() {
     db.write("model m grain amount as select id, amount from orders;");
     let (code, out) = db.sqpt(&["run", "--database", "typo.db"]);
     assert_eq!(code, 1, "{out}");
-    // duckdb コマンドがない
+    // コマンドがない
     db.write(MODELS);
-    let o = Command::new(env!("CARGO_BIN_EXE_sqpt"))
-        .args(["run", "--database", "t.db"])
-        .current_dir(&db.0)
-        .env("PATH", "")
-        .output()
-        .unwrap();
-    assert_eq!(o.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&o.stderr).contains("cannot find the `duckdb` command"));
+    for (dialect, command) in [("duckdb", "duckdb"), ("postgres", "psql")] {
+        let o = Command::new(env!("CARGO_BIN_EXE_sqpt"))
+            .args(["run", "--database", "t.db", "--dialect", dialect])
+            .current_dir(&db.0)
+            .env("PATH", "")
+            .output()
+            .unwrap();
+        assert_eq!(o.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&o.stderr).contains(&format!("cannot find the `{command}` command")));
+    }
     assert_eq!(db.views(), "");
 }
 

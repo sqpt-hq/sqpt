@@ -77,6 +77,11 @@ pub trait Dialect: Sync {
         18
     }
 
+    /// 表の名前の長さの上限（バイト）。超えた分を黙って切り詰める方言では、別のモデルと同じ名前になりうる
+    fn max_name(&self) -> usize {
+        usize::MAX
+    }
+
     /// SELECT の結果をテーブルに保存する文。すでにあれば置き換える
     fn create_table(&self, name: &str, select: &str) -> String {
         format!("create or replace table {name} as\n{select};\n")
@@ -181,6 +186,9 @@ impl Dialect for Postgres {
     }
     fn float_type(&self) -> Option<&'static str> {
         Some("double precision")
+    }
+    fn max_name(&self) -> usize {
+        63
     }
     fn bool_min_max(&self) -> Option<(&'static str, &'static str)> {
         Some(("bool_and", "bool_or"))
@@ -334,6 +342,12 @@ pub fn check(p: &Program, d: &dyn Dialect, schema: Option<&str>) -> Vec<Diagnost
             for e in c.kind.row_condition().iter().chain(c.kind.when()) {
                 errors.extend(problems(e, d).into_iter().map(|m| Diagnostic::new(c.span, m)));
             }
+        }
+        if matches!(rel.kind, RelKind::Model { .. }) && rel.name.len() > d.max_name() {
+            errors.push(Diagnostic::new(
+                rel.span,
+                format!("model `{}`: {} names can have at most {} bytes", rel.name, d.name(), d.max_name()),
+            ));
         }
         match &rel.kind {
             RelKind::Source { table, checks, .. } => {

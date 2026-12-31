@@ -159,6 +159,20 @@ fn materialized_models_are_tables() {
 }
 
 #[test]
+fn postgres_model_names_are_not_cut() {
+    let model = |n: usize| format!("model {} grain id as select id from a;", "m".repeat(n));
+    let errors = |d: &dyn Dialect, n: usize| {
+        let p =
+            sqpt_core::resolve(sqpt_syntax::parse(0, &format!("source a from raw.a (id int) grain id; {}", model(n))).unwrap()).unwrap();
+        dialect::check(&p, d, None).len()
+    };
+    assert_eq!(
+        (errors(d("postgres"), 63), errors(d("postgres"), 64), errors(d("duckdb"), 64)),
+        (0, 1, 0)
+    );
+}
+
+#[test]
 fn materialized_comes_right_after_the_name() {
     for m in [
         "model m grain id materialized as select id from a;",

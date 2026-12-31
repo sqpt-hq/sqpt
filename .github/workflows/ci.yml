@@ -49,7 +49,16 @@ jobs:
         env:
           DUCKDB_VERSION: "2.0.1"
           DUCKDB_SHA256: b676268be4d39e4e41a904442c9796c9914e645cc085c7505f048f2c992b5eca
+      # 実行用マシンに最初から入っている PostgreSQL を使う。`psql` での試験が、同じ名前のデータベースに接続する
+      - name: Start PostgreSQL
+        run: |
+          sudo systemctl start postgresql.service
+          sudo -u postgres createuser --superuser "$USER"
+          createdb sqpt_test
+          psql -d sqpt_test -Atc 'select version()'
       - run: cargo test --locked
+        env:
+          SQPT_TEST_POSTGRES: sqpt_test
 
   random:
     name: Random and fault tests

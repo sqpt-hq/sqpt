@@ -292,6 +292,19 @@ impl Emitter<'_> {
         format!("{}{}", self.with_sql(ctes), self.select_sql(r))
     }
 
+    /// 上流のモデルのビューやテーブルを使わずに、モデルを計算する SQL
+    pub fn calculation_sql(&self, r: RelId) -> String {
+        let sql = Emitter { schema: None, ..*self };
+        let models: Vec<_> = self
+            .p
+            .upstream(r)
+            .into_iter()
+            .filter(|x| matches!(self.p.rels[*x].kind, RelKind::Model { .. }))
+            .map(|x| format!("{} as (\n{}\n)", sql.physical(x), sql.model_sql(x)))
+            .collect();
+        format!("with {}\nselect * from {}", models.join(",\n"), sql.physical(r))
+    }
+
     /// ビューかテーブルを作る SQL。契約をコメントとして添える
     pub fn create_sql(&self, r: RelId) -> String {
         let rel = &self.p.rels[r];
