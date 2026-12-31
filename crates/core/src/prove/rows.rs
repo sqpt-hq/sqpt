@@ -218,7 +218,7 @@ impl<'a> Prover<'a> {
     }
 
     /// `e` is false (not NULL)
-    fn assume_false(&mut self, e: &Expr, deps: &Deps) {
+    pub(super) fn assume_false(&mut self, e: &Expr, deps: &Deps) {
         let e = &canonical(e);
         self.truths.push((e.clone(), false, deps.clone()));
         match e {

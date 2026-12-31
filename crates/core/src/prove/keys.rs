@@ -27,6 +27,15 @@ fn is_fixed(e: &Expr) -> bool {
     e.is_const() || e.has_today() && e.columns().is_empty() && !e.has_agg()
 }
 
+/// The two sides, if this says that they are the same: `a = b`, or `a is not distinct from b`. In the second, both can be NULL, which counts
+/// as one value in a grain
+fn equated(e: &Expr) -> Option<(&Expr, &Expr)> {
+    match e {
+        Expr::Bin(BinOp::Eq, a, b) => Some((a, b)),
+        e => sides_of_same(e),
+    }
+}
+
 pub(super) type Closure = HashMap<Attr, Deps>;
 
 pub(super) fn closure(start: impl IntoIterator<Item = Attr>, fds: &[Fd]) -> Closure {
@@ -68,7 +77,7 @@ impl Prover<'_> {
             equalities.extend(ors);
         }
         for e in equalities {
-            let Expr::Bin(BinOp::Eq, a, b) = e else { continue };
+            let Some((a, b)) = equated(e) else { continue };
             if !self.exact(a, b) {
                 continue;
             }
@@ -95,14 +104,16 @@ impl Prover<'_> {
                     continue;
                 };
                 // LEFT JOIN: a row without a match is all NULL. Use the grain only if this differs from real rows where it is NULL
-                let equated = |c: usize| {
-                    on.conjuncts().iter().any(|e| match e {
-                        Expr::Bin(BinOp::Eq, a, b) => **a == Expr::Col(t, c) || **b == Expr::Col(t, c),
-                        _ => false,
+                let set = |c: usize| {
+                    on.conjuncts().iter().any(|e| match equated(e) {
+                        // `is not distinct from` also matches NULL
+                        Some(_) if !matches!(e, Expr::Bin(BinOp::Eq, ..)) && self.fault != Fault::SameMeansSet => false,
+                        Some((a, b)) => *a == Expr::Col(t, c) || *b == Expr::Col(t, c),
+                        None => false,
                     })
                 };
                 let not_null = grain.iter().find_map(|c| self.facts[t].cols[*c].not_null.clone());
-                if grain.iter().any(|c| equated(*c)) || self.fault == Fault::LeftGrainIgnoresNull {
+                if grain.iter().any(|c| set(*c)) || self.fault == Fault::LeftGrainIgnoresNull {
                     fd(key, Attr::Row(t), deps.clone());
                 } else if let Some(d) = not_null {
                     fd(key, Attr::Row(t), deps | &d);
@@ -110,15 +121,15 @@ impl Prover<'_> {
                 // If equations bind the whole grain to left columns or constants, the left side determines the matching row
                 let pinned = |c: usize| {
                     on.conjuncts().iter().any(|e| {
-                        let Expr::Bin(BinOp::Eq, a, b) = e else { return false };
-                        let other = if **a == Expr::Col(t, c) {
+                        let Some((a, b)) = equated(e) else { return false };
+                        let other = if *a == Expr::Col(t, c) {
                             b
-                        } else if **b == Expr::Col(t, c) {
+                        } else if *b == Expr::Col(t, c) {
                             a
                         } else {
                             return false;
                         };
-                        let outer = match &**other {
+                        let outer = match other {
                             Expr::Col(u, _) => *u != t || self.fault == Fault::LeftRightToRight,
                             x => x.is_const(),
                         };

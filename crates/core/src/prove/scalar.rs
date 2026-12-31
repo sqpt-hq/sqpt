@@ -91,7 +91,7 @@ impl Prover<'_> {
                 between(lo, hi)
             }
             Func::Days => self.days_range(&args[0], &args[1]),
-            Func::Lower | Func::Upper | Func::Trim | Func::Concat | Func::Substring(..) => Range::any(),
+            Func::Lower | Func::Upper | Func::Trim | Func::Concat | Func::Substring(..) | Func::Like(_) => Range::any(),
         }
     }
 

@@ -252,6 +252,7 @@ impl Builder<'_> {
             tables: vec![(s.name.name.clone(), &cols)],
             fns: &self.fns,
             args: None,
+            merged: vec![],
         };
         for c in &s.columns {
             if let Some(e) = &c.check {
@@ -486,8 +487,8 @@ impl Builder<'_> {
     }
 
     fn select(&mut self, s: &ast::Select, ctes: &[RelId]) -> std::result::Result<(Query, Vec<Output>), Option<Diagnostic>> {
-        let mut refs = vec![(&s.from, None, None)];
-        refs.extend(s.joins.iter().map(|j| (&j.table, Some(j.kind), j.on.as_ref())));
+        let mut refs = vec![(&s.from, None, None, &[][..])];
+        refs.extend(s.joins.iter().map(|j| (&j.table, Some(j.kind), j.on.as_ref(), &j.using[..])));
         let mut ids = vec![];
         for (t, ..) in &refs {
             ids.push(self.lookup(&t.name, ctes)?);
@@ -496,17 +497,34 @@ impl Builder<'_> {
             tables: vec![],
             fns: &self.fns,
             args: None,
+            merged: vec![],
         };
         let mut tables = vec![];
-        for ((t, join, on), rel) in refs.into_iter().zip(ids) {
+        for ((t, join, on, using), rel) in refs.into_iter().zip(ids) {
             if scope.tables.iter().any(|(a, _)| *a == t.alias.name) {
                 return Err(Some(Diagnostic::new(
                     t.alias.span,
                     format!("table name `{}` is used twice. Give one of them an alias", t.alias.name),
                 )));
             }
+            // The columns of the earlier tables that `using` means
+            let left = using.iter().map(|n| scope.column(None, n)).collect::<Result<Vec<_>>>()?;
             scope.tables.push((t.alias.name.clone(), &self.program.rels[rel].cols));
+            let mut equal = vec![];
+            for (n, (x, ty)) in using.iter().zip(left) {
+                let (y, other) = scope.column(Some(&t.alias), n)?;
+                let at = ast::Expr {
+                    kind: ExprKind::Null,
+                    span: n.span,
+                };
+                let known = |t: Option<Type>| t.expect("a column has a type");
+                scope::same_kind(&at, known(ty), &at, known(other))?;
+                scope.merged.extend(y.columns());
+                equal.push(Expr::Bin(BinOp::Eq, Box::new(x), Box::new(y)));
+            }
+            let equal = equal.into_iter().reduce(|a, b| Expr::Bin(BinOp::And, Box::new(a), Box::new(b)));
             let on = match on {
+                None if equal.is_some() => equal,
                 None => None,
                 Some(e) => {
                     no_agg(e, "ON")?;

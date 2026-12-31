@@ -33,6 +33,12 @@ fn nullif<'e>(whens: &'e [(Expr, Expr)], els: Option<&Expr>) -> Option<(&'e Expr
     }
 }
 
+/// `like` and `is distinct from`, which bind more than `and` and `or`
+fn is_test(e: &Expr) -> bool {
+    let e = if let Expr::Not(x) = e { x } else { e };
+    matches!(e, Expr::Func(Func::Like(_), _)) || sides_of_same(e).is_some()
+}
+
 /// Converts one of several values that are combined, if decimal places could be lost
 fn converted(d: &dyn Dialect, e: &Expr, sql: String, places: Option<u32>) -> String {
     // There is always room for 20 digits before the decimal point, so shorter constants are not converted
@@ -83,7 +89,18 @@ impl Printer<'_> {
             // A decimal in PostgreSQL
             Func::Extract(part) => format!("cast(extract({} from {list}) as bigint)", part.name()),
             Func::Days => all(" - "),
+            Func::Like(_) => self.like(l, *f, false),
         }
+    }
+
+    fn like(&self, l: &[Expr], f: Func, negated: bool) -> String {
+        let not = if negated { "not " } else { "" };
+        let escape = if let Func::Like(Some(c)) = f {
+            format!(" escape '{c}'")
+        } else {
+            String::new()
+        };
+        format!("{} {not}like {}{escape}", self.sub(&l[0]), self.expr(&l[1]))
     }
 
     fn number(&self, value: Dec, decimal: bool) -> String {
@@ -100,7 +117,7 @@ impl Printer<'_> {
             Expr::Num { value, .. } => !value.is_negative(),
             Expr::Bin(BinOp::Div, ..) | Expr::Neg(_) | Expr::Not(_) | Expr::Bin(..) => false,
             Expr::IsNull(..) | Expr::In(..) | Expr::Between(..) | Expr::AtZone(..) | Expr::FromUtc(_) => false,
-            Expr::AddDays(..) | Expr::Func(Func::Concat | Func::Remainder(_) | Func::Days, _) => false,
+            Expr::AddDays(..) | Expr::Func(Func::Concat | Func::Remainder(_) | Func::Days | Func::Like(_), _) => false,
             Expr::AddMonths(..) => !self.language,
             Expr::StartOfDay(..) => self.language,
             _ => true,
@@ -144,6 +161,9 @@ impl Printer<'_> {
             Expr::Bool(b) => b.to_string(),
             Expr::Null => "null".into(),
             Expr::Neg(x) => format!("-{}", self.sub(x)),
+            e if let Some((a, b)) = sides_of_same(e) => format!("{} is not distinct from {}", self.sub(a), self.sub(b)),
+            Expr::Not(x) if let Some((a, b)) = sides_of_same(x) => format!("{} is distinct from {}", self.sub(a), self.sub(b)),
+            Expr::Not(x) if let Expr::Func(f @ Func::Like(_), l) = &**x => self.like(l, *f, true),
             Expr::Not(x) => format!("not {}", self.sub(x)),
             Expr::Bin(BinOp::Div, a, b) if self.d.float_type().is_some() => {
                 let f = self.d.float_type().unwrap();
@@ -153,6 +173,8 @@ impl Printer<'_> {
                 // No parentheses for the left side of the same and / or, or for comparisons inside and / or
                 let logical = !op.is_arith() && !op.is_comparison();
                 let side = |x: &Expr, left: bool| match x {
+                    e if logical && is_test(e) => self.expr(x),
+                    e if sides_of_same(e).is_some() => self.sub(x),
                     Expr::Bin(o, ..) if logical && (o.is_comparison() || (left && o == op)) => self.expr(x),
                     Expr::IsNull(..) if logical => self.expr(x),
                     Expr::Num { .. } if op.is_comparison() => self.expr(x),

@@ -30,6 +30,7 @@ fn subject(e: &Expr) -> Option<&Expr> {
             Expr::In(x, l, _) => l.iter().all(Expr::is_const) && (x.is_const() || is(x)),
             Expr::Between(x, a, b, _) => a.is_const() && b.is_const() && (x.is_const() || is(x)),
             Expr::IsNull(x, _) => is(x),
+            Expr::Func(Func::Like(_), l) => l[0].is_const() || is(&l[0]),
             Expr::Col(..) | Expr::Case(..) | Expr::Coalesce(_) => is(e),
             _ => false,
         }

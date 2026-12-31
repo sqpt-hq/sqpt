@@ -10,13 +10,14 @@ pub(super) fn non_null_if_true(e: &Expr) -> HashSet<Expr> {
         Expr::Bin(op, a, b) if op.is_comparison() => &strict(a) | &strict(b),
         Expr::IsNull(x, true) => strict(x),
         Expr::In(x, ..) => strict(x),
+        Expr::Func(Func::Like(_), _) => strict(e),
         Expr::Between(x, a, b, false) => &(&strict(x) | &strict(a)) | &strict(b),
         Expr::Between(x, _, _, true) => strict(x),
         Expr::Not(x) => match &**x {
             Expr::Bin(op, a, b) if op.is_comparison() => &strict(a) | &strict(b),
             Expr::In(x, ..) | Expr::Between(x, ..) => strict(x),
             Expr::IsNull(x, false) => strict(x),
-            x @ Expr::Col(..) => strict(x),
+            x @ (Expr::Col(..) | Expr::Func(Func::Like(_), _)) => strict(x),
             _ => HashSet::new(),
         },
         Expr::Col(..) => strict(e),
@@ -35,6 +36,15 @@ pub(super) fn strict(e: &Expr) -> HashSet<Expr> {
     };
     s.insert(e.clone());
     s
+}
+
+fn tests_null(e: &Expr) -> bool {
+    match e {
+        Expr::IsNull(..) => true,
+        Expr::Not(x) => tests_null(x),
+        Expr::Bin(BinOp::And | BinOp::Or, a, b) => tests_null(a) || tests_null(b),
+        _ => false,
+    }
 }
 
 impl Prover<'_> {
@@ -71,6 +81,20 @@ impl Prover<'_> {
                 }
                 let not_zero = self.truth(&Expr::Bin(BinOp::Ne, b.clone(), Box::new(zero)));
                 (!not_zero.f).then_some(not_zero.deps).and_then(|d| Some(&d | &all(vec![a, b])?))
+            }
+            Expr::Bin(op @ (BinOp::And | BinOp::Or), a, b) => {
+                // In `x is null or x > 0`, the second part only matters where `x` is not NULL
+                let guarded = |a: &Expr, b: &Expr| {
+                    let d = self.non_null(a).filter(|_| tests_null(a))?;
+                    let mut p = self.clone();
+                    if *op == BinOp::And {
+                        p.assume(a, &Deps::new());
+                    } else {
+                        p.assume_false(a, &Deps::new());
+                    }
+                    Some(&d | &p.non_null(b)?)
+                };
+                all(vec![a, b]).or_else(|| guarded(a, b)).or_else(|| guarded(b, a))
             }
             Expr::Neg(_)
             | Expr::Not(_)

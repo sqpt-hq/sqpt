@@ -119,6 +119,8 @@ pub(super) struct Scope<'a> {
     pub(super) fns: &'a Fns<'a>,
     /// The parameter names and values while expanding a function. Table columns are not visible then
     pub(super) args: Option<Vec<(&'a str, Expr, Type)>>,
+    /// Columns that `using` combined with a column of an earlier table. They are only found with the name of their table
+    pub(super) merged: Vec<(usize, usize)>,
 }
 
 // Lets a reference to Vec<Col> be passed directly
@@ -321,6 +323,28 @@ impl<'a> Scope<'a> {
         Ok((x, y))
     }
 
+    /// `a is distinct from b`, or `a is not distinct from b` if `negated`
+    fn distinct(&self, a: &ast::Expr, b: &ast::Expr, negated: bool) -> Result<Expr> {
+        let null = |x: Expr, set| Expr::IsNull(Box::new(x), set);
+        match (&a.kind, &b.kind) {
+            (_, ExprKind::Null) => return Ok(null(self.typed(a)?.0, !negated)),
+            (ExprKind::Null, _) => return Ok(null(self.typed(b)?.0, !negated)),
+            _ => {}
+        }
+        let (x, y) = self.comparable(a, b)?;
+        // Only one of them can be NULL if the other is a constant, which makes it simpler
+        let (x, y) = if x.is_const() { (y, x) } else { (x, y) };
+        if y.is_const() {
+            let set = null(x.clone(), negated);
+            let (op, and) = if negated { (BinOp::Eq, BinOp::And) } else { (BinOp::Ne, BinOp::Or) };
+            return Ok(Expr::Bin(and, Box::new(set), Box::new(Expr::Bin(op, Box::new(x), Box::new(y)))));
+        }
+        // Both sides are in it three times, so nested ones grow quickly
+        let same = same_or_both_null(x, y);
+        check_size(&same, a.span.to(b.span))?;
+        Ok(if negated { same } else { Expr::Not(Box::new(same)) })
+    }
+
     pub(super) fn unify_all<'e>(&self, es: impl Iterator<Item = &'e ast::Expr>) -> Result<(Vec<Expr>, Option<Type>)> {
         let (mut v, mut ty) = (vec![], None);
         for e in es {
@@ -412,6 +436,7 @@ impl<'a> Scope<'a> {
             tables: vec![],
             fns: self.fns,
             args: Some(values),
+            merged: vec![],
         };
         let (x, t) = inner.typed(&f.body)?;
         check_size(&x, span)?;
@@ -425,6 +450,7 @@ impl<'a> Scope<'a> {
             .enumerate()
             .filter(|(_, (a, _))| table.is_none_or(|t| t.name == *a))
             .filter_map(|(i, (_, cols))| cols.iter().position(|c| c.name == name.name).map(|j| (i, j)))
+            .filter(|at| table.is_some() || !self.merged.contains(at))
             .collect();
         Ok(match hits[..] {
             [(i, j)] => (Expr::Col(i, j), Some(self.tables[i].1[j].ty)),
@@ -535,6 +561,18 @@ impl<'a> Scope<'a> {
                 }
                 (Expr::In(b(self.typed(expr)?.0), l, *negated), bool_)
             }
+            ExprKind::Like {
+                expr,
+                pattern,
+                pattern_span,
+                escape,
+                any_case,
+                negated,
+            } => {
+                let like = self.like(expr, (pattern, *pattern_span), *escape, *any_case)?;
+                (if *negated { Expr::Not(b(like)) } else { like }, bool_)
+            }
+            ExprKind::Distinct { a, b, negated } => (self.distinct(a, b, *negated)?, bool_),
             ExprKind::Between { expr, lo, hi, negated } => {
                 let (x, l) = self.comparable(expr, lo)?;
                 let (_, h) = self.comparable(expr, hi)?;
@@ -568,13 +606,29 @@ impl<'a> Scope<'a> {
                 )
                 .note("to filter by the number, add it in a WITH and then use `where name = 1` in the next SELECT"));
             }
-            ExprKind::Agg { func, distinct, arg } => {
-                let Some(a) = arg else {
-                    return Ok((Expr::Agg(*func, false, None), Some(Type::Int)));
-                };
-                if let Some(s) = find_agg(a) {
+            ExprKind::Agg {
+                func,
+                distinct,
+                arg,
+                filter,
+            } => {
+                if let Some(s) = arg.iter().chain(filter).find_map(|x| find_agg(x)) {
                     return Err(Diagnostic::new(s, "aggregate functions cannot be nested"));
                 }
+                // Aggregates leave out NULL, so `sum(x) filter (where c)` is `sum(case when c then x else null end)`
+                let filter = filter.as_ref().map(|c| self.boolean(c, "FILTER")).transpose()?;
+                let kept = |x: Expr| match &filter {
+                    Some((c, _)) => Expr::Case(vec![(c.clone(), x)], Some(b(Expr::Null))),
+                    None => x,
+                };
+                let Some(a) = arg else {
+                    let one = Expr::Num {
+                        value: sqpt_syntax::Dec::ONE,
+                        decimal: false,
+                    };
+                    let rows = filter.is_some().then(|| b(kept(one)));
+                    return Ok((Expr::Agg(*func, false, rows), Some(Type::Int)));
+                };
                 use ast::AggFunc::*;
                 let (x, t) = match func {
                     Sum | Avg => self.numeric(a)?,
@@ -585,7 +639,7 @@ impl<'a> Scope<'a> {
                     Avg => Type::Float,
                     _ => t,
                 };
-                (Expr::Agg(*func, *distinct, Some(b(x))), Some(ty))
+                (Expr::Agg(*func, *distinct, Some(b(kept(x)))), Some(ty))
             }
         })
     }

@@ -121,6 +121,8 @@ pub enum Fault {
     TextsStayTheSame,
     /// Assumes that functions such as `upper` give different results for different values
     FunctionKeepsValues,
+    /// Assumes that columns compared with `is not distinct from` are not NULL
+    SameMeansSet,
     /// Uses unproven contracts as assumptions in later proofs
     UsesUnproven,
 }
@@ -185,6 +187,7 @@ impl Fault {
         Fault::DaysArePositive,
         Fault::TextsStayTheSame,
         Fault::FunctionKeepsValues,
+        Fault::SameMeansSet,
         Fault::UsesUnproven,
     ];
 }

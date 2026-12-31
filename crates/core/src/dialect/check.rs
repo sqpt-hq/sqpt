@@ -120,6 +120,7 @@ fn problems(e: &Expr, d: &dyn Dialect) -> Vec<String> {
                 Func::Least => "`least`",
                 Func::Remainder(_) => "`%`",
                 Func::Extract(_) => "`extract`",
+                Func::Like(_) => "`like`",
                 _ => "subtracting dates",
             };
             v.push(format!("{what} is not supported for {} yet", d.name()));
