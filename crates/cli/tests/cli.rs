@@ -375,6 +375,85 @@ fn rows_of_a_day() {
     }
 }
 
+/// The start of a month, quarter, year or week that depends on today
+#[test]
+fn rows_of_a_month() {
+    let d = Dir::new("months");
+    let check = |filter: &str, contract: &str| {
+        // Shorter names for the dates that are used often
+        let long = |s: &str| {
+            s.replace("DAY", "cast(t at time zone 'Asia/Tokyo' as date)")
+                .replace("MONTH", "date_trunc('month', NOW)")
+                .replace("QUARTER", "date_trunc('quarter', NOW)")
+                .replace("WEEK", "date_trunc('week', NOW)")
+                .replace("NOW", "today('Asia/Tokyo')")
+        };
+        d.write(
+            "a.sqpt",
+            &format!(
+                "source o from raw.o (id int not null, t timestamptz not null, d date) grain id;
+                 model m grain id ensures {} as select id, d from o where {};",
+                long(contract),
+                long(filter)
+            ),
+        );
+        d.run(&["check"])
+    };
+    let last = "all o where date_trunc('month', DAY) = MONTH - interval '1 month'";
+    let range = "t >= start_of_day(MONTH - interval '1 month', 'Asia/Tokyo') and t < start_of_day(MONTH, 'Asia/Tokyo')";
+    for (filter, contract) in [
+        (range, last),
+        ("date_trunc('month', DAY) = date_trunc('month', MONTH - 1)", last),
+        (
+            "DAY >= MONTH and DAY < MONTH + interval '1 month'",
+            "all o where date_trunc('month', DAY) = MONTH",
+        ),
+        (
+            "DAY >= QUARTER - interval '3 months' and DAY < QUARTER",
+            "all o where date_trunc('quarter', DAY) = QUARTER - interval '3 months'",
+        ),
+        ("DAY >= WEEK - 7 and DAY < WEEK", "all o where date_trunc('week', DAY) = WEEK - 7"),
+        // From the first day of the month until yesterday
+        (
+            "DAY >= MONTH and DAY < NOW",
+            "all o where date_trunc('month', DAY) = MONTH and DAY < NOW",
+        ),
+        (
+            "d >= date '2026-01-01' - interval '2 months' and d < date '2026-01-01'",
+            "d >= date '2025-11-01'",
+        ),
+    ] {
+        let (code, out) = check(filter, contract);
+        assert_eq!(code, 0, "{filter}: {out}");
+    }
+    for (filter, contract) in [
+        (&*range.replace("<", "<="), last),
+        ("date_trunc('month', DAY) = MONTH", last),
+        (
+            "date_trunc('month', cast(t at time zone 'UTC' as date)) = MONTH - interval '1 month'",
+            last,
+        ),
+        ("DAY >= MONTH and DAY <= NOW", "all o where date_trunc('month', DAY) = MONTH"),
+        ("DAY >= MONTH and DAY < NOW", "all o where date_trunc('month', DAY) = MONTH"),
+    ] {
+        let (code, out) = check(filter, contract);
+        assert!(code == 1 && out.contains("counterexample found"), "{filter}: {out}");
+    }
+    for (filter, message) in [
+        ("d >= NOW - interval '1 month'", "one month before March 31 does not exist"),
+        ("d >= d - interval '1 month'", "only be added to the first day of a month"),
+        ("t >= t - interval '1 month'", "only be added to a date, but this is timestamptz"),
+        ("d >= MONTH - interval '7 days'", "write the number itself"),
+        ("d >= MONTH - interval '0 months'", "write a number of months or years"),
+        ("d >= MONTH - interval '1200 years'", "at most 1200 months"),
+        ("d >= interval '1 month'", "only be used after a date"),
+        ("d >= MONTH * interval '1 month'", "only be used with `+` and `-`"),
+    ] {
+        let (code, out) = check(filter, last);
+        assert!(code == 2 && out.contains(message), "{filter}: {out}");
+    }
+}
+
 /// A table keeps the day on which it was created, but a view does not
 #[test]
 fn today_in_a_table() {
@@ -590,7 +669,7 @@ fn syntax_reference_examples_pass() {
         .step_by(2)
         .filter_map(|b| b.strip_prefix("sql\n"))
         .collect();
-    assert_eq!(blocks.len(), 17);
+    assert_eq!(blocks.len(), 18);
     let d = Dir::new("syntax_reference");
     d.write("a.sqpt", &blocks.concat());
     let (code, out) = d.run(&["check"]);

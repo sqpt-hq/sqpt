@@ -566,11 +566,14 @@ fn problems(e: &Expr, d: &dyn Dialect) -> Vec<String> {
     let mut v: Vec<String> = e.children().into_iter().flat_map(|c| problems(c, d)).collect();
     match e {
         Expr::Num { value, .. } if value.scale() > d.max_scale() => v.push(scale_error(d)),
-        Expr::Trunc(..) | Expr::Today(_) | Expr::AddDays(..) | Expr::StartOfDay(..) if !d.supports(Type::Timestamp) => {
+        Expr::Trunc(..) | Expr::Today(_) | Expr::AddDays(..) | Expr::AddMonths(..) | Expr::StartOfDay(..)
+            if !d.supports(Type::Timestamp) =>
+        {
             let what = match e {
                 Expr::Trunc(..) => "`date_trunc`",
                 Expr::Today(_) => "`today`",
                 Expr::StartOfDay(..) => "`start_of_day`",
+                Expr::AddMonths(..) => "`interval`",
                 _ => "adding days to a date",
             };
             v.push(format!("{what} is not supported for {} yet", d.name()));

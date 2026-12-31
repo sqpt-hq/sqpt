@@ -27,7 +27,7 @@
     { "name": "support.function.sqpt", "match": "(?i)\\b(sum|count|min|max|avg|coalesce|cast|try_cast|date_trunc|today|start_of_day|row_number)\\b(?=\\s*\\()" },
     {
       "name": "keyword.other.sqpt",
-      "match": "(?i)\\b(select|distinct|from|where|group|by|having|with|as|join|inner|left|cross|outer|on|and|or|not|is|in|between|case|when|then|else|end|union|all|over|partition|order|asc|desc|nulls|first|last|at\\s+time\\s+zone)\\b"
+      "match": "(?i)\\b(select|distinct|from|where|group|by|having|with|as|join|inner|left|cross|outer|on|and|or|not|is|in|between|case|when|then|else|end|union|all|over|partition|order|asc|desc|nulls|first|last|interval|at\\s+time\\s+zone)\\b"
     },
     { "name": "constant.numeric.sqpt", "match": "\\b\\d+(\\.\\d+)?\\b" },
     { "name": "keyword.operator.sqpt", "match": "<>|!=|<=|>=|[-+*/=<>]" }

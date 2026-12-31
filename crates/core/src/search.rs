@@ -1,10 +1,10 @@
 //! The counterexample search. Creates small data that satisfies the assumptions and looks for a violated contract.
 
-use crate::eval::{Db, GiveUp, Row, Value, check_holds, compute, holds, total};
+use crate::eval::{Db, GiveUp, NOW, Row, Value, check_holds, compute, fixed_value, holds, total};
 use crate::ir::*;
 use sqpt_syntax::Dec;
 use sqpt_syntax::ast::Type;
-use sqpt_syntax::time::{DAY, HOUR, date_of, format_timestamp, parse_timestamp, start_of_date};
+use sqpt_syntax::time::{DAY, HOUR, Unit, date_of, format_timestamp, parse_timestamp, start_of_date, truncate};
 
 /// Reproducible random numbers (splitmix64)
 #[derive(Debug, Clone)]
@@ -60,6 +60,16 @@ impl Pool {
             e.children().into_iter().for_each(|c| walk(c, f));
         }
         let mut add = |e: &Expr| match e {
+            // Such as the start of last month, and the days next to it
+            Expr::Trunc(..) | Expr::AddMonths(..) | Expr::AddDays(..)
+                if e.has_today()
+                    && let Some(Value::Date(s)) = fixed_value(e)
+                    && let Some(t) = start_of_date(&s) =>
+            {
+                dates.extend([0, 1, -1].map(|n| date_of(t + n * DAY)));
+                times.extend([0, -1].map(|n| t - 9 * HOUR + n));
+                times.extend([t, t - 1]);
+            }
             Expr::Num { value, .. } => {
                 nums.extend([Some(*value), value.add(Dec::ONE), value.sub(Dec::ONE)].into_iter().flatten());
             }
@@ -74,7 +84,7 @@ impl Pool {
             }
             // Days around today, and the moments around the start of each. The last one is a common mistake: after 23:59:59
             Expr::Today(_) => {
-                let today = start_of_date("2024-01-01").expect("a date");
+                let today = truncate(NOW, Unit::Day);
                 dates.extend((-1..3).map(|n| date_of(today + n * DAY)));
                 times.extend((0..3).flat_map(|n| [0, 1, -1, -500_000].map(|m| today + n * DAY - 9 * HOUR + m)));
             }

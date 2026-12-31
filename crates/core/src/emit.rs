@@ -39,6 +39,7 @@ impl Printer<'_> {
             Expr::Bin(BinOp::Div, ..) | Expr::Neg(_) | Expr::Not(_) | Expr::Bin(..) => false,
             Expr::IsNull(..) | Expr::In(..) | Expr::Between(..) | Expr::AtZone(..) | Expr::FromUtc(_) => false,
             Expr::AddDays(..) => false,
+            Expr::AddMonths(..) => !self.language,
             Expr::StartOfDay(..) => self.language,
             _ => true,
         };
@@ -61,6 +62,14 @@ impl Printer<'_> {
             Expr::Today(zone) if self.language => format!("today('{zone}')"),
             Expr::Today(zone) => format!("cast((now() at time zone '{zone}') as date)"),
             Expr::AddDays(x, n) => format!("{} {} {}", self.sub(x), if *n < 0 { "-" } else { "+" }, n.abs()),
+            Expr::AddMonths(x, n) => {
+                let sign = if *n < 0 { "-" } else { "+" };
+                let (count, unit) = if n % 12 == 0 { (n.abs() / 12, "year") } else { (n.abs(), "month") };
+                let s = if count == 1 { "" } else { "s" };
+                let sum = format!("{} {sign} interval '{count} {unit}{s}'", self.sub(x));
+                // The databases turn the date into a timestamp
+                if self.language { sum } else { format!("cast({sum} as date)") }
+            }
             Expr::StartOfDay(x, zone) if self.language => format!("start_of_day({}, '{zone}')", self.expr(x)),
             Expr::StartOfDay(x, zone) => format!("cast({} as timestamp) at time zone '{zone}'", self.expr(x)),
             Expr::FromUtc(x) => format!("{} at time zone 'UTC'", self.sub(x)),

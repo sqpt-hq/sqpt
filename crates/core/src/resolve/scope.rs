@@ -23,6 +23,19 @@ pub(super) fn check_size(e: &Expr, span: Span) -> Result<()> {
     Ok(())
 }
 
+/// Whether a date is always the first day of a month
+fn starts_a_month(e: &Expr) -> bool {
+    match e {
+        Expr::Trunc(unit, _) => *unit <= Unit::Month,
+        Expr::Cast {
+            x, from: Type::Timestamp, ..
+        } => starts_a_month(x),
+        Expr::Date(s) => start_of_date(s).is_some_and(is_month_start),
+        Expr::AddMonths(..) => true,
+        _ => false,
+    }
+}
+
 /// The most days that can be added to a date
 const MAX_DAYS: i64 = 36_500;
 
@@ -132,6 +145,45 @@ impl<'a> Scope<'a> {
             partition: parts,
             order: keys,
         })
+    }
+
+    /// The start of a month, plus or minus a number of months
+    fn add_months(&self, l: &ast::Expr, op: BinOp, n: i64) -> Result<(Expr, Option<Type>)> {
+        let (x, t) = self.typed(l)?;
+        let n = match op {
+            BinOp::Add => n,
+            BinOp::Sub => -n,
+            _ => return Err(Diagnostic::new(l.span, "an `interval` can only be used with `+` and `-`")),
+        };
+        if t != Type::Date {
+            return Err(Diagnostic::new(
+                l.span,
+                format!("an `interval` can only be added to a date, but this is {}", t.name()),
+            )
+            .note("convert it with `cast(... as date)`"));
+        }
+        if !starts_a_month(&x) {
+            return Err(
+                Diagnostic::new(l.span, "an `interval` can only be added to the first day of a month")
+                    .note("one month before March 31 does not exist. For the start of the month, write `date_trunc('month', ...)`"),
+            );
+        }
+        let (x, n) = match x {
+            Expr::AddMonths(x, m) => (*x, n + m),
+            x => (x, n),
+        };
+        let e = match (&x, n) {
+            (_, 0) => x,
+            (Expr::Date(s), _) => {
+                let t = add_months(start_of_date(s).expect("checked by the parser"), n);
+                if !in_range(t) {
+                    return Err(Diagnostic::new(l.span, "dates are from year 1 to 9999"));
+                }
+                Expr::Date(date_of(t))
+            }
+            _ => Expr::AddMonths(Box::new(x), n),
+        };
+        Ok((e, Some(Type::Date)))
     }
 
     /// A date plus or minus a whole number of days
@@ -406,6 +458,12 @@ impl<'a> Scope<'a> {
             ExprKind::Timestamp(t) => (Expr::Timestamp(*t), Some(Type::Timestamp)),
             ExprKind::TimestampTz(t) => (Expr::TimestampTz(*t), Some(Type::TimestampTz)),
             ExprKind::AtZone { expr, zone } => self.at_zone(expr, zone)?,
+            ExprKind::Months(_) => {
+                return Err(
+                    Diagnostic::new(e.span, "an `interval` can only be used after a date and `+` or `-`")
+                        .note("such as `date_trunc('month', today('Asia/Tokyo')) - interval '1 month'`"),
+                );
+            }
             ExprKind::Today(zone) => (Expr::Today(zone.clone()), Some(Type::Date)),
             ExprKind::StartOfDay { expr, zone } => self.start_of_day(expr, zone, e.span)?,
             ExprKind::Trunc { unit, expr } => self.trunc(expr, *unit)?,
@@ -417,6 +475,9 @@ impl<'a> Scope<'a> {
             }
             ExprKind::Not(a) => (Expr::Not(b(self.boolean(a, "not")?.0)), bool_),
             ExprKind::Binary(op, l, r) if op.is_arith() => {
+                if let ExprKind::Months(n) = r.kind {
+                    return self.add_months(l, *op, n);
+                }
                 let (x, t) = self.typed(l)?;
                 if t == Type::Date {
                     return self.add_days(x, *op, l, r);

@@ -95,6 +95,7 @@ fn time_model(raw: &str) -> String {
          select id, cast(at at time zone 'Asia/Tokyo' as date) as day, at at time zone 'America/New_York' as clock from times;
          model months grain id as
          select id, date_trunc('month', day) as month, date_trunc('week', day) as week, date_trunc('hour', clock) as hour,
+           date_trunc('month', day) - interval '1 month' as before,
            clock at time zone 'UTC' as point from local;"
     )
 }
@@ -130,10 +131,10 @@ const TIME_DIFFERENCES: &str = "select id from local where not (
     or (id = 3 and day = date '2026-11-01' and clock = timestamp '2026-11-01 01:30:00')
     or (id = 4 and day = date '2026-11-01' and clock = timestamp '2026-11-01 01:30:00'))
     union all select id from months where not (
-    (id = 1 and month = date '2026-01-01' and week = date '2025-12-29' and hour = timestamp '2026-01-01 09:00:00'
+    (id = 1 and month = date '2026-01-01' and before = date '2025-12-01' and week = date '2025-12-29' and hour = timestamp '2026-01-01 09:00:00'
       and point = timestamptz '2026-01-01 09:59:59.999999+00:00')
-    or (id = 2 and month = date '2026-01-01' and week = date '2025-12-29' and hour = timestamp '2026-01-01 10:00:00'
+    or (id = 2 and month = date '2026-01-01' and before = date '2025-12-01' and week = date '2025-12-29' and hour = timestamp '2026-01-01 10:00:00'
       and point = timestamptz '2026-01-01 10:00:00+00:00')
-    or (id >= 3 and month = date '2026-11-01' and week = date '2026-10-26' and hour = timestamp '2026-11-01 01:00:00'
+    or (id >= 3 and month = date '2026-11-01' and before = date '2026-10-01' and week = date '2026-10-26' and hour = timestamp '2026-11-01 01:00:00'
       and point = timestamptz '2026-11-01 01:30:00+00:00'))
     union all select count(*) from months having count(*) <> 4";

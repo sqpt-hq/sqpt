@@ -89,6 +89,10 @@ pub enum Fault {
     DayIgnoresZone,
     /// Assumes that `x <= end` leaves out the end
     PeriodIncludesEnd,
+    /// Ignores `interval '1 month'`
+    IgnoresMonths,
+    /// Takes the start of the month of today as today
+    TruncKeepsToday,
     /// Does not notice that a query leaves out rows of `all table where ...`
     AllIgnoresMissing,
     /// Does not notice that a query uses other rows than `all table where ...`
@@ -141,6 +145,8 @@ impl Fault {
         Fault::CastAssumesFilter,
         Fault::DayIgnoresZone,
         Fault::PeriodIncludesEnd,
+        Fault::IgnoresMonths,
+        Fault::TruncKeepsToday,
         Fault::AllIgnoresMissing,
         Fault::AllIgnoresExtra,
         Fault::UsesUnproven,
