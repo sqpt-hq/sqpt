@@ -185,3 +185,51 @@ fn materialization_comes_right_after_the_name() {
         assert!(e.message.contains(want), "{}", e.message);
     }
 }
+
+#[test]
+fn casts_check_the_form_of_the_text() {
+    let m = "model m grain id as select id, cast(id as text) as i, try_cast(s as int) as n, try_cast(s as date) as a, try_cast('x' as int) as x from a;";
+    for (name, want) in [
+        (
+            "duckdb",
+            [
+                "cast(a.id as varchar) as i",
+                "case when regexp_full_match(a.s, '-?[0-9]{1,18}') then try_cast(a.s as bigint) end as n",
+                "then try_cast(a.s as date) end as a",
+                "cast(null as bigint) as x",
+            ],
+        ),
+        (
+            "postgres",
+            [
+                "cast(a.id as text) as i",
+                "case when a.s ~ '^(-?[0-9]{1,18})$' then cast(a.s as bigint) end as n",
+                "then case when pg_input_is_valid(a.s, 'date') then cast(a.s as date) end end as a",
+                "cast(null as bigint) as x",
+            ],
+        ),
+        (
+            "bigquery",
+            [
+                "cast(a.id as string) as i",
+                "case when regexp_contains(a.s, r'^(-?[0-9]{1,18})$') then safe_cast(a.s as int64) end as n",
+                "then safe_cast(a.s as date) end as a",
+                "cast(null as int64) as x",
+            ],
+        ),
+        (
+            "snowflake",
+            [
+                "cast(a.id as varchar) as i",
+                "case when regexp_like(a.s, '-?[0-9]{1,18}') then try_cast(a.s as number(38, 0)) end as n",
+                "then try_to_date(a.s, 'YYYY-MM-DD') end as a",
+                "cast(null as number(38, 0)) as x",
+            ],
+        ),
+    ] {
+        let sql = view(name, m);
+        for w in want {
+            assert!(sql.contains(w), "{w}\n{sql}");
+        }
+    }
+}

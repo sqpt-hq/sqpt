@@ -3,6 +3,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+include!("casts.rs.inc");
+
 const SOURCE: &str = "source orders from raw.orders (id int not null, amount int check (amount >= 0), note text) grain id;\n";
 const DATA: &str = "create schema raw; create table raw.orders (id int, amount int, note text);
     insert into raw.orders values (1, 10, 'a'), (2, 20, 'b''c'), (3, null, null);";
@@ -426,4 +428,36 @@ fn projects() {
     db.sql("insert into raw_dev.orders values (7, 1, 'y')");
     let (code, out) = db.sqpt(&["run", "--database", "t.db", "--env", "dev"]);
     assert!(code == 1 && out.contains("`grain id`"), "{out}");
+}
+
+/// DuckDB itself accepts more texts, such as `' 12 '`
+#[test]
+fn casts_accept_the_same_texts_everywhere() {
+    let db = Db::new("casts");
+    db.sql(&cast_tables("raw"));
+    db.write(&cast_models("raw"));
+    let (code, out) = db.run();
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(db.sql(&cast_differences("raw")), "");
+}
+
+/// A value that breaks the `check` is found before a view is created
+#[test]
+fn checks_on_conversions_are_tested() {
+    let db = Db::new("cast_check");
+    db.sql("create table raw.sales (id text, day text); insert into raw.sales values ('1', '2026-01-05'), ('02', null)");
+    db.write(
+        "source sales from raw.sales (
+           id text not null check (try_cast(id as int) is not null),
+           day text check (day is null or try_cast(day as date) is not null)
+         ) grain id;
+         model s grain id tested because 'the shop system numbers the sales' ensures id is not null as
+         select cast(id as int) as id, cast(day as date) as day from sales;",
+    );
+    let (code, out) = db.run();
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(db.sql("from s order by id"), "1,2026-01-05\n2,NULL");
+    db.sql("insert into raw.sales values ('3', '2026/01/05')");
+    let (code, out) = db.run();
+    assert!(code == 1 && out.contains("try_cast(day as date)"), "{out}");
 }

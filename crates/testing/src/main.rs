@@ -11,9 +11,11 @@ mod sql;
 
 use sqpt_core::eval::{Db, Rounding, Value, compute, holds};
 use sqpt_core::ir::*;
-use sqpt_core::prove::{Explanation, Fault, Fix, Outcome, Proof, explain, prove, prove_for, prove_with};
+use sqpt_core::prove::{BadCast, Explanation, Fault, Fix, Outcome, Proof, explain, prove, prove_for, prove_with};
 use sqpt_core::search::{Pool, Rng, random_sources};
-use sqpt_syntax::Round;
+use sqpt_syntax::ast::BinOp;
+use sqpt_syntax::{Dec, Round, Span};
+use std::cell::Cell;
 use std::process::ExitCode;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
@@ -100,6 +102,70 @@ fn marked(p: &Program, proof: &Proof) -> Vec<(RelId, usize, bool, Program)> {
         }
     }
     out
+}
+
+/// For each query, the program where a `cast` that was reported to be safe gives an error if it fails after all
+fn poisoned(p: &Program, proof: &Proof) -> Vec<(RelId, Program)> {
+    let mut out = vec![];
+    for (r, rel) in p.rels.iter().enumerate() {
+        let Some(q) = rel.query() else { continue };
+        let reported = |s: &Span| proof.casts.iter().any(|c| c.rel == r && c.span == *s);
+        let mut q = q.clone();
+        let n = Cell::new(0);
+        let on = q.tables.iter_mut().filter_map(|t| t.on.as_mut());
+        for e in on
+            .chain(&mut q.items)
+            .chain(&mut q.where_)
+            .chain(&mut q.group_by)
+            .chain(&mut q.having)
+        {
+            *e = poison(e, &reported, &n);
+        }
+        if n.get() > 0 {
+            let mut p = p.clone();
+            *p.rels[r].query_mut().expect("SELECT") = q;
+            out.push((r, p));
+        }
+    }
+    out
+}
+
+/// The right side of `and` / `or` is calculated only if the left side does not decide the result
+fn poison(e: &Expr, reported: &dyn Fn(&Span) -> bool, n: &Cell<usize>) -> Expr {
+    if e.strict_cast().is_none() {
+        return e.clone();
+    }
+    let b = Box::new;
+    match e {
+        Expr::Cast { x, from, to, strict } => {
+            let cast = Expr::Cast {
+                x: b(poison(x, reported, n)),
+                from: *from,
+                to: *to,
+                strict: *strict,
+            };
+            if strict.0.is_none_or(|s| reported(&s)) {
+                return cast;
+            }
+            n.set(n.get() + 1);
+            let ok = Expr::Bin(BinOp::Or, b(Expr::IsNull(x.clone(), false)), b(Expr::IsNull(b(e.clone()), true)));
+            let one = |value| Expr::Num { value, decimal: false };
+            let error = Expr::Bin(BinOp::Div, b(one(Dec::ONE)), b(one(Dec::ZERO)));
+            Expr::Case(vec![(ok, cast)], Some(b(error)))
+        }
+        Expr::Bin(BinOp::And, l, r) => Expr::Case(vec![(poison(l, reported, n), poison(r, reported, n))], Some(b(e.clone()))),
+        Expr::Bin(BinOp::Or, l, r) => {
+            let rest = Expr::Bin(BinOp::Or, l.clone(), b(poison(r, reported, n)));
+            Expr::Case(vec![(poison(l, reported, n), Expr::Bool(true))], Some(b(rest)))
+        }
+        _ => e.replace(&|x| (x != e).then(|| poison(x, reported, n))),
+    }
+}
+
+/// The query with a `cast` that fails although it was reported to be safe
+fn failed_cast(poisoned: &[(RelId, Program)], db: &Db) -> Option<RelId> {
+    let fails = |(r, p): &&(RelId, Program)| compute(p, &mut db.clone(), &[*r], None).is_err();
+    poisoned.iter().find(fails).map(|(r, _)| *r)
 }
 
 /// The program up to `r` with all fixes applied. The fixed table comes last
@@ -320,6 +386,7 @@ fn random(count: u64, seed: u64) -> bool {
     let (fixes, functions) = (AtomicU64::new(0), AtomicU64::new(0));
     // Row numbers reported without ties, those warned about, and tables calculated again in another row order
     let (unique, tied, repeated) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
+    let (safe_casts, bad_casts) = (AtomicU64::new(0), AtomicU64::new(0));
     let failures = Mutex::new(vec![]);
     parallel(|| {
         let mut duck = duck::Duck::new(true);
@@ -366,6 +433,9 @@ fn random(count: u64, seed: u64) -> bool {
             for (_, _, w, _) in &marked {
                 if *w { &warned } else { &complete }.fetch_add(1, Relaxed);
             }
+            let poisoned = poisoned(&p, proof);
+            bad_casts.fetch_add(proof.casts.len() as u64, Relaxed);
+            safe_casts.fetch_add(poisoned.len() as u64, Relaxed);
             let numbers = p.rels.iter().filter_map(Rel::query).flat_map(|q| &q.items);
             let numbers = numbers.filter(|e| matches!(e, Expr::RowNumber { .. })).count();
             tied.fetch_add(proof.ties.len() as u64, Relaxed);
@@ -393,6 +463,14 @@ fn random(count: u64, seed: u64) -> bool {
                         failures.lock().unwrap().push(format!("{what}\n{}", describe(&text, &p, &db, r, 0)));
                         break;
                     }
+                }
+                if !poisoned.is_empty()
+                    && tested_hold(&p, &db)
+                    && let Some(r) = failed_cast(&poisoned, &db)
+                {
+                    let what = format!("[a cast fails without a report] {}", p.rels[r].name);
+                    failures.lock().unwrap().push(format!("{what}\n{}", describe(&text, &p, &db, r, 0)));
+                    break;
                 }
                 if !marked.is_empty() && tested_hold(&p, &db) {
                     marked.retain(|(r, c, w, m)| {
@@ -484,6 +562,11 @@ fn random(count: u64, seed: u64) -> bool {
         tied.into_inner(),
         repeated.into_inner()
     );
+    println!(
+        "cast: {} queries with casts reported safe, {} casts reported",
+        safe_casts.into_inner(),
+        bad_casts.into_inner()
+    );
     println!("proven function contracts: {}", functions.into_inner());
     println!("suggested fixes applied and checked: {}", fixes.into_inner());
     println!("data sets run with rounded products: {}", rounded.into_inner());
@@ -521,7 +604,13 @@ fn faults() -> bool {
                     .into_iter()
                     .filter(|(r, n, _)| !matches!(good.outcomes[*r][*n], Outcome::Proven(_)))
                     .collect();
-                if wrong.is_empty() {
+                let missing = |c: &&BadCast| !bad.casts.iter().any(|b| b.rel == c.rel && b.span == c.span);
+                let poisoned = if good.casts.iter().any(|c| missing(&c)) {
+                    poisoned(&p, &bad)
+                } else {
+                    vec![]
+                };
+                if wrong.is_empty() && poisoned.is_empty() {
                     continue;
                 }
                 let pool = Pool::new(&p, &(0..p.rels.len()).collect::<Vec<_>>());
@@ -529,6 +618,14 @@ fn faults() -> bool {
                     let Some(db) = dataset(&p, &pool, &mut rng, rounding) else {
                         continue;
                     };
+                    if tested_hold(&p, &db)
+                        && let Some(r) = failed_cast(&poisoned, &db)
+                    {
+                        done.store(true, Relaxed);
+                        let what = format!("{}: a cast fails", p.rels[r].name);
+                        found.lock().unwrap().get_or_insert((i, what));
+                        return;
+                    }
                     if let Some((r, n)) = violations(&p, &db, &wrong).first() {
                         // Products in DuckDB are exact, so the rounding tests cannot be compared
                         if rounding.is_none() {

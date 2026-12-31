@@ -375,7 +375,7 @@ fn syntax_reference_examples_pass() {
         .step_by(2)
         .filter_map(|b| b.strip_prefix("sql\n"))
         .collect();
-    assert_eq!(blocks.len(), 12);
+    assert_eq!(blocks.len(), 13);
     let d = Dir::new("syntax_reference");
     d.write("a.sqpt", &blocks.concat());
     let (code, out) = d.run(&["check"]);
@@ -730,4 +730,38 @@ fn output_settings_of_projects() {
     plain.write("a.sqpt", SOURCE);
     let (code, out) = plain.run(&["build", "--env", "dev"]);
     assert!(code == 2 && out.contains("needs a project"), "{out}");
+}
+
+#[test]
+fn casts_that_could_fail() {
+    let d = Dir::new("casts");
+    let source = |check: &str| format!("source s from raw.s (id int not null, n text not null{check}, k text) grain id;\n");
+    let model = "model m grain id as\nselect id, cast(n as int) as n from s;";
+    d.write("a.sqpt", &(source("") + model));
+    for args in [&["check"][..], &["build"], &["check", "--dialect", "all"]] {
+        let (code, out) = d.run(args);
+        assert_eq!(code, 1, "{out}");
+        for want in [
+            "cannot prove that `cast(s.n as int)` in column `n` of `m` never fails",
+            "a.sqpt:3:12",
+            "reason: `s.n` can be a text that is not int",
+            "add `check (try_cast(n as int) is not null)` to the column in source `s`",
+            "write `try_cast`",
+        ] {
+            assert!(out.contains(want), "{want}\n{out}");
+        }
+    }
+    assert!(!d.0.join("sqpt-out/models").exists());
+    // Doing what the message says works
+    d.write("a.sqpt", &(source(" check (try_cast(n as int) is not null)") + model));
+    assert_eq!(d.run(&["build"]).0, 0);
+    d.write("a.sqpt", &(source("") + &model.replace("cast(n", "try_cast(n")));
+    assert_eq!(d.run(&["build"]).0, 0);
+    // A column that can be NULL, and a column with known values
+    d.write("a.sqpt", &(source("") + &model.replace("cast(n", "cast(k")));
+    let out = d.run(&["check"]).1;
+    assert!(out.contains("add `check (k is null or try_cast(k as int) is not null)`"), "{out}");
+    d.write("a.sqpt", &(source(" check (n in ('1', 'x'))") + model));
+    let out = d.run(&["check"]).1;
+    assert!(out.contains("reason: `s.n` can be 'x'"), "{out}");
 }

@@ -2,8 +2,8 @@
 //! The random tests check that its results match DuckDB.
 
 use crate::ir::*;
-use sqpt_syntax::ast::{AggFunc, BinOp, JoinKind};
-use sqpt_syntax::{Dec, Round};
+use sqpt_syntax::ast::{AggFunc, BinOp, JoinKind, Type};
+use sqpt_syntax::{Dec, Round, valid_date};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -77,6 +77,9 @@ impl fmt::Display for Value {
         }
     }
 }
+
+/// The most decimal places in a text that can be converted to decimal
+pub const CAST_SCALE: usize = 9;
 
 pub type Row = Vec<Value>;
 /// The rows of each table. None if it is not calculated yet
@@ -170,6 +173,51 @@ fn arith(op: BinOp, a: Value, b: Value) -> R<Value> {
     })))
 }
 
+/// Up to 18 digits before the decimal point, and up to `scale` after it. No spaces, `+`, exponents or separators
+fn number(s: &str, scale: usize) -> Option<Dec> {
+    let digits = |s: &str, max: usize| (1..=max).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit());
+    let rest = s.strip_prefix('-').unwrap_or(s);
+    let (int, frac) = rest.split_once('.').map_or((rest, None), |(i, f)| (i, Some(f)));
+    if !digits(int, 18) || !frac.is_none_or(|f| digits(f, scale)) {
+        return None;
+    }
+    let frac = frac.unwrap_or("");
+    let v = Dec::new(format!("{int}{frac}").parse().ok()?, frac.len() as u32)?;
+    if rest.len() < s.len() { v.neg() } else { Some(v) }
+}
+
+/// The value of a `cast`. NULL if it cannot be converted.
+/// Databases accept different texts, so the output SQL checks the form of the text first. See `Dialect::cast`
+fn convert(v: Value, to: Type) -> Value {
+    let v = match (v, to) {
+        (Value::Text(s), Type::Int) => number(&s, 0).map(Value::Num),
+        (Value::Text(s), Type::Decimal) => number(&s, CAST_SCALE).map(Value::Num),
+        (Value::Text(s), Type::Date) => valid_date(&s).then_some(Value::Date(s)),
+        (Value::Num(d), Type::Text) => Some(Value::Text(d.to_string())),
+        (Value::Date(s), Type::Text) => Some(Value::Text(s)),
+        (v, _) => Some(v),
+    };
+    v.unwrap_or(Value::Null)
+}
+
+/// The value of a `cast` of a constant. None if it cannot be converted
+pub fn convert_constant(e: &Expr, to: Type) -> Option<Expr> {
+    let env = Env {
+        rounding: None,
+        row: &[],
+        group: None,
+    };
+    match convert(eval(e, &env).ok()?, to) {
+        Value::Num(value) => Some(Expr::Num {
+            value,
+            decimal: to == Type::Decimal,
+        }),
+        Value::Text(s) => Some(Expr::Str(s)),
+        Value::Date(s) => Some(Expr::Date(s)),
+        Value::Bool(_) | Value::Float(_) | Value::Null => None,
+    }
+}
+
 /// The scale and the mode for rounding products. None means exact
 pub type Rounding = Option<(u32, Round)>;
 
@@ -217,6 +265,7 @@ fn eval(e: &Expr, env: &Env) -> R<Value> {
             let r = and(cmp_op(BinOp::Ge, &v, &ev(a)?), cmp_op(BinOp::Le, &v, &ev(b)?));
             truth(r.map(|b| b != *n))
         }
+        Expr::Cast { x, to, .. } => convert(ev(x)?, *to),
         Expr::Coalesce(l) => {
             for x in l {
                 let v = ev(x)?;

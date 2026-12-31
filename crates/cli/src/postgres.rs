@@ -34,10 +34,11 @@ impl Postgres {
         Ok(text.lines().map(Into::into).collect())
     }
 
-    /// Receives one JSON object per line. Values are strings, so that numbers keep all their digits
+    /// Receives one JSON object per line. Values are strings, so that numbers keep all their digits.
+    /// `t.*` is always the row, while `t` would be a column with that name if there is one
     fn rows(&mut self, sql: &str, limit: &str) -> Result<Vec<Row>, String> {
         let lines = self.lines(&format!(
-            "select (select json_object_agg(key, value order by n) from json_each_text(row_to_json(t)) with ordinality as e(key, value, n))\n\
+            "select (select json_object_agg(key, value order by n) from json_each_text(row_to_json(t.*)) with ordinality as e(key, value, n))\n\
              from (\n{sql}\n) as t{limit};"
         ))?;
         lines

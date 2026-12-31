@@ -8,7 +8,7 @@ mod lexer;
 mod parser;
 
 pub use dec::{Dec, Round};
-pub use parser::parse;
+pub use parser::{parse, valid_date};
 
 /// One source file.
 #[derive(Debug, Clone)]

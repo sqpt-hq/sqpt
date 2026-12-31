@@ -208,11 +208,27 @@ impl<'a> Prover<'a> {
     }
 
     /// Uses facts learned later to get more out of earlier assumptions
-    fn settle(&mut self) {
+    pub(super) fn settle(&mut self) {
         let not_true: Vec<_> = self.truths.iter().filter(|(_, is, _)| !is).cloned().collect();
         for (e, _, deps) in not_true {
             if let Some(d) = self.non_null(&e) {
                 self.assume_false(&e, &(&deps | &d));
+            }
+        }
+        // `A or B` is true, so where A is not true, B is true
+        let ors: Vec<_> = self
+            .truths
+            .iter()
+            .filter(|(e, is, _)| *is && matches!(e, Expr::Bin(BinOp::Or, ..)))
+            .cloned()
+            .collect();
+        for (e, _, deps) in ors {
+            let Expr::Bin(BinOp::Or, a, b) = &e else { continue };
+            for (a, b) in [(a, b), (b, a)] {
+                let truth = self.truth(a);
+                if !truth.t && !self.truths.iter().any(|(x, is, _)| *is && x == &**b) {
+                    self.assume(b, &(&deps | &truth.deps));
+                }
             }
         }
         self.apply_upstream();
@@ -222,34 +238,43 @@ impl<'a> Prover<'a> {
     pub(super) fn apply_upstream(&mut self) {
         for t in 0..self.facts.len() {
             // A row without a match in a LEFT JOIN is all NULL and may not satisfy the upstream contracts
-            if self.is_left(t) && self.fault != Fault::LeftKeepsRowContracts {
-                continue;
+            if !self.is_left(t) || self.fault == Fault::LeftKeepsRowContracts {
+                self.apply_facts(t);
             }
-            let here = |e: &Expr| e.replace(&|x| if let Expr::Col(_, c) = x { Some(Expr::Col(t, *c)) } else { None });
-            for (when, then, deps) in &self.facts[t].rows {
-                let mut deps = deps.clone();
-                if let Some(a) = when {
-                    let truth = self.truth(&here(a));
-                    if !truth.certain() {
-                        continue;
-                    }
-                    deps.extend(truth.deps);
+        }
+    }
+
+    /// Applies the upstream contracts on single rows to the row of table `t`, which must be a real one
+    pub(super) fn apply_facts(&mut self, t: usize) {
+        let here = |e: &Expr| e.replace(&|x| if let Expr::Col(_, c) = x { Some(Expr::Col(t, *c)) } else { None });
+        for (when, then, deps) in &self.facts[t].rows {
+            let mut deps = deps.clone();
+            if let Some(a) = when {
+                let truth = self.truth(&here(a));
+                if !truth.certain() {
+                    continue;
                 }
-                self.assume(&here(then), &deps);
+                deps.extend(truth.deps);
             }
+            self.assume(&here(then), &deps);
         }
     }
 
     fn known_null(&self, e: &Expr) -> Option<Deps> {
-        if *e == Expr::Null {
-            Some(Deps::new())
-        } else {
-            self.nulls.get(e).cloned()
+        match e {
+            Expr::Null => return Some(Deps::new()),
+            // A constant that cannot be converted
+            Expr::Cast { x, to, .. } if !self.nulls.contains_key(e) => {
+                let (v, d) = self.value(x)?;
+                return convert_constant(&v, *to).is_none().then_some(d);
+            }
+            _ => {}
         }
+        self.nulls.get(e).cloned()
     }
 
     /// Whether it is NULL in every row, also because one of its operands is
-    fn always_null(&self, e: &Expr) -> Option<Deps> {
+    pub(super) fn always_null(&self, e: &Expr) -> Option<Deps> {
         if self.fault == Fault::LeftIsNull && matches!(e, Expr::Col(t, _) if self.is_left(*t)) {
             return Some(Deps::new());
         }
@@ -262,10 +287,14 @@ impl<'a> Prover<'a> {
 
     fn value(&self, e: &Expr) -> Option<(Expr, Deps)> {
         if e.is_const() {
-            Some((e.clone(), Deps::new()))
-        } else {
-            self.values.get(e).cloned()
+            return Some((e.clone(), Deps::new()));
         }
+        if let Expr::Cast { x, to, .. } = e
+            && let Some((v, d)) = self.value(x)
+        {
+            return Some((convert_constant(&v, *to)?, d));
+        }
+        self.values.get(e).cloned()
     }
 
     fn compare_truth(&self, op: BinOp, a: &Expr, b: &Expr) -> Truth {

@@ -401,7 +401,7 @@ fn run(args: &Args) -> u8 {
         for w in dialect::warnings(&program, d) {
             eprintln!("{}", render::diagnostic("warning", files, &w));
         }
-        if summary.unproven > 0 {
+        if summary.failed() {
             return UNPROVEN;
         }
         if args.strict && summary.tested > 0 {
@@ -415,7 +415,7 @@ fn run(args: &Args) -> u8 {
         if errors {
             return ERROR;
         }
-        if unproven || summary.unproven > 0 {
+        if unproven || summary.failed() {
             return UNPROVEN;
         }
         if args.strict && summary.tested > 0 {

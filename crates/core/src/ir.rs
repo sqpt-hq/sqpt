@@ -226,6 +226,13 @@ pub enum Expr {
     In(Box<Expr>, Vec<Expr>, bool),
     Between(Box<Expr>, Box<Expr>, Box<Expr>, bool),
     Coalesce(Vec<Expr>),
+    /// A conversion from `from` to `to`. A text that cannot be converted gives NULL
+    Cast {
+        x: Box<Expr>,
+        from: Type,
+        to: Type,
+        strict: Strict,
+    },
     Case(Vec<(Expr, Expr)>, Option<Box<Expr>>),
     Agg(AggFunc, bool, Option<Box<Expr>>),
     /// Appears only at the top of an output column
@@ -233,6 +240,28 @@ pub enum Expr {
         partition: Vec<Expr>,
         order: Vec<Order>,
     },
+}
+
+/// For a `cast` that could fail, its position. sqpt must prove that it never fails.
+///
+/// The value and the SQL are the same as for `try_cast`, so this makes no difference when comparing expressions.
+/// That way, `check (try_cast(id as int) is not null)` says something about `cast(id as int)`
+#[derive(Clone, Copy)]
+pub struct Strict(pub Option<Span>);
+
+impl PartialEq for Strict {
+    fn eq(&self, _: &Strict) -> bool {
+        true
+    }
+}
+impl Eq for Strict {}
+impl std::hash::Hash for Strict {
+    fn hash<H: std::hash::Hasher>(&self, _: &mut H) {}
+}
+impl std::fmt::Debug for Strict {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{}", self.0.is_some())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -303,6 +332,12 @@ impl Expr {
             Expr::In(e, l, n) => Expr::In(go(e), list(l), *n),
             Expr::Between(a, b, c, n) => Expr::Between(go(a), go(b), go(c), *n),
             Expr::Coalesce(l) => Expr::Coalesce(list(l)),
+            Expr::Cast { x, from, to, strict } => Expr::Cast {
+                x: go(x),
+                from: *from,
+                to: *to,
+                strict: *strict,
+            },
             Expr::Case(w, e) => Expr::Case(w.iter().map(|(a, b)| (a.replace(f), b.replace(f))).collect(), e.as_deref().map(go)),
             Expr::Agg(g, d, a) => Expr::Agg(*g, *d, a.as_deref().map(go)),
             Expr::RowNumber { partition, order } => Expr::RowNumber {
@@ -320,7 +355,7 @@ impl Expr {
     pub fn children(&self) -> Vec<&Expr> {
         match self {
             Expr::Col(..) | Expr::Num { .. } | Expr::Str(_) | Expr::Date(_) | Expr::Bool(_) | Expr::Null => vec![],
-            Expr::Neg(e) | Expr::Not(e) | Expr::IsNull(e, _) => vec![e],
+            Expr::Neg(e) | Expr::Not(e) | Expr::IsNull(e, _) | Expr::Cast { x: e, .. } => vec![e],
             Expr::Bin(_, a, b) => vec![a, b],
             Expr::In(e, l, _) => std::iter::once(&**e).chain(l).collect(),
             Expr::Between(a, b, c, _) => vec![a, b, c],
@@ -332,6 +367,15 @@ impl Expr {
     }
     pub fn has_agg(&self) -> bool {
         matches!(self, Expr::Agg(..)) || self.children().into_iter().any(Expr::has_agg)
+    }
+    /// The position of a `cast` that could fail
+    pub fn strict_cast(&self) -> Option<Span> {
+        match self {
+            Expr::Cast {
+                strict: Strict(Some(s)), ..
+            } => Some(*s),
+            _ => self.children().into_iter().find_map(Expr::strict_cast),
+        }
     }
     pub fn columns(&self) -> Vec<(usize, usize)> {
         match self {
@@ -357,6 +401,7 @@ impl Expr {
             Expr::Str(_) => Some(Type::Text),
             Expr::Date(_) => Some(Type::Date),
             Expr::Null => None,
+            Expr::Cast { to, .. } => Some(*to),
             Expr::Neg(e) => e.ty(col),
             Expr::Bin(BinOp::Div, ..) | Expr::Agg(AggFunc::Avg, ..) => Some(Type::Float),
             Expr::Bin(op, a, b) if op.is_arith() => unify(a.ty(col), b.ty(col)).ok().flatten(),

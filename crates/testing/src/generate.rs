@@ -113,9 +113,9 @@ pub fn program(rng: &mut Rng) -> (String, Program) {
 impl Gen<'_> {
     fn ty(&mut self) -> Type {
         match self.rng.below(20) {
-            0..14 => Type::Int,
-            14 | 15 => Type::Decimal,
-            16 | 17 => Type::Text,
+            0..13 => Type::Int,
+            13 | 14 => Type::Decimal,
+            15..18 => Type::Text,
             18 => Type::Date,
             _ => Type::Bool,
         }
@@ -129,7 +129,7 @@ impl Gen<'_> {
         match ty {
             Type::Int => self.num(),
             Type::Decimal | Type::Float => self.rng.pick(&["-1.5", "-1", "0", "0.5", "1.0", "2"]).to_string(),
-            Type::Text => self.rng.pick(&["'a'", "'b'", "''"]).to_string(),
+            Type::Text => self.rng.pick(&["'a'", "'a'", "'b'", "'b'", "''", "'1'"]).to_string(),
             Type::Date => self.rng.pick(&["date '2024-01-01'", "date '2024-01-02'"]).to_string(),
             Type::Bool => self.rng.pick(&["true", "false"]).to_string(),
         }
@@ -156,6 +156,15 @@ impl Gen<'_> {
                 }
                 if self.rng.chance(35) {
                     s += &match self.rng.below(6) {
+                        _ if *t == Type::Text && self.rng.chance(60) => {
+                            let to = self.target();
+                            match self.rng.below(4) {
+                                0 => format!(" check ({n} is null or try_cast({n} as {to}) is not null)"),
+                                1 if to != "date" => format!(" check (try_cast({n} as {to}) >= 0)"),
+                                2 => format!(" check ({n} = 'a' or try_cast({n} as {to}) is not null)"),
+                                _ => format!(" check (try_cast({n} as {to}) is not null)"),
+                            }
+                        }
                         0 => format!(" check ({n} is not null)"),
                         1 if t.is_numeric() => format!(" check ({n} between {} and 3)", self.num()),
                         3 | 4 if *t == Type::Text => " check (C in ('a', 'b'))".replace('C', n),
@@ -323,9 +332,37 @@ impl Gen<'_> {
         if c.is_empty() { None } else { Some(self.rng.pick(&c).clone()) }
     }
 
+    /// A type that a text can be converted to. Mostly one type, so that checks and queries often match
+    fn target(&mut self) -> &'static str {
+        self.rng.pick(&["int", "int", "int", "decimal", "date", "date"])
+    }
+
+    /// A conversion. None if the type of the column has none
+    fn cast(&mut self, c: &str, t: Type) -> Option<Column> {
+        let (to, ty) = match t {
+            Type::Text => match self.target() {
+                "int" => ("int", Type::Int),
+                "decimal" => ("decimal", Type::Decimal),
+                _ => ("date", Type::Date),
+            },
+            Type::Int if self.rng.chance(50) => ("decimal", Type::Decimal),
+            Type::Int | Type::Date => ("text", Type::Text),
+            _ => return None,
+        };
+        let name = self.rng.pick(&["cast", "cast", "try_cast"]);
+        Some((format!("{name}({c} as {to})"), ty))
+    }
+
     /// A simple condition on a column
     fn condition(&mut self, cols: &[Column]) -> String {
-        let (c, t) = self.column(cols, None).unwrap();
+        let (mut c, mut t) = self.column(cols, None).unwrap();
+        if self.rng.chance(if t == Type::Text { 40 } else { 3 })
+            && let Some(x) = self.cast(&c, t)
+        {
+            (c, t) = x;
+            // A contract cannot use `cast`, and conditions are also used in contracts
+            c = c.replace("try_cast(", "cast(").replace("cast(", "try_cast(");
+        }
         match self.rng.below(12) {
             0 => format!("{c} is not null"),
             1 => format!("{c} is null"),
@@ -334,7 +371,7 @@ impl Gen<'_> {
             4 => format!("{c} in ({}, {})", self.constant(t), self.constant(t)),
             5 if t.is_numeric() => format!("{c} between {} and {}", self.constant(t), self.constant(t)),
             6 | 7 => {
-                let (d, _) = self.column(cols, Some(t)).unwrap();
+                let d = self.column(cols, Some(t)).map_or_else(|| self.constant(t), |x| x.0);
                 format!("{c} {} {d}", self.cmp())
             }
             _ => format!("{c} {} {}", self.cmp(), self.constant(t)),
@@ -348,6 +385,17 @@ impl Gen<'_> {
             return x;
         }
         let (c, t) = self.column(cols, None).unwrap();
+        if self.rng.chance(if t == Type::Text { 50 } else { 5 })
+            && let Some((x, ty)) = self.cast(&c, t)
+        {
+            return match self.rng.below(8) {
+                // Places where the conditions before the cast matter
+                0 => (format!("case when {} then {x} else null end", self.condition(cols)), ty),
+                1 => (format!("case when {c} is null then null else {x} end"), ty),
+                2 => (format!("coalesce({x}, {})", self.constant(ty)), ty),
+                _ => (x, ty),
+            };
+        }
         match self.rng.below(13) {
             0 => (format!("coalesce({c}, {})", self.constant(t)), t),
             1 if t == Type::Int => (format!("{c} + {}", self.num()), t),
@@ -567,7 +615,11 @@ impl Gen<'_> {
             filter = " and";
         }
         if self.rng.chance(35) {
-            from += &format!("{filter} {}", self.condition(&cols));
+            let mut condition = self.condition(&cols);
+            if self.rng.chance(50) {
+                condition = condition.replace("try_cast(", "cast(");
+            }
+            from += &format!("{filter} {condition}");
             if self.rng.chance(40) {
                 from += &format!(" and {}", self.condition(&cols));
             }
@@ -644,7 +696,12 @@ impl Gen<'_> {
                 let mut keys = vec![];
                 for _ in 0..1 + self.rng.below(2) {
                     let k = self.value(&usable);
-                    if k.0.starts_with('t') || k.0.starts_with(CALL[0]) || k.0.starts_with("coalesce") || k.0.starts_with("case") {
+                    if k.0.starts_with('t')
+                        || k.0.starts_with(CALL[0])
+                        || k.0.starts_with("coalesce")
+                        || k.0.starts_with("cast")
+                        || k.0.starts_with("case")
+                    {
                         keys.push(k);
                     }
                 }
