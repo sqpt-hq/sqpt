@@ -93,11 +93,10 @@ fn unsupported(word: &str) -> Option<&'static str> {
         "order" => "ORDER BY is not supported. The rows of a model have no order",
         "limit" | "offset" => "LIMIT / OFFSET is not supported",
         "right" | "full" => "RIGHT / FULL JOIN is not supported",
-        "natural" | "using" => "NATURAL JOIN / USING is not supported. Write the condition in ON",
+        "natural" => "NATURAL JOIN is not supported. Write the columns with USING",
         "over" | "window" | "qualify" => "the only supported window function is `row_number() over (...)`",
-        "filter" => "FILTER on aggregates is not supported",
+        "filter" => "FILTER can only follow an aggregate function",
         "exists" | "any" | "some" => "subqueries are not supported. Give it a name with WITH",
-        "like" | "ilike" => "LIKE is not supported",
         "lateral" => "LATERAL is not supported",
         _ => return None,
     })
@@ -734,13 +733,18 @@ impl Parser<'_> {
             };
             self.expect("join")?;
             let table = self.table_ref()?;
-            let on = if kind == JoinKind::Cross {
-                None
+            let (mut on, mut using) = (None, vec![]);
+            if kind == JoinKind::Cross {
+            } else if self.eat("using") {
+                self.expect_sym("(")?;
+                using = self.ident_list("a column name")?;
+                self.expect_sym(")")?;
+            } else if self.eat("on") {
+                on = Some(self.expr()?);
             } else {
-                self.expect("on")?;
-                Some(self.expr()?)
-            };
-            joins.push(Join { kind, table, on });
+                return self.unexpected("`on` or `using`");
+            }
+            joins.push(Join { kind, table, on, using });
         }
         let where_ = if self.eat("where") { Some(self.expr()?) } else { None };
         let mut group_by = vec![];
@@ -868,21 +872,29 @@ mod tests {
             ("select id from a right join b on a.id = b.id", "RIGHT"),
             ("select id from a full join b on a.id = b.id", "RIGHT"),
             ("select id from a natural join b", "NATURAL"),
-            ("select id from a join b using (id)", "USING"),
+            ("select id from a join b using id", "expected `(`"),
+            ("select id from a join b using ()", "a column name"),
+            ("select id from a cross join b using (id)", "expected"),
             ("select id from a, b", "comma"),
             ("select id from (select id from a) x", "subqueries"),
             ("select id from a where id in (select id from b)", "subqueries"),
             ("select id from a where exists (select id from b)", "subqueries"),
             ("select sum(id) over (partition by id) as s from a", "window function"),
-            ("select sum(id) filter (where id > 1) as s from a", "FILTER"),
+            ("select abs(id) filter (where id > 1) as s from a", "FILTER"),
+            ("select sum(id) filter (id > 1) as s from a", "expected `where`"),
+            ("select sum(id) filter (where id > 1) over () as s from a", "window function"),
             ("select k from a group by 1", "position number"),
             ("select k from a group by all", "ALL"),
             ("select * from a", "select *"),
             ("select a.* from a", "column names"),
             ("select distinct on (k) k from a", "DISTINCT ON"),
             ("select k from raw.a", "source"),
-            ("select k from a where k like 'x'", "LIKE"),
-            ("select k from a where k not like 'x'", "LIKE"),
+            ("select k from a where k like j", "a text with a pattern"),
+            ("select k from a where k like 'x' like 'y'", "chained"),
+            ("select k from a where k like 'x' escape 'ab'", "one of"),
+            ("select k from a where k like 'x' escape '%'", "one of"),
+            ("select k from a where k is distinct from 1 = 2", "chained"),
+            ("select k from a where k is distinct 1", "expected `from`"),
             ("select k from a where k = 1 = 2", "chained"),
             ("select k from a where k is true", "is"),
             ("select k from {{ name }}", "templates are not supported"),

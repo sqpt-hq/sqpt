@@ -546,6 +546,27 @@ impl Gen<'_> {
         {
             (c, t) = x;
         }
+        if t == Type::Text && self.rng.chance(25) {
+            let (like, pattern) = *self.rng.pick(&[
+                ("like", "'a%'"),
+                ("like", "'%a'"),
+                ("like", "'%a%'"),
+                ("like", "'_'"),
+                ("like", "'a_%'"),
+                ("like", "'%'"),
+                ("like", "'a!%' escape '!'"),
+                ("like", "'%!_%' escape '!'"),
+                ("like", "'b'"),
+                ("ilike", "'A%'"),
+                ("ilike", "'%B'"),
+            ]);
+            return format!("{c} {}{like} {pattern}", self.rng.pick(&["", "", "not "]));
+        }
+        if self.rng.chance(6) {
+            let d = self.column(cols, Some(t)).filter(|_| self.rng.chance(70));
+            let d = d.map_or_else(|| self.constant(t), |x| x.0);
+            return format!("{c} is {}distinct from {d}", self.rng.pick(&["", "not "]));
+        }
         match self.rng.below(12) {
             0 => format!("{c} is not null"),
             1 => format!("{c} is null"),
@@ -815,7 +836,11 @@ impl Gen<'_> {
             } else {
                 let kind = *self.rng.pick(&["join", "left join", "left join", "left join", "cross join"]);
                 from += &format!(" {kind} {} {alias}", t.name);
-                if kind != "cross join" {
+                let same = |c: &Column| c.0.ends_with(".c0") && c.1 == Type::Int;
+                if n == 2 && kind != "cross join" && same(&mine[0]) && same(&cols[0]) && self.rng.chance(12) {
+                    from += " using (c0)";
+                    cols.push(("c0".into(), Type::Int));
+                } else if kind != "cross join" {
                     let mut on = vec![];
                     for _ in 0..1 + self.rng.below(3) {
                         // Join on the first column of the right side, which is often the grain
@@ -830,6 +855,10 @@ impl Gen<'_> {
                             1 => format!("{} = {}", right.0, self.column(&mine, Some(right.1)).unwrap().0),
                             2 => self.condition(&all),
                             3 => self.condition(&cols),
+                            4 => match self.column(&cols, Some(right.1)) {
+                                Some(l) => format!("{} is not distinct from {}", l.0, right.0),
+                                None => self.condition(&all),
+                            },
                             _ => match self.column(&cols, Some(right.1)) {
                                 Some(l) => format!("{} = {}", l.0, right.0),
                                 None => self.condition(&all),
@@ -902,6 +931,39 @@ impl Gen<'_> {
                 sql,
             );
         }
+        // A joined key that can be NULL both in a real row and in a row without a match
+        if n == 2 && self.rng.chance(4) {
+            let (left, right) = (
+                scope[self.rng.below(scope.len())].clone(),
+                scope[self.rng.below(scope.len())].clone(),
+            );
+            let key = right.cols[0].clone();
+            let same: Vec<Column> = left.cols.iter().filter(|c| c.1 == key.1).cloned().collect();
+            if !same.is_empty() {
+                let (x, op) = (
+                    self.rng.pick(&same).0.clone(),
+                    self.rng.pick(&["is not distinct from", "="]).to_string(),
+                );
+                let picked = &right.cols[..2.min(right.cols.len())];
+                let out: Vec<Column> = picked.iter().enumerate().map(|(i, c)| (format!("c{i}"), c.1)).collect();
+                let items: Vec<String> = picked.iter().zip(&out).map(|(c, o)| format!("t1.{} as {}", c.0, o.0)).collect();
+                let sql = format!(
+                    "select distinct {} from {} t0 left join {} t1 on t0.{x} {op} t1.{}",
+                    items.join(", "),
+                    left.name,
+                    right.name,
+                    key.0
+                );
+                let contract = "grain c0".to_string();
+                let table = Table {
+                    name,
+                    cols: out,
+                    bases: vec![],
+                    ranks: vec![],
+                };
+                return (table, contract, sql);
+            }
+        }
         // Also create forms that select only columns of the joined table
         let usable = if self.rng.chance(25) { last } else { cols.clone() };
         let mut items: Vec<Column> = vec![];
@@ -920,6 +982,16 @@ impl Gen<'_> {
                 return ("count(*)".into(), Type::Int);
             };
             let any = g.column(&cols, None).unwrap();
+            if g.rng.chance(15) {
+                let when = g.condition(&cols);
+                let (f, ty) = match g.rng.below(6) {
+                    0 | 1 => ("count(*)".to_string(), Type::Int),
+                    2 => (format!("count(distinct {c})"), Type::Int),
+                    3 => (format!("max({c})"), t),
+                    _ => (format!("sum({c})"), t),
+                };
+                return (format!("{f} filter (where {when})"), ty);
+            }
             // A sum in DuckDB has many digits before the decimal point, so it has no room for many decimal places
             if t == Type::Decimal && g.rng.chance(70) {
                 let (d, _) = g.column(pool, Some(t)).unwrap();

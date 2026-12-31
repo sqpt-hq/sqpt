@@ -218,7 +218,7 @@ impl<'a> Prover<'a> {
     }
 
     /// `e` is false (not NULL)
-    fn assume_false(&mut self, e: &Expr, deps: &Deps) {
+    pub(super) fn assume_false(&mut self, e: &Expr, deps: &Deps) {
         let e = &canonical(e);
         self.truths.push((e.clone(), false, deps.clone()));
         match e {
@@ -266,6 +266,9 @@ impl<'a> Prover<'a> {
                 self.assume_false(&e, &(&deps | &d));
             }
         }
+        if self.choosing {
+            return self.apply_upstream();
+        }
         // `A or B` is true, so where A is not true, B is true
         let ors: Vec<_> = self
             .truths
@@ -276,7 +279,9 @@ impl<'a> Prover<'a> {
         for (e, _, deps) in ors {
             let Expr::Bin(BinOp::Or, a, b) = &e else { continue };
             for (a, b) in [(a, b), (b, a)] {
+                self.choosing = true;
                 let truth = self.truth(a);
+                self.choosing = false;
                 if !truth.t && !self.truths.iter().any(|(x, is, _)| *is && x == &**b) {
                     self.assume(b, &(&deps | &truth.deps));
                 }
@@ -301,7 +306,12 @@ impl<'a> Prover<'a> {
         for (when, then, deps) in &self.facts[t].rows {
             let mut deps = deps.clone();
             if let Some(a) = when {
+                if self.choosing {
+                    continue;
+                }
+                self.choosing = true;
                 let truth = self.truth(&here(a));
+                self.choosing = false;
                 if !truth.certain() {
                     continue;
                 }

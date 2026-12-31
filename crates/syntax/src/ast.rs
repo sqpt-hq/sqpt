@@ -201,6 +201,8 @@ pub struct Join {
     pub kind: JoinKind,
     pub table: TableRef,
     pub on: Option<Expr>,
+    /// The columns in `using (...)`, instead of `on`
+    pub using: Vec<Ident>,
 }
 
 /// One key of a window order. NULL comes last in either direction, or first with `nulls first`
@@ -375,11 +377,27 @@ pub enum ExprKind {
         whens: Vec<(Expr, Expr)>,
         else_: Option<Box<Expr>>,
     },
-    /// `arg` is None for count(*)
+    /// `arg` is None for count(*). `filter` is the condition in `filter (where ...)`
     Agg {
         func: AggFunc,
         distinct: bool,
         arg: Option<Box<Expr>>,
+        filter: Option<Box<Expr>>,
+    },
+    /// `expr like 'pattern' escape '!'`, or `ilike` if `any_case` is true
+    Like {
+        expr: Box<Expr>,
+        pattern: String,
+        pattern_span: Span,
+        escape: Option<char>,
+        any_case: bool,
+        negated: bool,
+    },
+    /// `a is distinct from b`, which treats NULL as a value
+    Distinct {
+        a: Box<Expr>,
+        b: Box<Expr>,
+        negated: bool,
     },
 }
 
@@ -405,6 +423,7 @@ impl Expr {
             | ExprKind::Cast { expr: a, .. }
             | ExprKind::Trunc { expr: a, .. }
             | ExprKind::Extract { expr: a, .. }
+            | ExprKind::Like { expr: a, .. }
             | ExprKind::StartOfDay { expr: a, .. }
             | ExprKind::AtZone { expr: a, .. } => vec![a],
             ExprKind::Binary(_, a, b) => vec![a, b],
@@ -412,7 +431,8 @@ impl Expr {
             ExprKind::Between { expr, lo, hi, .. } => vec![expr, lo, hi],
             ExprKind::Coalesce(l) | ExprKind::Call { args: l, .. } => l.iter().collect(),
             ExprKind::Case { whens, else_ } => whens.iter().flat_map(|(a, b)| [a, b]).chain(else_.as_deref()).collect(),
-            ExprKind::Agg { arg, .. } => arg.as_deref().into_iter().collect(),
+            ExprKind::Agg { arg, filter, .. } => arg.as_deref().into_iter().chain(filter.as_deref()).collect(),
+            ExprKind::Distinct { a, b, .. } => vec![a, b],
             ExprKind::RowNumber { partition, order } => partition.iter().chain(order.iter().map(|o| &o.expr)).collect(),
         }
     }

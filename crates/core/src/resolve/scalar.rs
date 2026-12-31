@@ -1,7 +1,7 @@
 //! Built-in functions that calculate one value from values of the same row.
 
 use super::*;
-use crate::eval::constant;
+use crate::eval::{PatternPart, constant, pattern_parts};
 
 /// The most decimal places, and the most digits before the decimal point, that `round` can be asked for
 const MAX_PLACES: i64 = 9;
@@ -173,6 +173,51 @@ impl Scope<'_> {
     /// The number of days from one date to another
     pub(super) fn days_between(&self, x: Expr, y: Expr) -> (Expr, Option<Type>) {
         (folded(Expr::Func(Func::Days, vec![x, y]), Type::Int), Some(Type::Int))
+    }
+}
+
+impl Scope<'_> {
+    /// `text like 'pattern'`, or `ilike` if `any_case` is true
+    pub(super) fn like(&self, e: &ast::Expr, (pattern, span): (&str, Span), escape: Option<char>, any_case: bool) -> Result<Expr> {
+        let name = if any_case { "ilike" } else { "like" };
+        let (mut x, t) = self.typed(e)?;
+        if t != Type::Text {
+            return Err(wrong_type(e, name, "a text", t));
+        }
+        if escape.is_none() && pattern.contains('\\') {
+            return Err(
+                Diagnostic::new(span, format!("a pattern for `{name}` cannot contain `\\` without `escape`"))
+                    .note("PostgreSQL treats it as a special character, and DuckDB as an ordinary one")
+                    .note("to look for `%` or `_`, write `like '100!%' escape '!'`")
+                    .note("to look for `\\`, add `escape '!'`"),
+            );
+        }
+        let mut pattern = Expr::Str(pattern.into());
+        if any_case {
+            // Only ASCII letters have the same lower case in all databases
+            let lower = |x| folded(Expr::Func(Func::Lower, vec![x]), Type::Text);
+            (x, pattern) = (lower(x), lower(pattern));
+        }
+        let Expr::Str(form) = &pattern else {
+            return Err(Diagnostic::new(span, "a pattern for `ilike` can only have letters from a to z")
+                .note("databases have different rules for the upper and lower case of other letters. Use `like` for them"));
+        };
+        let Some(parts) = pattern_parts(form, escape) else {
+            let c = escape.unwrap_or_default();
+            return Err(Diagnostic::new(
+                span,
+                format!("in this pattern, `{c}` must be followed by `%`, `_` or `{c}`"),
+            ));
+        };
+        // Without `%` and `_`, it is an ordinary comparison, which the proofs know more about
+        let exact: Option<String> = parts
+            .iter()
+            .map(|p| if let PatternPart::Char(c) = p { Some(*c) } else { None })
+            .collect();
+        if let Some(s) = exact {
+            return Ok(Expr::Bin(BinOp::Eq, Box::new(x), Box::new(Expr::Str(s))));
+        }
+        Ok(folded(Expr::Func(Func::Like(escape), vec![x, pattern]), Type::Bool))
     }
 }
 

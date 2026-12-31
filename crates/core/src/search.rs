@@ -1,6 +1,6 @@
 //! The counterexample search. Creates small data that satisfies the assumptions and looks for a violated contract.
 
-use crate::eval::{Db, GiveUp, NOW, Row, Value, check_holds, compute, fixed_value, holds, total};
+use crate::eval::{Db, GiveUp, NOW, PatternPart, Row, Value, check_holds, compute, fixed_value, holds, pattern_parts, total};
 use crate::ir::*;
 use sqpt_syntax::Dec;
 use sqpt_syntax::ast::Type;
@@ -77,6 +77,19 @@ impl Pool {
             Expr::Func(Func::Lower | Func::Upper, _) => texts.push("A".into()),
             Expr::Func(Func::Trim, _) => texts.push(" a".into()),
             Expr::Func(Func::Substring(..), _) => texts.push("ab".into()),
+            // Texts that match, and nearly match
+            Expr::Func(Func::Like(escape), l) if let Expr::Str(p) = &l[1] => {
+                let parts = pattern_parts(p, *escape).expect("already checked");
+                let text = |any: &str| {
+                    let part = |p: &PatternPart| match p {
+                        PatternPart::Any => any.to_string(),
+                        PatternPart::One => "b".into(),
+                        PatternPart::Char(c) => c.to_string(),
+                    };
+                    parts.iter().map(part).collect::<String>()
+                };
+                texts.extend([text(""), text("x"), text("").to_uppercase(), text("") + "x"]);
+            }
             // Rounded down to 0, and up to the next number
             Expr::Func(Func::Round(_), _) => nums.extend([Dec::new(4, 1), Dec::new(-5, 1), Dec::new(25, 1)].into_iter().flatten()),
             Expr::Func(Func::Remainder(n), _) => nums.extend([n - 1, *n, n + 1, 1 - n].map(Dec::int)),

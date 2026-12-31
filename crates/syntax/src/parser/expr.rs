@@ -62,16 +62,32 @@ impl Parser<'_> {
             bin(op, l, self.concat()?)
         } else if self.eat("is") {
             let negated = self.eat("not");
-            if self.at("distinct") || self.at("true") || self.at("false") {
-                return Err(Diagnostic::new(self.peek().span, "only `null` or `not null` can follow `is`"));
+            if self.at("true") || self.at("false") {
+                return Err(Diagnostic::new(
+                    self.peek().span,
+                    "only `null`, `not null` or `distinct from` can follow `is`",
+                ));
             }
-            let end = self.expect("null")?;
-            Expr {
-                span: l.span.to(end),
-                kind: ExprKind::IsNull {
-                    expr: Box::new(l),
-                    negated,
-                },
+            if self.eat("distinct") {
+                self.expect("from")?;
+                let b = self.concat()?;
+                Expr {
+                    span: l.span.to(b.span),
+                    kind: ExprKind::Distinct {
+                        a: Box::new(l),
+                        b: Box::new(b),
+                        negated,
+                    },
+                }
+            } else {
+                let end = self.expect("null")?;
+                Expr {
+                    span: l.span.to(end),
+                    kind: ExprKind::IsNull {
+                        expr: Box::new(l),
+                        negated,
+                    },
+                }
             }
         } else {
             let negated =
@@ -107,16 +123,46 @@ impl Parser<'_> {
                         negated,
                     },
                 }
+            } else if self.at("like") || self.at("ilike") {
+                self.like(l, negated)?
             } else if negated {
-                return self.unexpected("`in` or `between`");
+                return self.unexpected("`in`, `between` or `like`");
             } else {
                 return Ok(l);
             }
         };
-        if self.cmp_op().is_some() || self.at("is") || self.at("in") || self.at("between") {
+        if self.cmp_op().is_some() || self.at("is") || self.at("in") || self.at("between") || self.at("like") || self.at("ilike") {
             return Err(Diagnostic::new(self.peek().span, "comparisons cannot be chained. Add parentheses"));
         }
         Ok(e)
+    }
+
+    /// The rest after the text in `text like 'pattern'`
+    fn like(&mut self, expr: Expr, negated: bool) -> Result<Expr> {
+        let any_case = self.next().tok == Tok::Word("ilike".into());
+        let pattern_span = self.peek().span;
+        let pattern = self.string("a text with a pattern, such as '%@example.com'")?;
+        let mut escape = None;
+        if self.eat("escape") {
+            let span = self.peek().span;
+            let s = self.string("a character, such as '!'")?;
+            let mut chars = s.chars();
+            escape = chars.next().filter(|c| "!#$^~|=".contains(*c) && chars.next().is_none());
+            if escape.is_none() {
+                return Err(Diagnostic::new(span, "the character after `escape` must be one of ! # $ ^ ~ | ="));
+            }
+        }
+        Ok(Expr {
+            span: expr.span.to(self.prev_span()),
+            kind: ExprKind::Like {
+                expr: Box::new(expr),
+                pattern,
+                pattern_span,
+                escape,
+                any_case,
+                negated,
+            },
+        })
     }
 
     fn concat(&mut self) -> Result<Expr> {
@@ -549,10 +595,22 @@ impl Parser<'_> {
             (self.eat("distinct"), Some(Box::new(self.expr()?)))
         };
         self.expect_sym(")")?;
+        let mut filter = None;
+        if self.eat("filter") {
+            self.expect_sym("(")?;
+            self.expect("where")?;
+            filter = Some(Box::new(self.expr()?));
+            self.expect_sym(")")?;
+        }
         if self.at("over") || self.at("filter") {
             return self.unexpected("");
         }
-        Ok(ExprKind::Agg { func, distinct, arg })
+        Ok(ExprKind::Agg {
+            func,
+            distinct,
+            arg,
+            filter,
+        })
     }
 }
 

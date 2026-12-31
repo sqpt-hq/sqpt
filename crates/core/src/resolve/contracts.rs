@@ -26,6 +26,7 @@ impl Builder<'_> {
                     tables: vec![(rel.short_name().to_string(), &rel.cols)],
                     fns: &self.fns,
                     args: None,
+                    merged: vec![],
                 };
                 let cond = scope.boolean(&cl.expr, "`where`")?.0;
                 no_strict_cast(&cond, cl.expr.span, "a contract")?;
@@ -72,6 +73,7 @@ impl Builder<'_> {
                         tables: vec![(String::new(), cols)],
                         fns: &self.fns,
                         args: None,
+                        merged: vec![],
                     };
                     let when = scope.boolean(a, "the left side of `implies`")?.0;
                     no_strict_cast(&when, a.span, "a contract")?;
@@ -153,6 +155,7 @@ impl Builder<'_> {
             tables: vec![(String::new(), cols)],
             fns: &self.fns,
             args: None,
+            merged: vec![],
         };
         let (x, _) = scope.boolean(e, "a contract")?;
         no_strict_cast(&x, e.span, "a contract")?;
@@ -222,6 +225,7 @@ fn sum_of(e: &ast::Expr) -> Option<(Option<&ast::Ident>, &ast::Ident)> {
             func: ast::AggFunc::Sum,
             distinct: false,
             arg: Some(a),
+            filter: None,
         } => match &a.kind {
             ExprKind::Column { table, name } => Some((table.as_ref(), name)),
             _ => None,

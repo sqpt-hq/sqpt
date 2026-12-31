@@ -151,6 +151,7 @@ impl Builder<'_> {
             tables: vec![(String::new(), &params)],
             fns: &self.fns,
             args: None,
+            merged: vec![],
         };
         let (body, ty) = scope.typed(&f.body)?;
         check_size(&body, f.body.span)?;

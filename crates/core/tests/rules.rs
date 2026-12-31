@@ -1622,3 +1622,177 @@ fn errors_in_built_in_functions() {
     let e = sqpt_syntax::parse(0, "model m grain id as select extract(dow from a) as r from f;").unwrap_err();
     assert!(format!("{e:?}").contains("isodow"), "{e:?}");
 }
+
+#[test]
+fn like_and_distinct_from() {
+    for (e, contract, proven) in [
+        (
+            "case when o like 'a%' then o end",
+            "ensures o like 'a%' implies r is not null",
+            true,
+        ),
+        ("o like '%'", "ensures r", false),
+        ("t like 'b%'", "ensures t = 'a' implies not r", true),
+        ("t like 'b%'", "ensures t = 'b ' implies r", true),
+        ("t ilike 'B_'", "ensures t = 'b ' implies r", true),
+        // `_` is one character, and there is another one
+        ("t like '_'", "ensures r", false),
+        ("t like 'a' or t like 'b '", "ensures r", true),
+        ("'100%' like '%!%' escape '!'", "ensures r", true),
+        ("o is distinct from 'a'", "ensures r is not null", true),
+        ("o is distinct from 'a'", "ensures o is null implies r", true),
+        ("k is distinct from y", "ensures r is not null", true),
+        ("k is not distinct from y", "ensures k is null and y is null implies r", true),
+        ("k is not distinct from n", "ensures k is null implies not r", true),
+        ("k is not distinct from y", "ensures r implies k is not null", false),
+        ("k is distinct from null", "ensures r implies k is not null", true),
+    ] {
+        check_scalar(e, contract, proven);
+    }
+    for (query, contract, proven) in [
+        (
+            "select id, k from a where k is distinct from 0",
+            "ensures k is null or k <> 0",
+            true,
+        ),
+        ("select id, k from a where k is distinct from 0", "ensures k <> 0", false),
+        // NULL counts as one value in a grain, so a row has at most one match
+        ("select a.id from a left join b on a.k is not distinct from b.id", "grain id", true),
+        ("select a.id from a join b on a.k is not distinct from b.id", "grain id", true),
+        ("select a.id from a left join b on a.k is not distinct from b.k", "grain id", false),
+        // The key is NULL for a row without a match, and for a match where it is NULL
+        (
+            "select distinct b.id, b.k from a left join b on a.k is not distinct from b.id",
+            "grain id",
+            false,
+        ),
+        ("select distinct b.id, b.k from a left join b on a.k = b.id", "grain id", true),
+    ] {
+        check(query, contract, proven);
+    }
+}
+
+/// The time must not multiply with each level
+#[test]
+fn deeply_nested_conditions() {
+    let mut e = "k > 0".to_string();
+    for i in 1..14 {
+        e = if i % 2 == 0 {
+            format!("(k is null or k <> {i} and ({e}))")
+        } else {
+            format!("(y is not null and (y > {i} or {e}))")
+        };
+    }
+    check_scalar(&e, "ensures k is not null implies r is not null", true);
+    check_scalar(&format!("k is null or {e}"), "ensures r is not null", true);
+}
+
+/// Checking a side of the condition enters the branches of `filter`, which must not check the same condition again and again
+#[test]
+fn conditions_on_sums_with_filter() {
+    let (_, o) = last(
+        "source s from raw.s (a text, b text, c text, d int) grain unknown;
+        model m grain r tested because 'x' ensures not (r is distinct from q) implies r > 2 as
+        select sum(d) filter (where round(try_cast(a as decimal), 1) <= 0) as q, sum(d) filter (where try_cast(b as int) > d) as r
+        from s where c like '%a%' group by c;",
+    );
+    assert!(!matches!(o, Outcome::Proven(_)), "{o:?}");
+}
+
+/// The same for the first part of an `implies` in an upstream contract
+#[test]
+fn upstream_conditions_with_casts() {
+    let start = std::time::Instant::now();
+    let (_, o) = last(
+        "source s from raw.s (n int not null check (n in (1, 2)), a timestamptz not null, t text not null) grain n;
+        model m grain r as
+        with x grain p, q
+          ensures not (nullif(try_cast(u as int), 3) in (2, 1)) implies p = 'a'
+          ensures u in ('', 'a')
+        as (
+          select lower(t) as p, least(a, timestamptz '2024-01-01 09:00:00+09:00') as q,
+            case when t <> 'b' then 'a' when n = 3 then 'b' else '' end as u
+          from s
+        )
+        select case when try_cast(y.u as int) is not null then cast(y.p as date) else null end as c,
+          cast(y.q at time zone 'Asia/Tokyo' as date) as r
+        from x cross join x y
+        where cast(x.q at time zone 'Asia/Tokyo' as date) = date_trunc('month', today('Asia/Tokyo')) - interval '1 month';",
+    );
+    assert!(!matches!(o, Outcome::Proven(_)), "{o:?}");
+    // Far more than needed, but much less than without the limit
+    assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+}
+
+#[test]
+fn using_and_filter() {
+    for (query, contract, proven) in [
+        (
+            "select id, a.k, w from a join b using (id)",
+            "ensures k = 1 implies w is not null",
+            true,
+        ),
+        ("select id, w from a join b using (id)", "grain id", true),
+        ("select id, w from a left join b using (id)", "grain id", true),
+        ("select id, w from a left join b using (id)", "ensures id is not null", true),
+        ("select id, w from a left join b using (id, k)", "grain id", true),
+        ("select a.id, w from a join b using (k)", "grain id", false),
+        (
+            "select k, sum(coalesce(v, 0)) as r, sum(coalesce(v, 0)) filter (where id > 1) as s from a group by k",
+            "ensures s is null or s <= r",
+            true,
+        ),
+        (
+            "select k, sum(v) filter (where id > 1) as s from a group by k",
+            "ensures s >= 0",
+            false,
+        ),
+        (
+            "select k, count(*) filter (where v > 1) as n from a group by k",
+            "ensures n >= 0",
+            true,
+        ),
+        (
+            "select k, count(*) filter (where v > 1) as n from a group by k",
+            "ensures n >= 1",
+            false,
+        ),
+        (
+            "select k, count(*) as c, count(*) filter (where v > 1) as n from a group by k",
+            "ensures n <= c",
+            true,
+        ),
+    ] {
+        check(query, contract, proven);
+    }
+}
+
+#[test]
+fn errors_in_like_using_and_filter() {
+    for (q, want) in [
+        ("select id from a where k like 'x'", "needs a text"),
+        ("select id from a where cast(k as text) like 'a\\%'", "without `escape`"),
+        ("select id from a where cast(k as text) like 'a!' escape '!'", "must be followed by"),
+        (
+            "select id from a where cast(k as text) like 'a!b' escape '!'",
+            "must be followed by",
+        ),
+        ("select id from a where cast(k as text) ilike 'É%'", "letters from a to z"),
+        ("select id from a where k is distinct from 'x'", "cannot compare different types"),
+        ("select id from a where null is distinct from null", "no type"),
+        ("select id from a join b using (v)", "there is no column `v`"),
+        ("select id from a join b using (w)", "there is no column `w`"),
+        (
+            "select id from a join b on a.id = b.id join u on u.x = a.id join b as z using (id)",
+            "ambiguous",
+        ),
+        ("select k from a join b using (id)", "ambiguous"),
+        ("select sum(v) filter (where sum(v) > 1) as s from a", "cannot be nested"),
+        ("select sum(v) filter (where v) as s from a", "FILTER needs a bool"),
+    ] {
+        let src = SOURCES.replace(" (", " from raw.t (").replace("check from raw.t (", "check (");
+        let items = sqpt_syntax::parse(0, &format!("{src}model m grain id as {q};")).unwrap_or_else(|d| panic!("{q}: {d:?}"));
+        let found = format!("{:?}", sqpt_core::resolve(items).unwrap_err());
+        assert!(found.contains(want), "{q}: {found}");
+    }
+}

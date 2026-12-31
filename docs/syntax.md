@@ -683,8 +683,55 @@ select
 from shipments;
 ```
 
+These conditions and forms can be used too:
+
+| | Meaning | What the proofs know |
+|---|---|---|
+| `a like '%@example.com'`, `not like` | `%` is any text, and `_` is one character | `a` is not NULL in the rows that are kept |
+| `a ilike 'jp%'` | The same, ignoring upper and lower case. Written as `lower(a) like 'jp%'` in the output | The same |
+| `a is distinct from b` | True if they differ. NULL is treated as a value, so the result is never NULL | `a is null or a <> 0`, for `a is distinct from 0` |
+| `a is not distinct from b` | The opposite. In a join, NULL matches NULL | A row has at most one match, if `b` is the grain |
+| `sum(a) filter (where ...)` | Only the rows where the condition is true. Works with all aggregates, and `count(*)` | The same as for `sum(case when ... then a end)` |
+| `join b using (id)` | The same as `on a.id = b.id`. Without a table name, `id` is the column of the first table | The same as for `on` |
+
+```sql
+source members from raw.members (
+  member_id int not null,
+  email     text
+)
+grain member_id;
+
+source member_payments from raw.member_payments (
+  payment_id int not null,
+  member_id  int not null references members,
+  status     text not null check (status in ('paid', 'refunded')),
+  amount     decimal not null check (amount >= 0)
+)
+grain payment_id;
+
+model company_members
+grain member_id
+ensures email is not null
+ensures paid <= total
+as
+select
+  member_id,
+  m.email,
+  sum(p.amount) as total,
+  coalesce(sum(p.amount) filter (where p.status = 'paid'), 0) as paid
+from members m
+join member_payments p using (member_id)
+where m.email like '%@example.com'
+group by member_id, m.email;
+```
+
+- A sum is NULL if the `filter` keeps no rows of a group. Use `coalesce(..., 0)` if it should be 0
+- To look for `%` or `_` itself, choose a character that makes them ordinary, such as `like '100!%' escape '!'`
+- The pattern must be written as a constant, and `ilike` accepts only letters from a to z in it
+
 Where databases give different results, sqpt reports an error instead:
 
+- A pattern with `\` needs `escape`, because `\` is a special character in PostgreSQL but not in DuckDB
 - `round` cannot be used for the result of a division or `avg`. These are floating-point values, and 2.5 becomes 2 in PostgreSQL but 3 in DuckDB
 - The start and length in `substring`, the places in `round` and the number after `%` must be written as constants. The start is 1 or more
 - `extract(dow from ...)` is not supported, because databases count the days of the week in different ways. For a `timestamptz`, add `at time zone` first
@@ -832,12 +879,12 @@ Example: `sqpt check examples/union`
 | Subqueries, and `with` inside `with` | Another query in the same `with` |
 | `schema.table` in `from` | A [`source`](#source), and its name |
 | `right join`, `full join` | `left join` |
-| `natural join`, `using`, joining with a comma | `join ... on` |
+| `natural join`, joining with a comma | `join ... on`, or `join ... using` |
 | `group by 1`, `group by all` | The column names |
 | `order by`, `limit` in a query | Nothing. The rows of a model have no order |
 | Window functions other than `row_number()`, `qualify` | For the latest row, [`row_number()`](#keeping-only-the-latest-row) |
 | `distinct on` | [`row_number()`](#keeping-only-the-latest-row) |
 | `concat(a, b)` | `a \|\| b` |
-| `intersect`, `except`, `like`, `filter`, `with recursive` | No direct replacement |
+| `intersect`, `except`, `with recursive` | No direct replacement |
 
 The available functions are `sum`, `count`, `min`, `max`, `avg`, `coalesce`, `cast`, `try_cast`, `date_trunc`, `today`, `start_of_day`, `row_number`, those in [Functions and operators](#functions-and-operators), and your own.

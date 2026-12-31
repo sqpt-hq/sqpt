@@ -125,6 +125,11 @@ struct Prover<'a> {
     converting: bool,
     /// In an aggregate query, whether this is about one row and not about its group
     one_row: bool,
+    /// Whether this is part of checking A, to use a known `A or B` or `A implies B`.
+    ///
+    /// This can enter the branches of a `case` in A, where the same conditions are known. Checking them again there would multiply the
+    /// time with each level, so they are not used. Knowing less there is safe
+    choosing: bool,
 }
 
 impl<'a> Prover<'a> {
@@ -158,6 +163,7 @@ impl<'a> Prover<'a> {
             fds: Rc::new(vec![]),
             converting: false,
             one_row: false,
+            choosing: false,
         }
     }
 

@@ -262,6 +262,53 @@ fn change_case(s: &str, upper: bool) -> R<Value> {
     Ok(Value::Text(if upper { s.to_ascii_uppercase() } else { s.to_ascii_lowercase() }))
 }
 
+/// A part of a pattern for `like`
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PatternPart {
+    /// `%`
+    Any,
+    /// `_`
+    One,
+    Char(char),
+}
+
+/// None if the escape character is before something that needs none
+pub fn pattern_parts(pattern: &str, escape: Option<char>) -> Option<Vec<PatternPart>> {
+    let mut chars = pattern.chars();
+    let mut out = vec![];
+    while let Some(c) = chars.next() {
+        out.push(match c {
+            c if Some(c) == escape => PatternPart::Char(chars.next().filter(|x| ['%', '_', c].contains(x))?),
+            '%' => PatternPart::Any,
+            '_' => PatternPart::One,
+            c => PatternPart::Char(c),
+        });
+    }
+    Some(out)
+}
+
+fn like(s: &str, parts: &[PatternPart]) -> bool {
+    // Whether the parts so far match the first `i` characters
+    let s: Vec<char> = s.chars().collect();
+    let mut ok = vec![false; s.len() + 1];
+    ok[0] = true;
+    for p in parts {
+        ok = match p {
+            PatternPart::Any => ok
+                .iter()
+                .scan(false, |seen, x| {
+                    *seen |= x;
+                    Some(*seen)
+                })
+                .collect(),
+            _ => (0..ok.len())
+                .map(|i| i > 0 && ok[i - 1] && (*p == PatternPart::One || *p == PatternPart::Char(s[i - 1])))
+                .collect(),
+        };
+    }
+    ok[s.len()]
+}
+
 fn call(f: &Func, v: Vec<Value>) -> R<Value> {
     if let Func::Greatest | Func::Least = f {
         let want = if *f == Func::Greatest { Ordering::Greater } else { Ordering::Less };
@@ -300,6 +347,9 @@ fn call(f: &Func, v: Vec<Value>) -> R<Value> {
         (Func::Abs, [Value::Float(f)]) => Value::Float(Float(f.0.abs())),
         (Func::Remainder(n), [Value::Num(d)]) => Value::Num(d.remainder(*n).ok_or(GiveUp)?),
         (Func::Extract(part), [x]) => Value::Num(Dec::int(part.of(days(x)?))),
+        (Func::Like(escape), [Value::Text(s), Value::Text(p)]) => {
+            Value::Bool(like(s, &pattern_parts(p, *escape).expect("already checked")))
+        }
         (Func::Days, [a, b]) => Value::Num(Dec::int((days(a)? - days(b)?) / DAY)),
         _ => unreachable!("types are already checked"),
     })

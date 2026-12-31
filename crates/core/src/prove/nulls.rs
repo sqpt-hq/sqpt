@@ -10,13 +10,14 @@ pub(super) fn non_null_if_true(e: &Expr) -> HashSet<Expr> {
         Expr::Bin(op, a, b) if op.is_comparison() => &strict(a) | &strict(b),
         Expr::IsNull(x, true) => strict(x),
         Expr::In(x, ..) => strict(x),
+        Expr::Func(Func::Like(_), _) => strict(e),
         Expr::Between(x, a, b, false) => &(&strict(x) | &strict(a)) | &strict(b),
         Expr::Between(x, _, _, true) => strict(x),
         Expr::Not(x) => match &**x {
             Expr::Bin(op, a, b) if op.is_comparison() => &strict(a) | &strict(b),
             Expr::In(x, ..) | Expr::Between(x, ..) => strict(x),
             Expr::IsNull(x, false) => strict(x),
-            x @ Expr::Col(..) => strict(x),
+            x @ (Expr::Col(..) | Expr::Func(Func::Like(_), _)) => strict(x),
             _ => HashSet::new(),
         },
         Expr::Col(..) => strict(e),
@@ -35,6 +36,55 @@ pub(super) fn strict(e: &Expr) -> HashSet<Expr> {
     };
     s.insert(e.clone());
     s
+}
+
+/// The parts of `a and b and c`, or of `a or b or c`
+fn parts<'e>(op: BinOp, e: &'e Expr, out: &mut Vec<&'e Expr>) {
+    match e {
+        Expr::Bin(o, a, b) if *o == op => {
+            parts(op, a, out);
+            parts(op, b, out);
+        }
+        _ => out.push(e),
+    }
+}
+
+/// The `x` in `x is null`, or in `x is not null` if `negated`
+fn null_test(e: &Expr, negated: bool) -> Option<&Expr> {
+    match e {
+        Expr::IsNull(x, n) if *n == negated => Some(x),
+        Expr::Not(x) => null_test(x, !negated),
+        _ => None,
+    }
+}
+
+impl Prover<'_> {
+    /// Whether a condition cannot be NULL where the expressions in `set` are not NULL.
+    ///
+    /// In `x is null or x > 0`, the second part only matters where `x` is not NULL: where it is, the result is true. In the same way,
+    /// `x is not null and x > 0` is false there. Looks at each part only once, because conditions can be deeply nested
+    fn defined(&self, e: &Expr, set: &[&Expr]) -> Option<Deps> {
+        if set.contains(&e) {
+            return Some(Deps::new());
+        }
+        let all = |es: Vec<&Expr>, set: &[&Expr]| es.into_iter().try_fold(Deps::new(), |d, x| Some(&d | &self.defined(x, set)?));
+        match e {
+            Expr::Bin(op @ (BinOp::And | BinOp::Or), ..) => {
+                if let Some(d) = self.not_null.get(e) {
+                    return Some(d.clone());
+                }
+                let mut l = vec![];
+                parts(*op, e, &mut l);
+                let mut set = set.to_vec();
+                set.extend(l.iter().filter_map(|x| null_test(x, *op == BinOp::And)));
+                all(l, &set)
+            }
+            Expr::Not(x) => self.defined(x, set),
+            Expr::Bin(op, ..) if op.is_comparison() => all(e.children(), set),
+            Expr::In(..) | Expr::Between(..) => all(e.children(), set),
+            _ => self.non_null(e),
+        }
+    }
 }
 
 impl Prover<'_> {
@@ -72,6 +122,7 @@ impl Prover<'_> {
                 let not_zero = self.truth(&Expr::Bin(BinOp::Ne, b.clone(), Box::new(zero)));
                 (!not_zero.f).then_some(not_zero.deps).and_then(|d| Some(&d | &all(vec![a, b])?))
             }
+            Expr::Bin(BinOp::And | BinOp::Or, ..) => self.defined(e, &[]),
             Expr::Neg(_)
             | Expr::Not(_)
             | Expr::AtZone(..)

@@ -336,6 +336,8 @@ pub enum Func {
     Extract(Part),
     /// The number of days from the second date to the first
     Days,
+    /// Whether the first text has the form of the second, which is a constant. With the character that makes `%` and `_` ordinary
+    Like(Option<char>),
 }
 
 /// For a `cast` that could fail, its position. sqpt must prove that it never fails.
@@ -534,6 +536,7 @@ impl Expr {
             Expr::Bin(BinOp::Div, ..) | Expr::Agg(AggFunc::Avg, ..) => Some(Type::Float),
             Expr::Bin(op, a, b) if op.is_arith() => unify(a.ty(col), b.ty(col)).ok().flatten(),
             Expr::Bool(_) | Expr::Not(_) | Expr::Bin(..) | Expr::IsNull(..) | Expr::In(..) | Expr::Between(..) => Some(Type::Bool),
+            Expr::Func(Func::Like(_), _) => Some(Type::Bool),
             Expr::Func(Func::Lower | Func::Upper | Func::Trim | Func::Concat | Func::Substring(..), _) => Some(Type::Text),
             Expr::Func(Func::Remainder(_) | Func::Extract(_) | Func::Days, _) => Some(Type::Int),
             Expr::Coalesce(l) | Expr::Func(Func::Round(_) | Func::Abs | Func::Greatest | Func::Least, l) => {
@@ -548,6 +551,24 @@ impl Expr {
             Expr::Agg(_, _, a) => a.as_ref().and_then(|a| a.ty(col)),
         }
     }
+}
+
+/// `a is not distinct from b`, written with other operators, so that the proofs know what it means. It is never NULL
+pub fn same_or_both_null(a: Expr, b: Expr) -> Expr {
+    let is_null = |x: &Expr, negated| Expr::IsNull(Box::new(x.clone()), negated);
+    let and = |x, y| Expr::Bin(BinOp::And, Box::new(x), Box::new(y));
+    let set = and(is_null(&a, true), is_null(&b, true));
+    let both = and(is_null(&a, false), is_null(&b, false));
+    let equal = Expr::Bin(BinOp::Eq, Box::new(a), Box::new(b));
+    Expr::Bin(BinOp::Or, Box::new(and(set, equal)), Box::new(both))
+}
+
+/// The two sides, if this is what `same_or_both_null` returns
+pub fn sides_of_same(e: &Expr) -> Option<(&Expr, &Expr)> {
+    let Expr::Bin(BinOp::Or, set, _) = e else { return None };
+    let Expr::Bin(BinOp::And, _, equal) = &**set else { return None };
+    let Expr::Bin(BinOp::Eq, a, b) = &**equal else { return None };
+    (*e == same_or_both_null((**a).clone(), (**b).clone())).then_some((a, b))
 }
 
 /// Combines two types into one. None is an expression that is only NULL.
