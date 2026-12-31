@@ -352,3 +352,13 @@ fn union_of_two_tables() {
     }
     assert!(!out.contains("SELECT all_orders"), "{out}");
 }
+
+#[test]
+fn version() {
+    let o = Command::new(env!("CARGO_BIN_EXE_sqpt")).arg("--version").output().unwrap();
+    assert!(o.status.success());
+    assert_eq!(
+        String::from_utf8(o.stdout).unwrap().trim(),
+        concat!("sqpt ", env!("CARGO_PKG_VERSION"))
+    );
+}
