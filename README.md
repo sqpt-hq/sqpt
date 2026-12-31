@@ -76,6 +76,8 @@ sqpt build examples/ok       # if they are proven, write SQL to sqpt-out
 sqpt check examples/fanout   # a failing example: shows the cause and data that breaks the contract
 ```
 
+`sqpt --help` lists the commands, `sqpt check --help` shows the options of one command, and `sqpt --version` shows the version.
+
 The output of `build` has two kinds of SQL.
 
 - `models/`: SQL that creates views and tables. Run the files in numeric order
@@ -121,6 +123,14 @@ Views read the current data each time, so run `sqpt run` again when the data cha
 - **Permissions and indexes**: anything that is created again loses the permissions and indexes you added by hand. `alter default privileges` can set the permissions of new views and tables
 - **Views of other people**: if a view that `run` did not create reads something that must be dropped, `run` stops with an error and changes nothing. The same happens with a view of a model that you have removed from your files
 - **Locks**: queries that read a dropped or replaced view or table wait until `run` finishes
+
+## Documentation for people who use the tables
+
+```sh
+sqpt docs examples/docs   # writes a website to sqpt-out/docs
+```
+
+The website shows descriptions, what is proven about each table and column, column-level lineage, and how often each table, column and function is used. It is plain HTML, CSS and JSON, so you can copy it to GitHub Pages or any web server. See [docs/documentation.md](docs/documentation.md).
 
 ## Syntax
 

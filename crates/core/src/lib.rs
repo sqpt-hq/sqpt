@@ -8,6 +8,7 @@ pub mod prove;
 mod resolve;
 pub mod search;
 
+pub use ir::sql_name;
 pub use resolve::{resolve, resolve_project};
 
 /// Short for SQL Proof Tool

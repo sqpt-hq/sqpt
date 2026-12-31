@@ -38,6 +38,21 @@ pub struct Rel {
     pub cols: Vec<Col>,
     pub kind: RelKind,
     pub claims: Vec<Claim>,
+    pub docs: Docs,
+}
+
+/// The descriptions as written. They mean nothing to the proofs
+#[derive(Debug, Clone, Default)]
+pub struct Docs {
+    pub table: Option<String>,
+    /// For each column, or empty if no column has one
+    pub cols: Vec<Option<String>>,
+}
+
+impl Docs {
+    pub fn column(&self, c: usize) -> Option<&str> {
+        self.cols.get(c)?.as_deref()
+    }
 }
 
 #[derive(Debug, Clone)]

@@ -160,6 +160,12 @@ impl Program {
         display(e, &col, &self.query_col_ty(q))
     }
 
+    /// Shows a condition on the columns of one table
+    pub fn condition_text(&self, r: RelId, e: &Expr) -> String {
+        let cols = &self.rels[r].cols;
+        display(e, &|_, c| cols[c].name.clone(), &|_, c| cols[c].ty)
+    }
+
     fn reference_text(&self, column: &str, t: RelId, c: usize) -> String {
         format!("{column} references {} ({})", self.rels[t].name, self.rels[t].cols[c].name)
     }

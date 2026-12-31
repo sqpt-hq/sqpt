@@ -290,12 +290,15 @@ impl Parser<'_> {
             columns.push(self.column_def()?);
         }
         self.expect_sym(")")?;
+        let mut descriptions = Descriptions::default();
+        while self.description(&mut descriptions)? {}
         if !self.at("grain") {
             return Err(Diagnostic::new(name.span, format!("source `{}` has no grain", name.name))
                 .note("declare what one row represents with `grain column`. If you do not know, write `grain unknown`"));
         }
         let start = self.next().span;
-        let unknown = self.at("unknown") && *self.peek_at(1) == Tok::Sym(";");
+        let unknown =
+            self.at("unknown") && (*self.peek_at(1) == Tok::Sym(";") || matches!(self.peek_at(1), Tok::Word(w) if w == "description"));
         let grain = if unknown {
             self.next();
             None
@@ -303,6 +306,7 @@ impl Parser<'_> {
             Some(self.ident_list("a grain column")?)
         };
         let grain_span = start.to(self.prev_span());
+        while self.description(&mut descriptions)? {}
         self.expect_sym(";")?;
         Ok(Source {
             name,
@@ -310,6 +314,7 @@ impl Parser<'_> {
             columns,
             grain,
             grain_span,
+            descriptions,
         })
     }
 
@@ -380,7 +385,7 @@ impl Parser<'_> {
     fn column_def(&mut self) -> Result<ColumnDef> {
         let name = self.ident("a column name")?;
         let ty = self.ty("a column type", false)?.0;
-        let (mut not_null, mut check, mut references) = (None, None, None);
+        let (mut not_null, mut check, mut references, mut description) = (None, None, None, None);
         loop {
             if self.at("not") && not_null.is_none() {
                 let s = self.next().span;
@@ -392,6 +397,9 @@ impl Parser<'_> {
                 self.expect_sym(")")?;
             } else if self.at("references") && references.is_none() {
                 references = self.reference()?;
+            } else if self.at("description") && description.is_none() {
+                self.next();
+                description = Some(self.description_text()?);
             } else {
                 break;
             }
@@ -402,6 +410,7 @@ impl Parser<'_> {
             not_null,
             check,
             references,
+            description,
         })
     }
 
@@ -495,12 +504,42 @@ impl Parser<'_> {
         Ok((Some(e), then, None))
     }
 
+    fn description_text(&mut self) -> Result<String> {
+        let span = self.peek().span;
+        let s = self.string("a string with the description")?;
+        if s.trim().is_empty() {
+            return Err(Diagnostic::new(span, "the description is empty"));
+        }
+        Ok(s)
+    }
+
+    /// Reads one `description`, if it is there
+    fn description(&mut self, out: &mut Descriptions) -> Result<bool> {
+        let start = self.peek().span;
+        if !self.eat("description") {
+            return Ok(false);
+        }
+        if matches!(self.peek().tok, Tok::Str(_)) {
+            let text = self.description_text()?;
+            if out.table.replace(text).is_some() {
+                return Err(Diagnostic::new(start, "there are two descriptions of the same thing")
+                    .note("to describe a column, write `description column 'text'`"));
+            }
+        } else {
+            let column = self.ident("a string, or a column name")?;
+            out.columns.push((column, self.description_text()?));
+        }
+        Ok(true)
+    }
+
     fn contract(&mut self) -> Result<Contract> {
         let mut grain = None;
+        let mut descriptions = Descriptions::default();
         let mut claims = vec![];
         loop {
             let start = self.peek().span;
-            if self.at("grain") {
+            if self.description(&mut descriptions)? {
+            } else if self.at("grain") {
                 if grain.is_some() {
                     return Err(Diagnostic::new(start, "grain is declared twice"));
                 }
@@ -537,7 +576,11 @@ impl Parser<'_> {
                     span: start.to(self.prev_span()),
                 });
             } else {
-                return Ok(Contract { grain, claims });
+                return Ok(Contract {
+                    grain,
+                    claims,
+                    descriptions,
+                });
             }
         }
     }

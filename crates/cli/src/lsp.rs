@@ -672,6 +672,8 @@ fn describe(a: &Analysis, r: RelId) -> String {
         report::full_name(p, r),
         report::storage(p, r)
     );
+    s.extend(rel.docs.table.iter().map(|d| format!("\n{d}\n")));
+    let about = |c: usize| rel.docs.column(c).unwrap_or("").replace('|', "\\|").replace(['\n', '\r'], " ");
     if let RelKind::Source {
         table,
         grain,
@@ -684,17 +686,17 @@ fn describe(a: &Analysis, r: RelId) -> String {
             .as_ref()
             .map(|g| g.iter().map(|c| rel.cols[*c].name.as_str()).collect::<Vec<_>>().join(", "));
         s += &format!("\ntable `{}`, grain `{}`\n", table.join("."), grain.unwrap_or("unknown".into()));
-        s += "\n| column | type | |\n|---|---|---|\n";
-        for ((c, n), x) in rel.cols.iter().zip(not_null).zip(references) {
+        s += "\n| column | type | | |\n|---|---|---|---|\n";
+        for (i, ((c, n), x)) in rel.cols.iter().zip(not_null).zip(references).enumerate() {
             let mut notes: Vec<String> = n.then(|| "not null".into()).into_iter().collect();
             notes.extend(x.map(|(t, _)| format!("references `{}`", p.rels[t].name)));
-            s += &format!("| `{}` | {} | {} |\n", c.name, c.ty.name(), notes.join(", "));
+            s += &format!("| `{}` | {} | {} | {} |\n", c.name, c.ty.name(), notes.join(", "), about(i));
         }
         return s;
     }
-    s += "\n| column | type |\n|---|---|\n";
-    for c in &rel.cols {
-        s += &format!("| `{}` | {} |\n", c.name, c.ty.name());
+    s += "\n| column | type | |\n|---|---|---|\n";
+    for (i, c) in rel.cols.iter().enumerate() {
+        s += &format!("| `{}` | {} | {} |\n", c.name, c.ty.name(), about(i));
     }
     s += "\n";
     for (c, o) in rel.claims.iter().zip(&a.proof.outcomes[r]) {

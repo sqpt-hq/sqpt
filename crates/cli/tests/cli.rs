@@ -375,7 +375,7 @@ fn syntax_reference_examples_pass() {
         .step_by(2)
         .filter_map(|b| b.strip_prefix("sql\n"))
         .collect();
-    assert_eq!(blocks.len(), 13);
+    assert_eq!(blocks.len(), 14);
     let d = Dir::new("syntax_reference");
     d.write("a.sqpt", &blocks.concat());
     let (code, out) = d.run(&["check"]);
@@ -764,4 +764,58 @@ fn casts_that_could_fail() {
     d.write("a.sqpt", &(source(" check (n in ('1', 'x'))") + model));
     let out = d.run(&["check"]).1;
     assert!(out.contains("reason: `s.n` can be 'x'"), "{out}");
+}
+
+#[test]
+fn help_and_version() {
+    let d = Dir::new("help");
+    let run = |args: &[&str]| {
+        let o = Command::new(env!("CARGO_BIN_EXE_sqpt"))
+            .args(args)
+            .current_dir(&d.0)
+            .output()
+            .unwrap();
+        let text = |b| String::from_utf8(b).unwrap();
+        (o.status.code().unwrap(), text(o.stdout), text(o.stderr))
+    };
+    let version = format!("sqpt {}\n", env!("CARGO_PKG_VERSION"));
+    for args in [&["--version"][..], &["-V"], &["check", "--version"]] {
+        assert_eq!(run(args), (0, version.clone(), String::new()), "{args:?}");
+    }
+    let (code, short, err) = run(&["--help"]);
+    assert!(code == 0 && err.is_empty() && short.lines().count() < 25, "{short}");
+    assert_eq!((run(&["-h"]).1, run(&["help"]).1), (short.clone(), short.clone()));
+    for c in ["init", "check", "build", "docs", "run", "show", "lsp"] {
+        assert!(short.contains(&format!("\n  {c} ")), "{c}: {short}");
+        let (code, out, err) = run(&[c, "--help"]);
+        assert!(
+            code == 0 && err.is_empty() && out.contains(&format!("Usage: sqpt {c}")),
+            "{c}: {out}{err}"
+        );
+        assert_eq!((run(&[c, "-h"]).1, run(&["help", c]).1), (out.clone(), out.clone()));
+        // The help lists exactly the options that the command accepts
+        if !["init", "lsp"].contains(&c) {
+            for o in [
+                "--database",
+                "--dialect",
+                "--schema",
+                "--env",
+                "--strict",
+                "--verify",
+                "--combine-checks",
+                "--out",
+                "--title",
+            ] {
+                let accepted = !run(&[c, o, "x"]).2.contains("has no option");
+                assert_eq!(out.contains(&format!("\n  {o}")), accepted, "{c} {o}");
+            }
+        }
+    }
+    // Asking for help changes nothing
+    assert_eq!(fs::read_dir(&d.0).unwrap().count(), 0);
+    let (code, out, err) = run(&["chek"]);
+    assert!(code == 2 && out.is_empty() && err.contains("no command `chek`"), "{err}");
+    let (code, _, err) = run(&["check", "--nope"]);
+    assert!(code == 2 && err.contains("sqpt check --help"), "{err}");
+    assert_eq!(run(&[]).0, 2);
 }

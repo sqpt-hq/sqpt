@@ -14,6 +14,7 @@ A `.sqpt` file is SQL with a few additions. This page describes the additions. T
 | [`tested ... because`](#tested) | A contract that is checked on the real data instead of proven |
 | [Contracts in `with`](#contracts-in-with) | Contracts on intermediate results |
 | [`function`](#function) | Name a calculation, with its own contracts |
+| [`description`](#description) | Explain a table or column to people. Shown by [`sqpt docs`](documentation.md) |
 | [`cast`, `try_cast`](#converting-types-cast) | Convert a type, with proof that no value is lost |
 
 In the patterns below, `[ ]` marks an optional part and `...` marks a part that can be repeated.
@@ -370,6 +371,38 @@ from orders;
 - The expression is expanded in the output SQL too, so no function is created in the database
 - A function calculates a single value. `select`, aggregates, recursion, `grain` and `tested` are not allowed
 - `float`, the type of divisions and `avg`, can be used here in addition to the types of a `source`
+
+## `description`
+
+```text
+column type description 'text'     -- for a column in a source
+description 'text'                 -- for the source, model or function itself
+description column 'text'          -- for a column of the result, a parameter, or `result`
+```
+
+Explains a definition to people who use the data. The proofs do not use it. [`sqpt docs`](documentation.md) puts the descriptions on a website, together with what is proven, and the editor shows them when you point at a name.
+
+```sql
+source shops from raw.shops (
+  shop_id int not null description 'Number on the sign of the shop',
+  region  text not null description 'Sales region'
+)
+description 'Shops that are open or were open before'
+grain shop_id;
+
+model shop_counts
+description 'Number of shops in each region'
+description shops 'Includes shops that have closed'
+grain region
+as
+select region, count(*) as shops
+from shops
+group by region;
+```
+
+- In a model, function or query in `with`, write it between the name and `as`, in any order with the contracts. In a source, write it after the columns
+- A column that is passed on without a calculation, such as `region` above, keeps its description. Write it again only if the meaning changes
+- `description` is still available as the name of a column
 
 ## SQL with special rules
 

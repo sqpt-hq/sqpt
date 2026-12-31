@@ -430,7 +430,9 @@ impl Builder<'_> {
                 references: vec![None; params.len()],
             },
             claims: vec![],
+            docs: Docs::default(),
         };
+        let docs = docs(&f.contract.descriptions, &cols)?;
         let query = Query {
             distinct: false,
             items: std::iter::once(body).chain((0..params.len()).map(|c| Expr::Col(0, c))).collect(),
@@ -456,6 +458,7 @@ impl Builder<'_> {
                 explicit: false,
             },
             claims,
+            docs,
         };
         self.fns.defs.insert(
             key.into(),
@@ -564,6 +567,10 @@ impl Builder<'_> {
             }
         }
         let not_null = s.columns.iter().map(|c| c.not_null.is_some()).collect();
+        let mut descriptions = s.descriptions.clone();
+        let inline = s.columns.iter().filter_map(|c| Some((c.name.clone(), c.description.clone()?)));
+        descriptions.columns.splice(0..0, inline);
+        let docs = docs(&descriptions, &cols)?;
         let table = s.table.iter().map(|t| t.raw.clone()).collect();
         Ok(self.push(Rel {
             name: key.into(),
@@ -578,6 +585,7 @@ impl Builder<'_> {
                 references: vec![None; s.columns.len()],
             },
             claims: vec![],
+            docs,
         }))
     }
 
@@ -671,17 +679,20 @@ impl Builder<'_> {
             }
             let (body, cols) = self.body(&c.name.name, &c.body, &ctes)?;
             let claims = self.contract(&c.contract, &cols, &ctes)?;
+            let docs = docs(&c.contract.descriptions, &cols)?;
             let id = self.push(Rel {
                 name: c.name.name.clone(),
                 span: c.name.span,
                 cols,
                 kind: RelKind::Cte { body },
                 claims,
+                docs,
             });
             ctes.push(id);
         }
         let (body, cols) = self.body(key, &m.query.body, &ctes)?;
         let claims = self.contract(&m.contract, &cols, &ctes)?;
+        let docs = docs(&m.contract.descriptions, &cols)?;
         Ok(self.push(Rel {
             name: key.into(),
             span: m.name.span,
@@ -695,6 +706,7 @@ impl Builder<'_> {
                 explicit: m.table.is_some(),
             },
             claims,
+            docs,
         }))
     }
 
@@ -769,6 +781,7 @@ impl Builder<'_> {
                 cols: cols.collect(),
                 kind: RelKind::Part { query },
                 claims: vec![],
+                docs: Docs::default(),
             }));
         }
         Ok((Body::Union { parts, all: b.all }, out))
@@ -1090,6 +1103,19 @@ fn column(n: &ast::Ident, cols: &[Col]) -> Result<usize> {
             cols.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(", ")
         ))
     })
+}
+
+fn docs(d: &ast::Descriptions, cols: &[Col]) -> Result<Docs> {
+    let mut out = Docs {
+        table: d.table.clone(),
+        cols: vec![None; cols.len()],
+    };
+    for (name, text) in &d.columns {
+        if out.cols[column(name, cols)?].replace(text.clone()).is_some() {
+            return Err(Diagnostic::new(name.span, format!("column `{}` has two descriptions", name.name)));
+        }
+    }
+    Ok(out)
 }
 
 fn columns(names: &[ast::Ident], cols: &[Col]) -> Result<Vec<usize>> {
