@@ -362,3 +362,22 @@ fn version() {
         concat!("sqpt ", env!("CARGO_PKG_VERSION"))
     );
 }
+
+/// The SQL examples in docs/syntax.md form one project, and every contract in them is proven or tested
+#[test]
+fn syntax_reference_examples_pass() {
+    let doc = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/syntax.md")).unwrap();
+    // The text between the fences is in the odd positions
+    let blocks: Vec<_> = doc
+        .split("```")
+        .skip(1)
+        .step_by(2)
+        .filter_map(|b| b.strip_prefix("sql\n"))
+        .collect();
+    assert_eq!(blocks.len(), 10);
+    let d = Dir::new("syntax_reference");
+    d.write("a.sqpt", &blocks.concat());
+    let (code, out) = d.run(&["check"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(!out.contains("warning"), "{out}");
+}

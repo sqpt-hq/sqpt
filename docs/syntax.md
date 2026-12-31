@@ -1,0 +1,357 @@
+# Syntax reference
+
+A `.sqpt` file is SQL with a few additions. This page describes the additions. The rest is ordinary `select` statements, with the limits listed in [SQL that is not supported](#sql-that-is-not-supported).
+
+| Syntax | What it is for |
+|---|---|
+| [`source`](#source) | Declare a table in the database and what you know about it |
+| [`model`](#model) | Name a query and its contracts. Creates a view |
+| [`materialized`](#materialized) | Save a model as a table instead |
+| [`grain`](#grain) | Say what one row represents |
+| [`ensures`](#ensures) | A contract that must be proven |
+| [`implies`](#implies) | A contract for some of the rows |
+| [`tested ... because`](#tested) | A contract that is checked on the real data instead of proven |
+| [Contracts in `with`](#contracts-in-with) | Contracts on intermediate results |
+| [`function`](#function) | Name a calculation, with its own contracts |
+
+In the patterns below, `[ ]` marks an optional part and `...` marks a part that can be repeated.
+
+## Files
+
+- A file contains any number of `source`, `model` and `function` definitions, each ending with `;`
+- The order does not matter, and a definition can refer to those in other files. All the files that you pass to one command are read together, so each name must be unique among them
+- sqpt creates the models in the order that their references need. Circular references are an error
+- Names are not case-sensitive. Quoted names such as `"Order"` are not supported
+- Comments are `-- to the end of the line` or `/* ... */`
+
+## `source`
+
+```text
+source name from [[database.]schema.]table (
+  column type [not null] [check (condition)],
+  ...
+)
+grain column, ...;
+```
+
+Declares a table that already exists in the database. Models refer to it by `name`.
+
+```sql
+source orders from raw.orders (
+  order_id     int not null,
+  customer_id  int not null,
+  status       text not null check (status in ('new', 'paid', 'cancelled')),
+  amount       int not null check (amount >= 0),
+  discount     int check (discount >= 0),
+  cancelled_at date
+)
+grain order_id;
+```
+
+- The proofs assume that these declarations are true. `sqpt run` checks them on the real data, and so do the files that `sqpt build` writes to `tests/`
+- List only the columns that you use
+- The types are `int`, `decimal`, `text`, `date` and `bool`. Write `decimal` without precision or scale
+- `check` has the same meaning as in a database: NULL passes. Add `not null` if NULL is not allowed. The condition can use other columns of the same row, and functions
+- `grain` is required. If you do not know what one row represents, write `grain unknown`. Many contracts then cannot be proven
+
+## `model`
+
+```text
+model name [materialized]
+contracts
+as
+query;
+```
+
+Names a query. Each model becomes a view, and other models can read it by name.
+
+```sql
+model customer_sales
+grain customer_id
+ensures customer_id is not null
+ensures total >= 0
+ensures sum(total) = sum(orders.amount)
+as
+select customer_id, sum(amount) as total
+from orders
+group by customer_id;
+```
+
+The contracts are `grain`, `ensures` and `tested`, in any order. `grain` is required, and the others are optional. A contract refers to the columns of the result, not to the columns of the tables that the query reads.
+
+If any contract is unproven, sqpt writes no SQL and does not touch the database.
+
+## `materialized`
+
+Saves the result as a table instead of a view, for example for a slow aggregate. Write it right after the name.
+
+```sql
+model status_sales materialized
+grain status
+ensures sum(total) = sum(orders.amount)
+as
+select status, sum(amount) as total
+from orders
+group by status;
+```
+
+- The whole table is rebuilt each time you run `sqpt run` or the output of `build`. Updating only new rows is not supported
+- Until then, the table keeps the old data. A contract that compares totals with another table, such as `sum(total) = sum(orders.amount)`, holds for the data at the time of the run
+- The proofs are the same as for a view, and other models can use the table in the same way
+
+## `grain`
+
+```text
+grain column, ...
+grain column, ... tested because 'reason'
+```
+
+Says that there is only one row for each combination of these columns. `grain customer_id` means one row per customer.
+
+- It is required for every `source`, `model` and query in `with`. If you leave it out, the error message lists the grains that can be proven
+- In a model, the columns must be in its result
+- The second form checks the grain on the real data instead of proving it. See [`tested`](#tested). A `source` cannot use it, because its declarations are always checked
+
+If a grain cannot be proven, sqpt shows what one row really represents and which `JOIN` multiplied the rows.
+
+## `ensures`
+
+```text
+ensures condition
+ensures condition implies condition
+```
+
+A contract that sqpt must prove. These forms can be proven:
+
+| Form | Example |
+|---|---|
+| Not NULL | `total is not null` |
+| Compare a column with a number, using `=` `<` `<=` `>` `>=` | `total >= 0` |
+| One of a list of values | `label in ('active', 'cancelled')` |
+| Equal to a text, date or bool value | `label = 'active'` |
+| Any of the last three, or NULL | `total is null or total >= 0` |
+| The total is the same as in another table | `sum(total) = sum(orders.amount)` |
+
+```sql
+model order_labels
+grain order_id
+ensures label in ('active', 'cancelled')
+ensures amount >= 0 and amount is not null
+ensures discount is null or discount >= 0
+as
+select
+  order_id,
+  amount,
+  discount,
+  case when status = 'cancelled' then 'cancelled' else 'active' end as label
+from orders;
+```
+
+- You can join forms with `and`. This is the same as writing separate contracts
+- For a range, write two comparisons. `between`, `<>`, and comparisons between two columns cannot be proven. Use [`tested`](#tested) for them
+- For totals, the left side is a column of the result, and the right side is `table.column`, where `table` is a source, a model, or a query in the same `with`. No other aggregate can be used in a contract
+- Possible values for `in` come from `check (column in (...))` in a `source`, integer ranges, and the contracts of upstream models
+
+### NULL in contracts
+
+A condition in a contract means "there is a value, and it satisfies the condition". NULL means "not set" and is different from `0`.
+
+| Contract | Rows with NULL |
+|---|---|
+| `ensures total >= 0` | Violation |
+| `ensures total is null or total >= 0` | Pass ("not set" is allowed) |
+| `ensures status = 'cancelled' implies amount = 0` | Violation if `amount` is NULL. Rows where `status` is NULL are not checked |
+
+This is different from `check` in a `source`, where NULL passes.
+
+## `implies`
+
+`A implies B` means that B must hold in the rows where A is true. Other rows are not checked.
+
+```sql
+model net_sales
+grain order_id
+ensures status = 'cancelled' implies net = 0
+ensures status <> 'cancelled' implies net >= 0
+as
+select
+  order_id,
+  status,
+  case when status = 'cancelled' then 0 else amount end as net
+from orders;
+```
+
+- A can be any condition on the columns of the result. B must be one of the forms in [`ensures`](#ensures), except totals
+- `implies` cannot be chained. Write separate contracts
+- It is proven by following the branches of `case` and `coalesce`
+
+## `tested`
+
+```text
+tested condition because 'reason'
+tested condition implies condition because 'reason'
+grain column, ... tested because 'reason'
+```
+
+Use this when a contract is true but sqpt cannot prove it, for example because it depends on a rule of another system. sqpt does not prove it. `sqpt run` checks it on the real data after creating the models, and undoes everything if it does not hold.
+
+```sql
+model discounts
+grain order_id
+tested discount <= amount because 'the shop system limits discounts to the amount'
+as
+select order_id, amount, discount
+from orders
+where discount is not null;
+```
+
+- The reason is required
+- The condition can be any condition on the columns of one row, including comparisons between columns. It can also be the form for totals
+- It holds only for the data at the time of the check, while a proven contract holds for any data that matches the `source` declarations
+- A contract that is proven using a `tested` contract is shown as `conditional`
+- `--strict` makes sqpt fail if there is any `tested` contract
+
+## Contracts in `with`
+
+```text
+with name
+contracts
+as (
+  select ...
+),
+...
+```
+
+Each query in `with` has contracts too, written between its name and `as`. `grain` is required.
+
+```sql
+model customer_paid_sales
+grain customer_id
+ensures total >= 0
+as
+with paid_orders
+grain order_id
+ensures amount >= 0
+as (
+  select order_id, customer_id, amount
+  from orders
+  where status = 'paid'
+)
+select customer_id, sum(amount) as total
+from paid_orders
+group by customer_id;
+```
+
+## `function`
+
+```text
+function name(parameter type, ...) returns type
+[contracts]
+as
+expression;
+```
+
+Names a calculation that you use in several places.
+
+```sql
+function net_amount(amount int, cancelled_at date) returns int
+ensures cancelled_at is not null implies result = 0
+as
+case when cancelled_at is not null then 0 else amount end;
+
+model order_net_amounts
+grain order_id
+ensures net >= 0
+as
+select order_id, net_amount(amount, cancelled_at) as net
+from orders;
+```
+
+- In its contracts, `result` is the result of the function. You can also use the parameters
+- The contract is proven where the function is defined, for all arguments including NULL. Parameters cannot have `not null` or `check`, so write `ensures condition implies result ...` instead
+- Where the function is used, its expression is expanded before proving. sqpt can therefore also prove properties that the function's contract does not mention, such as `net >= 0` above
+- The expression is expanded in the output SQL too, so no function is created in the database
+- A function calculates a single value. `select`, aggregates, recursion, `grain` and `tested` are not allowed
+- `float`, the type of divisions and `avg`, can be used here in addition to the types of a `source`
+
+## SQL with special rules
+
+These are written as in ordinary SQL, but sqpt treats them in a special way.
+
+### Gaps in `case`
+
+If a `case` has no `else` and some rows may match none of its conditions, sqpt warns you even when there is no contract. The exit code does not change. Write `else null` if you want NULL. A `case` with a fallback such as `else 'other'` is not treated as having a gap.
+
+Example: `sqpt check examples/status`
+
+### Keeping only the latest row
+
+If you number rows with `row_number()` and keep only number 1, sqpt can prove a grain such as "one row per customer".
+
+```sql
+model latest_orders
+grain customer_id
+as
+with numbered
+grain order_id
+as (
+  select order_id, customer_id, amount,
+    row_number() over (partition by customer_id order by order_id desc) as n
+  from orders
+)
+select customer_id, order_id, amount
+from numbered
+where n = 1;
+```
+
+- sqpt warns you if the order may have ties, because it is then undefined which row is kept and the result can change between runs. The exit code does not change
+- NULLs come last, even with `desc`. Write `nulls first` to put them first. The output SQL always states the position, so that dialects do not differ
+- `row_number()` is only allowed as a column of a SELECT
+
+Example: `sqpt check examples/latest`
+
+### Combining tables (`union all`)
+
+You can combine rows from several tables, such as store orders and online orders.
+
+```sql
+source store_orders from raw.store_orders (
+  order_id int not null,
+  amount   int not null
+)
+grain order_id;
+
+model all_orders
+grain channel, order_id
+ensures channel in ('online', 'store')
+as
+select 'online' as channel, order_id, amount, discount from orders
+union all
+select 'store' as channel, order_id, amount, null as discount from store_orders;
+```
+
+- A grain is proven only when rows from different SELECTs cannot overlap. Add a column with a different constant in each SELECT, or use `where` conditions that keep the values apart
+- Contracts on individual rows are proven by checking that they hold in every SELECT
+- Columns are matched by position, so different names are an error. This catches columns written in the wrong order
+- If only one side has a column, write `null as column_name` on the other side
+- `union`, which removes duplicates, is also supported. Contracts on the total of a combined result are not
+
+Example: `sqpt check examples/union`
+
+## SQL that is not supported
+
+| Not supported | Write this instead |
+|---|---|
+| `select *` | The column names |
+| A calculated column without a name | `calculation as name` |
+| Subqueries, and `with` inside `with` | Another query in the same `with` |
+| `schema.table` in `from` | A [`source`](#source), and its name |
+| `right join`, `full join` | `left join` |
+| `natural join`, `using`, joining with a comma | `join ... on` |
+| `group by 1`, `group by all` | The column names |
+| `order by`, `limit` in a query | Nothing. The rows of a model have no order |
+| Window functions other than `row_number()`, `qualify` | For the latest row, [`row_number()`](#keeping-only-the-latest-row) |
+| `distinct on` | [`row_number()`](#keeping-only-the-latest-row) |
+| `intersect`, `except`, `like`, `filter`, `with recursive`, `cast`, `\|\|`, `%` | No direct replacement |
+
+The available functions are `sum`, `count`, `min`, `max`, `avg`, `coalesce`, `row_number`, and your own.
