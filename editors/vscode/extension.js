@@ -21,7 +21,7 @@ async function start() {
   } catch (e) {
     client = undefined;
     vscode.window.showErrorMessage(
-      `sqpt を起動できません（${command}）。設定の sqpt.path を確認してください: ${e.message ?? e}`,
+      `Cannot start sqpt (${command}). Check the sqpt.path setting: ${e.message ?? e}`,
     );
   }
 }

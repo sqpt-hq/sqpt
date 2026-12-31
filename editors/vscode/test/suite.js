@@ -9,7 +9,7 @@ async function until(what, get) {
     if (v) return v;
     await new Promise((r) => setTimeout(r, 100));
   }
-  throw new Error(`時間切れ: ${what}`);
+  throw new Error(`timed out: ${what}`);
 }
 
 async function test() {
@@ -19,7 +19,7 @@ async function test() {
   const editor = await vscode.window.showTextDocument(doc);
   assert.equal(doc.languageId, "sqpt");
 
-  const shown = await until("診断", () => {
+  const shown = await until("diagnostics", () => {
     const d = vscode.languages.getDiagnostics(uri);
     return d.length && d;
   });
@@ -42,18 +42,18 @@ async function test() {
   const text = doc.getText().slice(0, start).replace(", p.paid", "") + ";\n";
   const all = new vscode.Range(doc.positionAt(0), doc.positionAt(doc.getText().length));
   await editor.edit((b) => b.replace(all, text));
-  await until("診断が消える", () => vscode.languages.getDiagnostics(uri).length === 0);
+  await until("diagnostics to disappear", () => vscode.languages.getDiagnostics(uri).length === 0);
   await vscode.commands.executeCommand("sqpt.restart");
-  await until("起動し直した後の診断", () => vscode.languages.getDiagnostics(other).length === 3);
+  await until("diagnostics after a restart", () => vscode.languages.getDiagnostics(other).length === 3);
   await vscode.commands.executeCommand("workbench.action.revertAndCloseActiveEditor");
 }
 
 exports.run = async () => {
-  let result = "合格";
+  let result = "passed";
   try {
     await test();
   } catch (e) {
-    result = `失敗: ${e.stack}`;
+    result = `failed: ${e.stack}`;
   }
   fs.writeFileSync(process.env.SQPT_TEST_RESULT, result);
 };

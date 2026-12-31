@@ -8,13 +8,13 @@ grain order_id;
 -- 契約に書いた列は、漏れるとエラーになる
 model order_labels
 grain order_id
-ensures label in ('有効', '取消')
+ensures label in ('active', 'cancelled')
 as
 select
   order_id,
   case
-    when status in ('new', 'paid') then '有効'
-    when status = 'cancelled' then '取消'
+    when status in ('new', 'paid') then 'active'
+    when status = 'cancelled' then 'cancelled'
   end as label
 from orders;
 

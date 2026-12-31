@@ -42,26 +42,29 @@ struct Args {
 
 fn usage() -> String {
     format!(
-        "使い方:
-  {NAME} check [オプション] [パス...]  契約を証明する
-  {NAME} build [オプション] [パス...]  すべて証明できたら SQL を出力する
-  {NAME} run --database FILE [オプション] [パス...]
-                                      すべて証明できたら、データが source の宣言と合うことを確かめ、ビューやテーブルを作る
-  {NAME} show --database FILE [オプション] モデル [パス...]
-                                      同じことを確かめ、モデルの結果を表示する（データベースは変えない）
-  {NAME} lsp                          エディタ用のサーバーを標準入出力で動かす
+        "Usage:
+  {NAME} check [options] [path...]  prove the contracts
+  {NAME} build [options] [path...]  write SQL if every contract is proven
+  {NAME} run --database FILE [options] [path...]
+                                    if every contract is proven, check that the data matches
+                                    the source declarations, and create the views and tables
+  {NAME} show --database FILE [options] MODEL [path...]
+                                    do the same checks and show the result of a model
+                                    (does not change the database)
+  {NAME} lsp                          run the editor server on standard input and output
 
-パスには .{EXTENSION} ファイルかディレクトリを指定する（省略時は今のディレクトリ）
-  --database FILE DuckDB のファイル（run と show だけ。必須）
-  --strict        `tested` の契約が1件でもあれば失敗にする
-  --dialect NAME  SQL の方言: {}（省略時は {}）
-                  check では `all` も使え、方言ごとの違いを比べる
-  --schema NAME   ビューやテーブルを作るスキーマ（BigQuery ではデータセット。build に必須）
-  --out DIR       出力先（build だけ。省略時は {NAME}-out）
+Each path is a .{EXTENSION} file or a directory (default: the current directory)
+  --database FILE the DuckDB file (run and show only, required)
+  --strict        fail if there is any `tested` contract
+  --dialect NAME  SQL dialect: {} (default: {})
+                  check also accepts `all`, which compares the dialects
+  --schema NAME   schema for the views and tables (a dataset on BigQuery, where build requires it)
+  --out DIR       output directory (build only, default: {NAME}-out)
 
-`run` と `show` には `duckdb` コマンドが必要で、今は DuckDB だけに対応している
+`run` and `show` need the `duckdb` command, and currently support only DuckDB
 
-終了コード: 0 成功 / 1 未証明、またはデータが宣言や契約と合わない / 2 構文・型・データベースなどのエラー",
+Exit codes: 0 success / 1 a contract is unproven, or the data does not match a declaration or contract /
+            2 an error in syntax, types, the database and so on",
         dialect_names(),
         dialect::ALL[0].name()
     )
@@ -104,33 +107,33 @@ fn parse_args() -> Result<Args, String> {
             Some("--dialect") => {
                 let name = it.next().and_then(|s| s.into_string().ok()).unwrap_or_default();
                 a.dialects = match dialect::find(&name) {
-                    Some(d) if executes && d.name() != "duckdb" => return Err(format!("`{command}` は、今は duckdb だけに対応しています")),
+                    Some(d) if executes && d.name() != "duckdb" => return Err(format!("`{command}` currently supports only duckdb")),
                     Some(d) => vec![d],
                     None if name == "all" && command == "check" => dialect::ALL.to_vec(),
-                    None if name == "all" => return Err("`--dialect all` は check だけで使えます".into()),
-                    None => return Err(format!("方言 `{name}` はありません。使える方言: {}", dialect_names())),
+                    None if name == "all" => return Err("`--dialect all` works only with check".into()),
+                    None => return Err(format!("there is no dialect `{name}`. Available dialects: {}", dialect_names())),
                 };
             }
             Some("--schema") if command != "show" => {
                 let name = it.next().and_then(|s| s.into_string().ok()).unwrap_or_default();
                 if !valid_schema(&name) {
-                    return Err(format!("--schema の `{name}` は、スキーマの名前として使えません"));
+                    return Err(format!("--schema: `{name}` cannot be used as a schema name"));
                 }
                 a.schema = Some(name);
             }
-            Some("--out") if build => a.out = it.next().ok_or("--out には出力先が必要です")?.into(),
-            Some("--database") if executes => database = Some(it.next().ok_or("--database にはファイルが必要です")?.into()),
-            Some(o) if o.starts_with('-') => return Err(format!("オプション `{o}` はありません\n\n{}", usage())),
+            Some("--out") if build => a.out = it.next().ok_or("--out needs a directory")?.into(),
+            Some("--database") if executes => database = Some(it.next().ok_or("--database needs a file")?.into()),
+            Some(o) if o.starts_with('-') => return Err(format!("there is no option `{o}`\n\n{}", usage())),
             _ => a.paths.push(s.into()),
         }
     }
     if executes {
-        a.database = database.ok_or(format!("{command} には、--database で DuckDB のファイルを指定してください"))?;
+        a.database = database.ok_or(format!("{command} needs a DuckDB file. Give it with --database"))?;
     }
     a.mode = match command.as_str() {
         "build" => Mode::Build,
         "run" => Mode::Run,
-        "show" if a.paths.is_empty() => return Err("show には、表示するモデルの名前が必要です".into()),
+        "show" if a.paths.is_empty() => return Err("show needs the name of a model".into()),
         "show" => Mode::Show(a.paths.remove(0).display().to_string()),
         _ => Mode::Check,
     };
@@ -154,20 +157,20 @@ fn main() -> ExitCode {
     // 式をたどる処理は再帰なので、深い式でもあふれない大きさにする
     let code = std::thread::scope(|s| {
         let thread = std::thread::Builder::new().stack_size(STACK);
-        thread.spawn_scoped(s, || run(&args)).expect("スレッドを作る").join()
+        thread.spawn_scoped(s, || run(&args)).expect("spawn a thread").join()
     });
     // 内部エラーのときも、下で古い SQL を消す
     let code = code.unwrap_or(ERROR);
     if args.mode == Mode::Build && code != 0 {
         // 古い SQL が実行されるのを防ぐ
         match clean(&args.out) {
-            Ok(0) => eprintln!("SQL は出力していません"),
+            Ok(0) => eprintln!("no SQL was written"),
             Ok(n) => eprintln!(
-                "SQL は出力していません。以前に生成した {n} ファイルを {} から消しました",
+                "no SQL was written. Removed {n} previously generated files from {}",
                 args.out.display()
             ),
             Err(e) => {
-                eprintln!("以前に生成した SQL を消せませんでした。古い SQL が残っています: {e}");
+                eprintln!("cannot remove the previously generated SQL. Old SQL files remain: {e}");
                 return ExitCode::from(ERROR);
             }
         }
@@ -179,7 +182,7 @@ fn run(args: &Args) -> u8 {
     let files = match load(&args.paths) {
         Ok(f) => f,
         Err(e) => {
-            eprintln!("エラー: {e}");
+            eprintln!("error: {e}");
             return ERROR;
         }
     };
@@ -187,9 +190,9 @@ fn run(args: &Args) -> u8 {
         Ok(p) => p,
         Err(errors) => {
             for d in &errors {
-                eprintln!("{}", render::diagnostic("エラー", &files, d));
+                eprintln!("{}", render::diagnostic("error", &files, d));
             }
-            eprintln!("エラー {} 件", errors.len());
+            eprintln!("errors: {}", errors.len());
             return ERROR;
         }
     };
@@ -197,7 +200,7 @@ fn run(args: &Args) -> u8 {
         && find_model(&program, name).is_none()
     {
         let models: Vec<_> = exec::models(&program).map(|r| program.rels[r].name.as_str()).collect();
-        eprintln!("エラー: モデル `{name}` はありません。あるモデル: {}", models.join(", "));
+        eprintln!("error: there is no model `{name}`. Available models: {}", models.join(", "));
         return ERROR;
     }
     let proof = prove::prove(&program);
@@ -205,10 +208,10 @@ fn run(args: &Args) -> u8 {
         for (r, candidates) in &proof.missing_grain {
             eprintln!(
                 "{}",
-                render::diagnostic("エラー", &files, &report::missing_grain(&program, *r, candidates))
+                render::diagnostic("error", &files, &report::missing_grain(&program, *r, candidates))
             );
         }
-        eprintln!("エラー {} 件", proof.missing_grain.len());
+        eprintln!("errors: {}", proof.missing_grain.len());
         return ERROR;
     }
     let schema = args.schema.as_deref();
@@ -217,21 +220,18 @@ fn run(args: &Args) -> u8 {
         errors.sort_by_key(|d| (d.span.file, d.span.start));
         if !errors.is_empty() {
             for d in &errors {
-                eprintln!("{}", render::diagnostic("エラー", &files, d));
+                eprintln!("{}", render::diagnostic("error", &files, d));
             }
-            eprintln!("エラー {} 件", errors.len());
+            eprintln!("errors: {}", errors.len());
             return ERROR;
         }
         if args.mode == Mode::Build && d.requires_schema() && schema.is_none() {
-            eprintln!(
-                "エラー: {} では、ビューやテーブルを作る場所を --schema で指定してください",
-                d.name()
-            );
+            eprintln!("error: {} needs --schema, to know where to create the views and tables", d.name());
             return ERROR;
         }
         let summary = report::print(&report::units(&program, d), d, &files, !matches!(args.mode, Mode::Show(_)));
         for w in dialect::warnings(&program, d) {
-            eprintln!("{}", render::diagnostic("警告", &files, &w));
+            eprintln!("{}", render::diagnostic("warning", &files, &w));
         }
         if summary.unproven > 0 {
             return UNPROVEN;
@@ -263,7 +263,7 @@ fn run(args: &Args) -> u8 {
         Mode::Check => return 0,
         Mode::Run => return exec::run(&sql, &args.database, &files),
         Mode::Show(name) => {
-            let model = find_model(&program, name).expect("上で確かめた");
+            let model = find_model(&program, name).expect("checked above");
             return exec::show(&program, sql.d, model, &args.database, &files);
         }
         Mode::Build => {}
@@ -271,20 +271,17 @@ fn run(args: &Args) -> u8 {
     let (models, tests) = match write_sql(&sql, &args.out) {
         Ok(n) => n,
         Err(e) => {
-            eprintln!("エラー: SQL を出力できませんでした: {e}");
+            eprintln!("error: cannot write the SQL: {e}");
             return ERROR;
         }
     };
-    println!(
-        "{} に SQL を出力しました（モデル {models} 件、テスト {tests} 件）",
-        args.out.display()
-    );
+    println!("wrote SQL to {} (models: {models}, tests: {tests})", args.out.display());
     if sql.d.name() == "duckdb" {
         eprintln!("{}", duckdb::optimizer_note());
     }
     if !sql.d.verified() {
         eprintln!(
-            "注意: {} 向けの出力は公式文書をもとに作ったもので、実際のデータベースではまだ動かしていません",
+            "note: the output for {} is based on its documentation and has not been run on a real database yet",
             sql.d.name()
         );
     }
@@ -296,7 +293,7 @@ fn find_model(p: &Program, name: &str) -> Option<RelId> {
 }
 
 fn strict_failure(tested: usize) -> u8 {
-    eprintln!("--strict: 証明されていない（tested の）契約が {tested} 件あるので失敗にします");
+    eprintln!("--strict: failing because {tested} contracts are `tested`, not proven");
     UNPROVEN
 }
 
@@ -325,7 +322,7 @@ fn load(paths: &[PathBuf]) -> Result<Vec<SourceFile>, String> {
     let mut seen = std::collections::HashSet::new();
     found.retain(|p| seen.insert(fs::canonicalize(p).unwrap_or_else(|_| p.clone())));
     if found.is_empty() {
-        return Err(format!(".{EXTENSION} ファイルが見つかりません"));
+        return Err(format!("no .{EXTENSION} files found"));
     }
     found
         .into_iter()
@@ -407,7 +404,10 @@ fn write_sql(sql: &Emitter, out: &Path) -> std::io::Result<(usize, usize)> {
                     write(
                         "tests",
                         format!("source_{}__{}.sql", rel.name, t.name),
-                        format!("-- 証明の前提: source {} の {}\n-- 0行なら合格\n{};\n", rel.name, t.text, t.sql),
+                        format!(
+                            "-- assumed by the proofs: source {}: {}\n-- passes if it returns 0 rows\n{};\n",
+                            rel.name, t.text, t.sql
+                        ),
                     )?;
                 }
             }
@@ -421,7 +421,7 @@ fn write_sql(sql: &Emitter, out: &Path) -> std::io::Result<(usize, usize)> {
                     write(
                         "tests",
                         format!("model_{}__{}.sql", t.owner, t.number),
-                        format!("-- {}: {}\n-- 0行なら合格\n{};\n", t.owner, t.text, t.sql),
+                        format!("-- {}: {}\n-- passes if it returns 0 rows\n{};\n", t.owner, t.text, t.sql),
                     )?;
                 }
             }

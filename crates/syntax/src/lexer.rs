@@ -36,9 +36,9 @@ pub fn lex(file: usize, src: &str) -> Result<Vec<Token>> {
         if rest.starts_with("/*") {
             let end = rest
                 .find("*/")
-                .ok_or_else(|| Diagnostic::new(span(i, i + 2), "コメントが閉じられていません"))?;
+                .ok_or_else(|| Diagnostic::new(span(i, i + 2), "this comment is not closed"))?;
             if rest[2..end].contains("/*") {
-                return Err(Diagnostic::new(span(i, i + 2), "入れ子のコメントには対応していません"));
+                return Err(Diagnostic::new(span(i, i + 2), "nested comments are not supported"));
             }
             i += end + 2;
             continue;
@@ -53,14 +53,14 @@ pub fn lex(file: usize, src: &str) -> Result<Vec<Token>> {
             if rest[len..].starts_with('.') {
                 let frac = digits(&rest[len + 1..]);
                 if frac == 0 {
-                    return Err(Diagnostic::new(span(i, i + len + 1), "小数点の後に数字がありません"));
+                    return Err(Diagnostic::new(span(i, i + len + 1), "there are no digits after the decimal point"));
                 }
                 len += 1 + frac;
             }
             if rest[len..].starts_with(|c: char| c.is_alphanumeric() || c == '_' || c == '.') {
                 return Err(Diagnostic::new(
                     span(i, i + len + 1),
-                    "数値の書き方が正しくないか、対応していない形式です",
+                    "this number is malformed or in an unsupported format",
                 ));
             }
             i += len;
@@ -78,9 +78,9 @@ pub fn lex(file: usize, src: &str) -> Result<Vec<Token>> {
                         i += k + 1;
                         break;
                     }
-                    Some((_, '\0')) => return Err(Diagnostic::new(span(start, start + 1), "文字列に NUL は使えません")),
+                    Some((_, '\0')) => return Err(Diagnostic::new(span(start, start + 1), "a string cannot contain NUL")),
                     Some((_, c)) => s.push(c),
-                    None => return Err(Diagnostic::new(span(start, start + 1), "文字列が閉じられていません")),
+                    None => return Err(Diagnostic::new(span(start, start + 1), "this string is not closed")),
                 }
             }
             Tok::Str(s)
@@ -89,9 +89,9 @@ pub fn lex(file: usize, src: &str) -> Result<Vec<Token>> {
             Tok::Sym(if *s == "!=" { "<>" } else { s })
         } else {
             let msg = match c {
-                '"' | '`' | '[' => "引用符で囲んだ名前には対応していません".to_string(),
-                '{' => "テンプレート（Jinja など）には対応していません。他の表は source / model の名前で参照します".to_string(),
-                _ => format!("対応していない文字 `{c}` です"),
+                '"' | '`' | '[' => "quoted names are not supported".to_string(),
+                '{' => "templates such as Jinja are not supported. Refer to other tables by their source / model name".to_string(),
+                _ => format!("unsupported character `{c}`"),
             };
             return Err(Diagnostic::new(span(i, i + c.len_utf8()), msg));
         };

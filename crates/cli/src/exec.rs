@@ -35,13 +35,13 @@ impl From<String> for Failure {
 fn exit_code(r: Result<(), Failure>, unchanged: &str) -> u8 {
     let code = match r {
         Err(Failure::Commit(e)) => {
-            eprintln!("エラー: 変更を確定できたかわかりません。ビューとテーブルを確かめてください\n{e}");
+            eprintln!("error: cannot tell whether the changes were committed. Check the views and tables\n{e}");
             return ERROR;
         }
         Ok(()) => return 0,
         Err(Failure::Violated) => UNPROVEN,
         Err(Failure::Error(e)) => {
-            eprintln!("エラー: {e}");
+            eprintln!("error: {e}");
             ERROR
         }
     };
@@ -51,7 +51,7 @@ fn exit_code(r: Result<(), Failure>, unchanged: &str) -> u8 {
 
 /// ビューとテーブルを作る。途中で失敗したら、何も変えない
 pub fn run(sql: &Emitter, database: &Path, files: &[SourceFile]) -> u8 {
-    exit_code(create(sql, database, files), "データベースは変えていません")
+    exit_code(create(sql, database, files), "the database was not changed")
 }
 
 /// モデルの結果を表示する。データベースは読み取り専用で開く
@@ -62,7 +62,7 @@ pub fn show(p: &Program, d: &dyn Dialect, model: RelId, database: &Path, files: 
         d,
         schema: Some("temp"),
     };
-    exit_code(show_rows(&sql, model, database, files), "結果は表示していません")
+    exit_code(show_rows(&sql, model, database, files), "no result is shown")
 }
 
 pub fn models(p: &Program) -> impl Iterator<Item = RelId> {
@@ -78,7 +78,7 @@ fn create(sql: &Emitter, database: &Path, files: &[SourceFile]) -> Result<(), Fa
     check_sources(&mut db, sql, &sources, files)?;
     for r in models(p) {
         let (kind, name) = (kind(p, r), sql.physical(r));
-        let failed = |e| format!("{} {name} を作れません\n{e}", label(kind));
+        let failed = |e| format!("cannot create {} {name}\n{e}", label(kind));
         // ビューとテーブルの間は、置き換えでは変えられない
         for old in existing(&mut db, sql, r)?.iter().filter(|old| *old != kind) {
             db.query(&format!("drop {old} {name}")).map_err(failed)?;
@@ -91,13 +91,13 @@ fn create(sql: &Emitter, database: &Path, files: &[SourceFile]) -> Result<(), Fa
     for r in models(p) {
         for t in sql.claim_tests(r) {
             tests += 1;
-            let rows = violations(&mut db, &t.sql).map_err(|e| format!("{} の契約 `{}` を確かめられません\n{e}", t.owner, t.text))?;
+            let rows = violations(&mut db, &t.sql).map_err(|e| format!("{}: cannot check the contract `{}`\n{e}", t.owner, t.text))?;
             if !rows.is_empty() {
                 violated = true;
                 report(
                     files,
                     t.span,
-                    &format!("{} のデータが、契約 `{}` を満たしません", t.owner, t.text),
+                    &format!("the data in {} does not satisfy the contract `{}`", t.owner, t.text),
                     &rows,
                 );
             }
@@ -108,9 +108,9 @@ fn create(sql: &Emitter, database: &Path, files: &[SourceFile]) -> Result<(), Fa
     }
     db.query("commit").map_err(Failure::Commit)?;
     if tests > 0 {
-        println!("`tested` の契約 {tests} 件が、実際のデータで成り立ちます");
+        println!("`tested` contracts that hold on the real data: {tests}");
     }
-    println!("{} に次を作りました", database.display());
+    println!("created in {}:", database.display());
     for r in models(p) {
         println!("  {} {}", label(kind(p, r)), sql.physical(r));
     }
@@ -124,7 +124,7 @@ fn kind(p: &Program, r: RelId) -> &'static str {
 }
 
 fn label(kind: &str) -> &'static str {
-    if kind == "table" { "テーブル" } else { "ビュー" }
+    if kind == "table" { "table" } else { "view" }
 }
 
 fn show_rows(sql: &Emitter, model: RelId, database: &Path, files: &[SourceFile]) -> Result<(), Failure> {
@@ -136,7 +136,7 @@ fn show_rows(sql: &Emitter, model: RelId, database: &Path, files: &[SourceFile])
     let sources: Vec<RelId> = upstream.iter().copied().filter(|r| p.rels[*r].is_source()).collect();
     check_sources(&mut db, sql, &sources, files)?;
     let name = &p.rels[model].name;
-    let failed = |e| format!("{name} を計算できません\n{e}");
+    let failed = |e| format!("cannot calculate {name}\n{e}");
     for r in models(p).filter(|r| upstream.contains(r)) {
         db.query(&format!("create temp view {} as\n{}", sql.physical(r), sql.model_sql(r)))
             .map_err(failed)?;
@@ -147,7 +147,7 @@ fn show_rows(sql: &Emitter, model: RelId, database: &Path, files: &[SourceFile])
     let header: Vec<_> = p.rels[model].cols.iter().map(|c| c.name.as_str()).collect();
     println!("{name}\n{}", render::table(&header, &cells(&rows)));
     if more {
-        println!("  先頭の {ROWS} 行だけを表示しています");
+        println!("  only the first {ROWS} rows are shown");
     }
     Ok(())
 }
@@ -164,7 +164,8 @@ fn check_sources(db: &mut Session, sql: &Emitter, sources: &[RelId], files: &[So
                 break;
             }
             n += 1;
-            let rows = violations(db, &t.sql).map_err(|e| format!("source {} の宣言 `{}` を確かめられません\n{e}", rel.name, t.text))?;
+            let rows =
+                violations(db, &t.sql).map_err(|e| format!("source {}: cannot check the declaration `{}`\n{e}", rel.name, t.text))?;
             if !rows.is_empty() {
                 violated = true;
                 types_ok &= !t.is_type;
@@ -172,7 +173,7 @@ fn check_sources(db: &mut Session, sql: &Emitter, sources: &[RelId], files: &[So
                     files,
                     rel.span,
                     &format!(
-                        "{} のデータが、source {} の宣言 `{}` と合いません",
+                        "the data in {} does not match the declaration in source {}: `{}`",
                         sql.physical(r),
                         rel.name,
                         t.text
@@ -185,7 +186,7 @@ fn check_sources(db: &mut Session, sql: &Emitter, sources: &[RelId], files: &[So
     if violated {
         return Err(Failure::Violated);
     }
-    println!("source の宣言 {n} 件が、実際のデータと合っています");
+    println!("`source` declarations that match the real data: {n}");
     Ok(())
 }
 
@@ -218,12 +219,16 @@ fn cells(rows: &[Row]) -> Vec<Vec<String>> {
 
 fn report(files: &[SourceFile], span: Span, message: &str, rows: &[Row]) {
     let mut d = Diagnostic::new(span, message);
-    d.notes = vec!["合わない行の例を下に示します".into()];
+    d.notes = vec!["examples of rows that do not match are shown below".into()];
     let shown = &rows[..rows.len().min(EXAMPLES)];
     let header: Vec<_> = rows[0].keys().map(String::as_str).collect();
-    eprintln!("{}{}", render::diagnostic("誤り", files, &d), render::table(&header, &cells(shown)));
+    eprintln!(
+        "{}{}",
+        render::diagnostic("violated", files, &d),
+        render::table(&header, &cells(shown))
+    );
     if rows.len() > EXAMPLES {
-        eprintln!("  ほかにもあります");
+        eprintln!("  there are more");
     }
     eprintln!();
 }
@@ -252,7 +257,7 @@ fn existing(db: &mut Session, sql: &Emitter, r: RelId) -> Result<Vec<String>, St
     let kind = |row: &Row| row["kind"].as_str().unwrap_or_default().to_string();
     if let Some(other) = found.iter().find(|row| row["comment"].as_str() != Some(&mark())) {
         return Err(format!(
-            "{} {} がすでにあり、{NAME} run が作ったものではないので、上書きしません。置き換えてよければ、先に削除してください",
+            "{} {} already exists and was not created by {NAME} run, so it is not replaced. If you want to replace it, drop it first",
             label(&kind(other)),
             sql.physical(r)
         ));
@@ -268,11 +273,11 @@ fn same_name(p: &Program, schema: Option<&str>) -> Result<(), String> {
     };
     for rel in &p.rels {
         let RelKind::Source { table, .. } = &rel.kind else { continue };
-        let (name, parents) = table.split_last().expect("表の名前");
+        let (name, parents) = table.split_last().expect("a table name");
         let source = place(parents.last().map(String::as_str), name);
         if let Some(m) = models(p).find(|m| place(schema, &p.rels[*m].name) == source) {
             return Err(format!(
-                "モデル {} の出力先が、source {} の表 {} と同じ名前になります。どちらかの名前を変えるか、--schema で別のスキーマを指定してください",
+                "the output of model {} would have the same name as the table of source {}, {}. Rename one of them, or choose another schema with --schema",
                 p.rels[m].name,
                 rel.name,
                 table.join(".")

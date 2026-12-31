@@ -102,7 +102,7 @@ fn compare(a: &Value, b: &Value) -> Option<Ordering> {
         (Value::Float(_), _) | (_, Value::Float(_)) => f(a).partial_cmp(&f(b)),
         (Value::Text(a), Value::Text(b)) | (Value::Date(a), Value::Date(b)) => Some(a.cmp(b)),
         (Value::Bool(a), Value::Bool(b)) => Some(a.cmp(b)),
-        _ => unreachable!("型検査済み"),
+        _ => unreachable!("types are already checked"),
     }
 }
 
@@ -234,9 +234,9 @@ fn eval(e: &Expr, env: &Env) -> R<Value> {
             }
             els.as_ref().map_or(Ok(Value::Null), |x| ev(x))?
         }
-        Expr::RowNumber { .. } => unreachable!("出力の列の一番外側だけ。`run` が計算する"),
+        Expr::RowNumber { .. } => unreachable!("only at the top of an output column, which `run` calculates"),
         Expr::Agg(f, distinct, arg) => {
-            let rows = env.group.expect("集計関数は集計クエリの中だけ");
+            let rows = env.group.expect("aggregates appear only in aggregate queries");
             let Some(arg) = arg else {
                 return Ok(Value::Num(Dec::int(rows.len() as i64)));
             };
@@ -330,7 +330,7 @@ fn run(p: &Program, db: &Db, q: &Query, rounding: Rounding) -> R<Vec<Row>> {
     let nulls: Vec<Row> = q.tables.iter().map(|t| vec![Value::Null; p.rels[t.rel].cols.len()]).collect();
     let mut rows: Vec<Vec<&Row>> = vec![vec![]];
     for (i, t) in q.tables.iter().enumerate() {
-        let right = db[t.rel].as_ref().expect("依存順に計算する");
+        let right = db[t.rel].as_ref().expect("calculated in dependency order");
         let mut next = vec![];
         for l in &rows {
             let mut matched = false;
@@ -462,7 +462,7 @@ pub fn compute(p: &Program, db: &mut Db, rels: &[RelId], rounding: Rounding) -> 
         } else if let Some((parts, all)) = p.rels[*r].union() {
             let mut rows: Vec<Row> = parts
                 .iter()
-                .flat_map(|x| db[*x].as_ref().expect("依存順に計算する"))
+                .flat_map(|x| db[*x].as_ref().expect("calculated in dependency order"))
                 .cloned()
                 .collect();
             if !all {
@@ -480,7 +480,7 @@ pub fn compute(p: &Program, db: &mut Db, rels: &[RelId], rounding: Rounding) -> 
 
 /// 列の合計。NULL でない値がなければ NULL
 pub fn total(db: &Db, r: RelId, c: usize) -> R<Value> {
-    let rows = db[r].as_ref().expect("計算済み");
+    let rows = db[r].as_ref().expect("already calculated");
     rows.iter()
         .map(|r| r[c].clone())
         .filter(|v| *v != Value::Null)
@@ -491,7 +491,7 @@ pub fn total(db: &Db, r: RelId, c: usize) -> R<Value> {
 
 /// source の check に違反する行がないか。CHECK 制約と同じく、NULL は合格
 pub fn check_holds(db: &Db, r: RelId, check: &Expr) -> R<bool> {
-    for row in db[r].as_ref().expect("計算済み") {
+    for row in db[r].as_ref().expect("already calculated") {
         if as_bool(eval(
             check,
             &Env {
@@ -529,7 +529,7 @@ pub fn compare_constants(op: BinOp, a: &Expr, b: &Expr) -> Option<bool> {
 
 /// 契約がこのデータで成り立つか
 pub fn holds(db: &Db, r: RelId, kind: &ClaimKind) -> R<bool> {
-    let rows = db[r].as_ref().expect("計算済み");
+    let rows = db[r].as_ref().expect("already calculated");
     Ok(match kind {
         ClaimKind::Grain(g) => {
             let mut seen = HashSet::new();
@@ -537,7 +537,7 @@ pub fn holds(db: &Db, r: RelId, kind: &ClaimKind) -> R<bool> {
         }
         ClaimKind::SumEq(c, t, j) => total(db, r, *c)? == total(db, *t, *j)?,
         _ => {
-            let cond = kind.row_condition().expect("1行ごとの契約");
+            let cond = kind.row_condition().expect("a contract on single rows");
             for r in rows {
                 let is_true = |e: &Expr| {
                     Ok(as_bool(eval(

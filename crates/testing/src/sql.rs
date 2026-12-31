@@ -63,7 +63,7 @@ pub fn insert_rows(e: &Emitter, db: &Db) -> String {
         Value::Text(s) => e.d.string(s),
         Value::Date(s) => format!("date '{s}'"),
         Value::Bool(b) => b.to_string(),
-        Value::Float(_) => unreachable!("source に浮動小数はない"),
+        Value::Float(_) => unreachable!("a source has no float"),
     };
     let mut sql = String::new();
     for (r, _) in e.p.rels.iter().enumerate().filter(|(_, rel)| is_source(rel)) {

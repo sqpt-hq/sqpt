@@ -52,7 +52,7 @@ pub fn is_internal_error(e: &str) -> bool {
 impl Duck {
     /// `optimize` が偽なら、最適化をすべて切る
     pub fn new(optimize: bool) -> Duck {
-        let c = Connection::open_in_memory().expect("DuckDB を開く");
+        let c = Connection::open_in_memory().expect("open DuckDB");
         // DuckDB 2.0.1 は、結合した後の sum を HAVING などで絞ると、この最適化が誤って行を消すことがある。
         // common_subplan は、同じ表を2回結合したときに集計の値を変えることがある。
         // 小さな例は docs/duckdb-sum-statistics.sql と docs/duckdb-common-subplan.sql。直った版に上げたら、この設定を外す
@@ -77,7 +77,7 @@ impl Duck {
         sql += &create_tables(&emitter(p));
         self.c
             .execute_batch(&sql)
-            .unwrap_or_else(|e| panic!("DuckDB で実行できない SQL: {e}\n{sql}"));
+            .unwrap_or_else(|e| panic!("DuckDB cannot run this SQL: {e}\n{sql}"));
     }
 
     fn rows(&self, sql: &str) -> Result<Vec<Vec<Option<String>>>, String> {
@@ -111,7 +111,7 @@ impl Duck {
                 if self.empty(&sql)? {
                     n += 1;
                 } else {
-                    return Err(format!("前提のテストが失敗: {what}\n{sql}"));
+                    return Err(format!("a test of the assumptions failed: {what}\n{sql}"));
                 }
             }
             if !proof.stable(r) {
@@ -125,11 +125,11 @@ impl Duck {
                 for w in want {
                     match got.iter().position(|g| w.iter().zip(g).all(|(a, b)| same(a, b))) {
                         Some(i) => drop(got.swap_remove(i)),
-                        None => return Err(format!("{}: DuckDB にない行 {w:?}（DuckDB は {total} 行）", rel.name)),
+                        None => return Err(format!("{}: row missing in DuckDB: {w:?} (DuckDB has {total} rows)", rel.name)),
                     }
                 }
                 if !got.is_empty() {
-                    return Err(format!("{}: DuckDB にだけある行 {got:?}", rel.name));
+                    return Err(format!("{}: extra rows in DuckDB: {got:?}", rel.name));
                 }
                 n += 1;
             }
@@ -147,7 +147,7 @@ impl Duck {
                 let sql = e.claim_test_sql(owner[r], r, &c.kind);
                 if self.empty(&sql)? != want {
                     return Err(format!(
-                        "契約の判定が違う（評価器は {want}）: {}: {}\n{sql}",
+                        "different result for a contract (the evaluator says {want}): {}: {}\n{sql}",
                         rel.name,
                         p.claim_text(r, c)
                     ));

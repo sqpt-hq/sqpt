@@ -209,17 +209,17 @@ impl<'a> Prover<'a> {
                 match rest.domain(x) {
                     Some((values, _)) if !values.is_empty() => {
                         let all: Vec<_> = values.iter().map(|v| self.p.show(self.q, v)).collect();
-                        v.push(format!("`{show}` が {} のとき、どの条件にも当てはまりません", all.join("、")));
+                        v.push(format!("no condition matches when `{show}` is {}", all.join(" or ")));
                     }
                     Some(_) => {}
-                    None => v.push(format!("`{show}` の値によっては、どの条件にも当てはまりません")),
+                    None => v.push(format!("no condition matches for some values of `{show}`")),
                 }
                 if rest.non_null(x).is_none() {
-                    v.push(format!("`{show}` が NULL のとき、どの条件にも当てはまりません"));
+                    v.push(format!("no condition matches when `{show}` is NULL"));
                 }
                 v
             }
-            _ => vec!["どの条件にも当てはまらない行がありえます".into()],
+            _ => vec!["there may be rows that match no condition".into()],
         };
         out.push((e.clone(), notes));
     }

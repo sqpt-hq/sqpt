@@ -736,7 +736,7 @@ impl<'a> Prover<'a> {
                 .map(|k| self.p.show(q, &q.group_by[k]))
                 .collect();
             return vec![format!(
-                "GROUP BY のキー {} が、宣言した grain から決まりません",
+                "the declared grain does not determine the GROUP BY keys: {}",
                 missing.join(", ")
             )];
         }
@@ -744,14 +744,14 @@ impl<'a> Prover<'a> {
             .filter(|t| !c.contains_key(&Attr::Row(*t)))
             .map(|t| {
                 format!(
-                    "宣言した grain の値が同じでも、{} の行が1つに決まりません（{}）",
+                    "the declared grain does not determine a single row of {} ({})",
                     self.label(t),
                     self.grain_text(t)
                 )
             })
             .collect();
         if q.distinct {
-            out.push("DISTINCT はありますが、grain 以外の出力の列が grain から決まりません".into());
+            out.push("there is a DISTINCT, but the grain does not determine the other output columns".into());
         }
         out
     }
@@ -763,7 +763,7 @@ impl<'a> Prover<'a> {
         if *name == table.alias {
             format!("`{name}`")
         } else {
-            format!("`{name}`（別名 {}）", table.alias)
+            format!("`{name}` (alias {})", table.alias)
         }
     }
 
@@ -771,11 +771,11 @@ impl<'a> Prover<'a> {
         let rel = &self.p.rels[self.q.tables[t].rel];
         match self.facts[t].grains.first() {
             Some((g, _)) => format!(
-                "`{}` の grain は {}",
+                "the grain of `{}` is {}",
                 rel.name,
                 g.iter().map(|c| rel.cols[*c].name.as_str()).collect::<Vec<_>>().join(", ")
             ),
-            None => format!("`{}` の grain は不明か、証明できていません", rel.name),
+            None => format!("the grain of `{}` is unknown or unproven", rel.name),
         }
     }
 
@@ -901,31 +901,31 @@ impl<'a> Prover<'a> {
         let head = self.label(0);
         if column.is_none() {
             why.push(format!(
-                "`{}` は、FROM の先頭の表 {head} の列そのものでも、その `sum` でもありません",
+                "`{}` is neither a column of {head}, the first table in FROM, nor the `sum` of one",
                 self.p.show(q, &q.items[i])
             ));
         }
         if q.where_.is_some() && self.fault != Fault::SumIgnoresFilter {
-            why.push("WHERE で一部の行が除かれると、合計が変わります".into());
+            why.push("WHERE can remove rows, which changes the total".into());
         }
         if q.having.is_some() && self.fault != Fault::SumIgnoresFilter {
-            why.push("HAVING で一部のグループが除かれると、合計が変わります".into());
+            why.push("HAVING can remove groups, which changes the total".into());
         }
         if q.distinct && self.fault != Fault::SumIgnoresDistinct {
-            why.push("DISTINCT で同じ値の行がまとめられると、合計が変わります".into());
+            why.push("DISTINCT can merge equal rows, which changes the total".into());
         }
         let from_head = closure([Attr::Row(0)], &self.fds);
         for t in 1..q.tables.len() {
             let name = self.label(t);
             if !self.is_left(t) {
                 if self.fault != Fault::SumIgnoresInnerJoin {
-                    why.push(format!("{name} との INNER / CROSS JOIN で、{head} の行が消えたり増えたりします"));
+                    why.push(format!("the INNER / CROSS JOIN with {name} can remove or repeat rows of {head}"));
                 }
             } else if let Some(d) = from_head.get(&Attr::Row(t)) {
                 deps.extend(d.iter().copied());
             } else if self.fault != Fault::SumIgnoresFanout {
                 why.push(format!(
-                    "{head} の1行に {name} の行が複数あると、{head} の行が重複し、合計が重複します（{}）",
+                    "one row of {head} can match several rows of {name}, so its amount is counted more than once ({})",
                     self.grain_text(t)
                 ));
             }
@@ -974,22 +974,22 @@ impl<'a> Prover<'a> {
                     .min_by_key(|d| d.len());
                 if why.is_empty() {
                     why.push(format!(
-                        "`{}.{}` から合計がそのまま引き継がれていることを、上流で確かめられません",
+                        "cannot confirm that the total of `{}.{}` reaches this query unchanged",
                         self.p.rels[*t].name, self.p.rels[*t].cols[*j].name
                     ));
                 }
                 proven(d, why)
             }
-            ClaimKind::Row(_) => Outcome::Unproven(vec!["この形の契約は証明の対象外です".into()]),
+            ClaimKind::Row(_) => Outcome::Unproven(vec!["sqpt cannot prove contracts of this form".into()]),
         }
     }
 
     fn null_hint(&self, e: &Expr) -> String {
         match e {
-            Expr::Col(t, _) if self.is_left(*t) => format!("（LEFT JOIN した {} に相手の行がない場合）", self.label(*t)),
-            Expr::Agg(..) if self.q.group_by.is_empty() => "（GROUP BY がないので、0行のとき）".into(),
-            Expr::Bin(BinOp::Div, ..) => "（割り算は NOT NULL とみなしません）".into(),
-            Expr::Case(_, None) => "（else がないので、どの条件にも当てはまらない場合）".into(),
+            Expr::Col(t, _) if self.is_left(*t) => format!(" (when the LEFT JOIN finds no row in {})", self.label(*t)),
+            Expr::Agg(..) if self.q.group_by.is_empty() => " (when there are 0 rows, because there is no GROUP BY)".into(),
+            Expr::Bin(BinOp::Div, ..) => " (sqpt does not treat a division as NOT NULL)".into(),
+            Expr::Case(_, None) => " (when no condition matches, because there is no else)".into(),
             _ => String::new(),
         }
     }
@@ -1004,9 +1004,9 @@ fn range_text(r: &Range) -> String {
         v.push(format!("{} {x}", if s { "<" } else { "<=" }));
     }
     if v.is_empty() {
-        "「制限なし」".into()
+        "unlimited".into()
     } else {
-        format!("「{}」", v.join(" かつ "))
+        format!("`{}`", v.join(" and "))
     }
 }
 
@@ -1064,7 +1064,7 @@ pub fn prove_with(p: &Program, product_scale: Option<u32>, fault: Fault) -> Proo
                 if let Some(union) = union::Union::new(p, id, &proof.facts, product_scale, fault) {
                     (union.derived(), claims(&|k| union.claim(k)))
                 } else {
-                    let query = rel.query().expect("source でも union でもない");
+                    let query = rel.query().expect("neither a source nor a union");
                     let prover = Prover::new(p, query, &proof.facts, product_scale, fault);
                     numbered = prover.window_grains();
                     ties = prover.ties(id);
@@ -1104,7 +1104,7 @@ fn repeatable(p: &Program, facts: &[Facts], kind: &ClaimKind, o: Outcome) -> Out
         (ClaimKind::SumEq(_, t, _), Outcome::Proven(d)) => match &facts[*t].stable {
             Some(s) => Outcome::Proven(&d | s),
             None => Outcome::Unproven(vec![format!(
-                "`{}` は、`row_number()` の並び順が同点だと実行のたびに結果が変わりうるので、合計を比べられません",
+                "the result of `{}` can change on each run when the order of its `row_number()` has ties, so totals cannot be compared",
                 p.rels[*t].name
             )]),
         },

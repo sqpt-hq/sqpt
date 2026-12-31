@@ -86,16 +86,16 @@ struct Parser<'a> {
 
 fn unsupported(word: &str) -> Option<&'static str> {
     Some(match word {
-        "intersect" | "except" => "集合演算の INTERSECT / EXCEPT には対応していません",
-        "order" => "ORDER BY には対応していません。モデルの行に順序はありません",
-        "limit" | "offset" => "LIMIT / OFFSET には対応していません",
-        "right" | "full" => "RIGHT / FULL JOIN には対応していません",
-        "natural" | "using" => "NATURAL JOIN / USING には対応していません。ON に条件を書いてください",
-        "over" | "window" | "qualify" => "ウィンドウ関数は `row_number() over (...)` だけに対応しています",
-        "filter" => "集計の FILTER には対応していません",
-        "exists" | "any" | "some" => "サブクエリには対応していません。WITH で名前を付けてください",
-        "like" | "ilike" => "LIKE には対応していません",
-        "lateral" => "LATERAL には対応していません",
+        "intersect" | "except" => "the set operations INTERSECT / EXCEPT are not supported",
+        "order" => "ORDER BY is not supported. The rows of a model have no order",
+        "limit" | "offset" => "LIMIT / OFFSET is not supported",
+        "right" | "full" => "RIGHT / FULL JOIN is not supported",
+        "natural" | "using" => "NATURAL JOIN / USING is not supported. Write the condition in ON",
+        "over" | "window" | "qualify" => "the only supported window function is `row_number() over (...)`",
+        "filter" => "FILTER on aggregates is not supported",
+        "exists" | "any" | "some" => "subqueries are not supported. Give it a name with WITH",
+        "like" | "ilike" => "LIKE is not supported",
+        "lateral" => "LATERAL is not supported",
         _ => return None,
     })
 }
@@ -147,24 +147,24 @@ impl Parser<'_> {
                 format!("`{w}`")
             }
             Tok::Number(n) => format!("`{n}`"),
-            Tok::Str(_) => "文字列".into(),
+            Tok::Str(_) => "a string".into(),
             Tok::Sym(s) => format!("`{s}`"),
-            Tok::Eof => "ファイルの終わり".into(),
+            Tok::Eof => "the end of the file".into(),
         };
-        Err(Diagnostic::new(t.span, format!("{wanted}が必要ですが、{found} があります")))
+        Err(Diagnostic::new(t.span, format!("expected {wanted}, but found {found}")))
     }
     fn expect(&mut self, w: &str) -> Result<Span> {
         if self.at(w) {
             Ok(self.next().span)
         } else {
-            self.unexpected(&format!("`{w}` "))
+            self.unexpected(&format!("`{w}`"))
         }
     }
     fn expect_sym(&mut self, s: &str) -> Result<Span> {
         if self.at_sym(s) {
             Ok(self.next().span)
         } else {
-            self.unexpected(&format!("`{s}` "))
+            self.unexpected(&format!("`{s}`"))
         }
     }
     fn ident(&mut self, what: &str) -> Result<Ident> {
@@ -184,7 +184,7 @@ impl Parser<'_> {
         {
             return Err(Diagnostic::new(
                 self.peek().span,
-                format!("{what}が必要ですが、予約語 `{w}` があります"),
+                format!("expected {what}, but `{w}` is a reserved word"),
             ));
         }
         self.unexpected(what)
@@ -213,21 +213,21 @@ impl Parser<'_> {
         } else if self.eat("function") {
             Ok(Item::Function(self.function()?))
         } else {
-            self.unexpected("`source` か `model` か `function` ")
+            self.unexpected("`source`, `model` or `function`")
         }
     }
 
     fn source(&mut self) -> Result<Source> {
-        let name = self.ident("source の名前")?;
+        let name = self.ident("a source name")?;
         self.expect("from")?;
-        let mut table = vec![self.ident("実テーブルの名前")?];
+        let mut table = vec![self.ident("a table name")?];
         while self.eat_sym(".") {
-            table.push(self.ident("実テーブルの名前")?);
+            table.push(self.ident("a table name")?);
         }
         if table.len() > 3 {
             return Err(Diagnostic::new(
                 table[0].span,
-                "実テーブルの名前は `データベース.スキーマ.表` までです",
+                "a table name can have at most three parts: `database.schema.table`",
             ));
         }
         self.expect_sym("(")?;
@@ -237,8 +237,8 @@ impl Parser<'_> {
         }
         self.expect_sym(")")?;
         if !self.at("grain") {
-            return Err(Diagnostic::new(name.span, format!("source `{}` に grain がありません", name.name))
-                .note("1行が何を表すかを `grain 列` で書いてください。不明なら `grain unknown` と書きます"));
+            return Err(Diagnostic::new(name.span, format!("source `{}` has no grain", name.name))
+                .note("declare what one row represents with `grain column`. If you do not know, write `grain unknown`"));
         }
         let start = self.next().span;
         let unknown = self.at("unknown") && *self.peek_at(1) == Tok::Sym(";");
@@ -246,7 +246,7 @@ impl Parser<'_> {
             self.next();
             None
         } else {
-            Some(self.ident_list("grain の列名")?)
+            Some(self.ident_list("a grain column")?)
         };
         let grain_span = start.to(self.prev_span());
         self.expect_sym(";")?;
@@ -270,8 +270,8 @@ impl Parser<'_> {
             "bool" => Type::Bool,
             "float" if float => Type::Float,
             o => {
-                return Err(Diagnostic::new(t.span, format!("型 `{o}` には対応していません")).note(format!(
-                    "使える型は int / decimal / text / date / bool{} です",
+                return Err(Diagnostic::new(t.span, format!("type `{o}` is not supported")).note(format!(
+                    "the supported types are int / decimal / text / date / bool{}",
                     if float { " / float" } else { "" }
                 )));
             }
@@ -279,36 +279,36 @@ impl Parser<'_> {
         if self.at_sym("(") {
             return Err(Diagnostic::new(
                 self.peek().span,
-                "型の桁数の指定には対応していません。`decimal` とだけ書いてください",
+                "precision and scale are not supported. Write just `decimal`",
             ));
         }
         Ok((ty, t.span))
     }
 
     fn function(&mut self) -> Result<Function> {
-        let name = self.ident("関数の名前")?;
+        let name = self.ident("a function name")?;
         self.expect_sym("(")?;
         let mut params = vec![];
         while !self.at_sym(")") {
             if !params.is_empty() {
                 self.expect_sym(",")?;
             }
-            let p = self.ident("引数の名前")?;
-            params.push((p, self.ty("引数の型", true)?.0));
+            let p = self.ident("a parameter name")?;
+            params.push((p, self.ty("a parameter type", true)?.0));
             if self.at("not") || self.at("check") {
-                return Err(Diagnostic::new(self.peek().span, "引数に `not null` や `check` は書けません")
-                    .note("引数の条件は、契約に `ensures 条件 implies result ...` の形で書いてください"));
+                return Err(Diagnostic::new(self.peek().span, "parameters cannot have `not null` or `check`")
+                    .note("put conditions on parameters in a contract: `ensures condition implies result ...`"));
             }
         }
         self.expect_sym(")")?;
         self.expect("returns")?;
-        let (returns, returns_span) = self.ty("結果の型", true)?;
+        let (returns, returns_span) = self.ty("a result type", true)?;
         let contract = self.contract()?;
         self.expect("as")?;
         if self.at("select") || self.at("with") {
             return Err(Diagnostic::new(
                 self.peek().span,
-                "関数には、1つの値を返す計算式だけを書けます。`select` は書けません",
+                "a function can only contain a calculation that returns one value, not a `select`",
             ));
         }
         let body = self.expr()?;
@@ -324,8 +324,8 @@ impl Parser<'_> {
     }
 
     fn column_def(&mut self) -> Result<ColumnDef> {
-        let name = self.ident("列名")?;
-        let ty = self.ty("列の型", false)?.0;
+        let name = self.ident("a column name")?;
+        let ty = self.ty("a column type", false)?.0;
         let (mut not_null, mut check) = (None, None);
         loop {
             if self.at("not") && not_null.is_none() {
@@ -344,13 +344,13 @@ impl Parser<'_> {
     }
 
     fn model(&mut self) -> Result<Model> {
-        let name = self.ident("model の名前")?;
+        let name = self.ident("a model name")?;
         let materialized = self.eat("materialized");
         let contract = self.contract()?;
         if self.at("materialized") {
             return Err(Diagnostic::new(
                 self.peek().span,
-                "`materialized` は、model の名前のすぐ後に1回だけ書いてください",
+                "write `materialized` only once, right after the model name",
             ));
         }
         self.expect("as")?;
@@ -366,13 +366,13 @@ impl Parser<'_> {
 
     fn because(&mut self) -> Result<String> {
         if !self.at("because") {
-            return self.unexpected("`tested` には理由（`because '理由'`）");
+            return self.unexpected("a reason for `tested` (`because 'reason'`)");
         }
         self.next();
         let span = self.peek().span;
-        let s = self.string("理由の文字列")?;
+        let s = self.string("a string with the reason")?;
         if s.trim().is_empty() {
-            return Err(Diagnostic::new(span, "`because` の理由が空です"));
+            return Err(Diagnostic::new(span, "the reason in `because` is empty"));
         }
         Ok(s)
     }
@@ -387,7 +387,7 @@ impl Parser<'_> {
         if self.at("implies") {
             return Err(Diagnostic::new(
                 self.peek().span,
-                "`implies` を続けて書くことはできません。契約を分けてください",
+                "`implies` cannot be chained. Write separate contracts",
             ));
         }
         Ok((Some(e), then))
@@ -400,10 +400,10 @@ impl Parser<'_> {
             let start = self.peek().span;
             if self.at("grain") {
                 if grain.is_some() {
-                    return Err(Diagnostic::new(start, "grain が2回書かれています"));
+                    return Err(Diagnostic::new(start, "grain is declared twice"));
                 }
                 self.next();
-                let columns = self.ident_list("grain の列名")?;
+                let columns = self.ident_list("a grain column")?;
                 let tested = if self.at("tested") && *self.peek_at(1) == Tok::Word("because".into()) {
                     self.next();
                     Some(self.because()?)
@@ -442,10 +442,10 @@ impl Parser<'_> {
         let mut ctes = vec![];
         if self.eat("with") {
             if self.at("recursive") {
-                return Err(Diagnostic::new(self.peek().span, "再帰する WITH には対応していません"));
+                return Err(Diagnostic::new(self.peek().span, "recursive WITH is not supported"));
             }
             loop {
-                let name = self.ident("CTE の名前")?;
+                let name = self.ident("a CTE name")?;
                 let contract = self.contract()?;
                 self.expect("as")?;
                 self.expect_sym("(")?;
@@ -471,8 +471,8 @@ impl Parser<'_> {
             }
             if kind.is_some_and(|k| k != all) {
                 return Err(
-                    Diagnostic::new(span, "`union` と `union all` は、同じ SELECT の並びに混ぜられません")
-                        .note("先につなぐ方を WITH に分けてください"),
+                    Diagnostic::new(span, "`union` and `union all` cannot be mixed in one list of SELECTs")
+                        .note("move the SELECTs to combine first into a WITH"),
                 );
             }
             kind = Some(all);
@@ -486,12 +486,12 @@ impl Parser<'_> {
 
     fn select(&mut self) -> Result<Select> {
         if self.at("with") {
-            return Err(Diagnostic::new(self.peek().span, "WITH の入れ子には対応していません"));
+            return Err(Diagnostic::new(self.peek().span, "nested WITH is not supported"));
         }
         let start = self.expect("select")?;
         let distinct = self.eat("distinct");
         if distinct && self.at("on") {
-            return Err(Diagnostic::new(self.peek().span, "DISTINCT ON には対応していません"));
+            return Err(Diagnostic::new(self.peek().span, "DISTINCT ON is not supported"));
         }
         let mut items = vec![self.select_item()?];
         while self.eat_sym(",") {
@@ -512,7 +512,7 @@ impl Parser<'_> {
             } else if self.at_sym(",") {
                 return Err(Diagnostic::new(
                     self.peek().span,
-                    "カンマによる結合には対応していません。JOIN を使ってください",
+                    "joining tables with a comma is not supported. Use JOIN",
                 ));
             } else {
                 break;
@@ -533,12 +533,12 @@ impl Parser<'_> {
             self.expect("by")?;
             loop {
                 if self.at("all") {
-                    return Err(Diagnostic::new(self.peek().span, "GROUP BY ALL には対応していません"));
+                    return Err(Diagnostic::new(self.peek().span, "GROUP BY ALL is not supported"));
                 }
                 if matches!(self.peek().tok, Tok::Number(_)) {
                     return Err(Diagnostic::new(
                         self.peek().span,
-                        "番号による GROUP BY には対応していません。列名を書いてください",
+                        "GROUP BY with a position number is not supported. Write the column name",
                     ));
                 }
                 group_by.push(self.expr()?);
@@ -550,7 +550,7 @@ impl Parser<'_> {
         let having = if self.eat("having") { Some(self.expr()?) } else { None };
         let span = start.to(self.prev_span());
         if !self.at_sym(")") && !self.at_sym(";") && !self.at("union") {
-            return self.unexpected("SELECT の続きか、終わり（`;` または `)`）");
+            return self.unexpected("the rest of the SELECT or its end (`;` or `)`)");
         }
         Ok(Select {
             distinct,
@@ -568,12 +568,12 @@ impl Parser<'_> {
         if self.at_sym("*") {
             return Err(Diagnostic::new(
                 self.peek().span,
-                "`select *` には対応していません。列名を書いてください",
+                "`select *` is not supported. Write the column names",
             ));
         }
         let expr = self.expr()?;
         let alias = if self.eat("as") || matches!(&self.peek().tok, Tok::Word(w) if !RESERVED.contains(&w.as_str())) {
-            Some(self.ident("列の別名")?)
+            Some(self.ident("a column alias")?)
         } else {
             None
         };
@@ -584,19 +584,21 @@ impl Parser<'_> {
         if self.at_sym("(") {
             return Err(Diagnostic::new(
                 self.peek().span,
-                "サブクエリには対応していません。WITH で名前を付けてください",
+                "subqueries are not supported. Give it a name with WITH",
             ));
         }
-        let name = self.ident("source / model / CTE の名前")?;
+        let name = self.ident("the name of a source / model / CTE")?;
         if self.at_sym(".") {
-            return Err(Diagnostic::new(name.span.to(self.peek().span), "実テーブルは直接参照できません")
-                .note("`source 名前 from スキーマ.表 (...)` で宣言し、その名前で参照してください"));
+            return Err(
+                Diagnostic::new(name.span.to(self.peek().span), "tables in the database cannot be used directly")
+                    .note("declare it with `source name from schema.table (...)` and use that name"),
+            );
         }
         if self.at_sym("(") {
-            return Err(Diagnostic::new(name.span, "表を返す関数には対応していません"));
+            return Err(Diagnostic::new(name.span, "functions that return a table are not supported"));
         }
         let alias = if self.eat("as") || matches!(&self.peek().tok, Tok::Word(w) if !RESERVED.contains(&w.as_str())) {
-            self.ident("表の別名")?
+            self.ident("a table alias")?
         } else {
             name.clone()
         };
@@ -608,7 +610,7 @@ impl Parser<'_> {
     fn expr(&mut self) -> Result<Expr> {
         self.depth += 1;
         if self.depth > 100 {
-            return Err(Diagnostic::new(self.peek().span, "式の入れ子が深すぎます"));
+            return Err(Diagnostic::new(self.peek().span, "this expression is nested too deeply"));
         }
         let mut l = self.and()?;
         while self.eat("or") {
@@ -662,10 +664,7 @@ impl Parser<'_> {
         } else if self.eat("is") {
             let negated = self.eat("not");
             if self.at("distinct") || self.at("true") || self.at("false") {
-                return Err(Diagnostic::new(
-                    self.peek().span,
-                    "`is` の後に書けるのは `null` か `not null` だけです",
-                ));
+                return Err(Diagnostic::new(self.peek().span, "only `null` or `not null` can follow `is`"));
             }
             let end = self.expect("null")?;
             Expr {
@@ -710,16 +709,13 @@ impl Parser<'_> {
                     },
                 }
             } else if negated {
-                return self.unexpected("`in` か `between` ");
+                return self.unexpected("`in` or `between`");
             } else {
                 return Ok(l);
             }
         };
         if self.cmp_op().is_some() || self.at("is") || self.at("in") || self.at("between") {
-            return Err(Diagnostic::new(
-                self.peek().span,
-                "比較を続けて書くことはできません。括弧を付けてください",
-            ));
+            return Err(Diagnostic::new(self.peek().span, "comparisons cannot be chained. Add parentheses"));
         }
         Ok(e)
     }
@@ -763,7 +759,7 @@ impl Parser<'_> {
             e = match e.kind {
                 // 負の定数は定数として扱う
                 ExprKind::Number { value, decimal } => {
-                    let value = value.neg().ok_or_else(|| Diagnostic::new(span, "数値が大きすぎます"))?;
+                    let value = value.neg().ok_or_else(|| Diagnostic::new(span, "this number is too large"))?;
                     Expr {
                         kind: ExprKind::Number { value, decimal },
                         span,
@@ -784,7 +780,7 @@ impl Parser<'_> {
         let kind = match t.tok {
             Tok::Number(n) => {
                 self.next();
-                let value = Dec::parse(&n).ok_or_else(|| Diagnostic::new(start, "数値は18桁までです"))?;
+                let value = Dec::parse(&n).ok_or_else(|| Diagnostic::new(start, "numbers can have at most 18 digits"))?;
                 ExprKind::Number {
                     value,
                     decimal: n.contains('.'),
@@ -797,10 +793,7 @@ impl Parser<'_> {
             Tok::Sym("(") => {
                 self.next();
                 if self.at("select") || self.at("with") {
-                    return Err(Diagnostic::new(
-                        start,
-                        "サブクエリには対応していません。WITH で名前を付けてください",
-                    ));
+                    return Err(Diagnostic::new(start, "subqueries are not supported. Give it a name with WITH"));
                 }
                 let mut e = self.expr()?;
                 let end = self.expect_sym(")")?;
@@ -821,18 +814,15 @@ impl Parser<'_> {
                     self.case()?
                 }
                 "select" => {
-                    return Err(Diagnostic::new(
-                        start,
-                        "サブクエリには対応していません。WITH で名前を付けてください",
-                    ));
+                    return Err(Diagnostic::new(start, "subqueries are not supported. Give it a name with WITH"));
                 }
                 "date" if matches!(self.peek_at(1), Tok::Str(_)) => {
                     self.next();
-                    let s = self.string("日付")?;
+                    let s = self.string("a date")?;
                     if !valid_date(&s) {
                         return Err(Diagnostic::new(
                             start.to(self.prev_span()),
-                            "日付は `date 'YYYY-MM-DD'` の形で、実在する日を書いてください",
+                            "write a date that exists, in the form `date 'YYYY-MM-DD'`",
                         ));
                     }
                     ExprKind::Date(s)
@@ -843,14 +833,17 @@ impl Parser<'_> {
                     self.call(&w, start)?
                 }
                 _ => {
-                    let name = self.ident("式")?;
+                    let name = self.ident("an expression")?;
                     if self.eat_sym(".") {
                         if self.at_sym("*") {
-                            return Err(Diagnostic::new(self.peek().span, "`*` には対応していません。列名を書いてください"));
+                            return Err(Diagnostic::new(self.peek().span, "`*` is not supported. Write the column names"));
                         }
-                        let col = self.ident("列名")?;
+                        let col = self.ident("a column name")?;
                         if self.at_sym(".") {
-                            return Err(Diagnostic::new(self.peek().span, "列は `列` か `表の別名.列` の形で書いてください"));
+                            return Err(Diagnostic::new(
+                                self.peek().span,
+                                "write a column as `column` or `table_alias.column`",
+                            ));
                         }
                         ExprKind::Column {
                             table: Some(name),
@@ -861,7 +854,7 @@ impl Parser<'_> {
                     }
                 }
             },
-            _ => return self.unexpected("式"),
+            _ => return self.unexpected("an expression"),
         };
         Ok(Expr {
             kind,
@@ -906,10 +899,8 @@ impl Parser<'_> {
             }
         }
         if self.at_sym(")") {
-            return Err(
-                Diagnostic::new(open.to(self.peek().span), "`row_number()` には `order by` が必要です")
-                    .note("並び順がないと、どの行が1番になるか決まりません"),
-            );
+            return Err(Diagnostic::new(open.to(self.peek().span), "`row_number()` needs `order by`")
+                .note("without an order, it is not fixed which row gets number 1"));
         }
         self.expect("order")?;
         self.expect("by")?;
@@ -1022,10 +1013,10 @@ mod tests {
     #[test]
     fn rejects_unsupported_syntax() {
         for (q, want) in [
-            ("select id from a intersect select id from b", "集合演算"),
+            ("select id from a intersect select id from b", "set operations"),
             (
                 "select id from a union select id from b union all select id from c",
-                "混ぜられません",
+                "cannot be mixed",
             ),
             ("select id from a order by id", "ORDER BY"),
             ("select id from a limit 1", "LIMIT"),
@@ -1033,30 +1024,30 @@ mod tests {
             ("select id from a full join b on a.id = b.id", "RIGHT"),
             ("select id from a natural join b", "NATURAL"),
             ("select id from a join b using (id)", "USING"),
-            ("select id from a, b", "カンマ"),
-            ("select id from (select id from a) x", "サブクエリ"),
-            ("select id from a where id in (select id from b)", "サブクエリ"),
-            ("select id from a where exists (select id from b)", "サブクエリ"),
-            ("select sum(id) over (partition by id) as s from a", "ウィンドウ"),
+            ("select id from a, b", "comma"),
+            ("select id from (select id from a) x", "subqueries"),
+            ("select id from a where id in (select id from b)", "subqueries"),
+            ("select id from a where exists (select id from b)", "subqueries"),
+            ("select sum(id) over (partition by id) as s from a", "window function"),
             ("select sum(id) filter (where id > 1) as s from a", "FILTER"),
-            ("select k from a group by 1", "番号"),
+            ("select k from a group by 1", "position number"),
             ("select k from a group by all", "ALL"),
             ("select * from a", "select *"),
-            ("select a.* from a", "列名"),
+            ("select a.* from a", "column names"),
             ("select distinct on (k) k from a", "DISTINCT ON"),
             ("select k from raw.a", "source"),
             ("select k from a where k like 'x'", "LIKE"),
             ("select k from a where k not like 'x'", "LIKE"),
-            ("select k from a where k = 1 = 2", "続けて"),
+            ("select k from a where k = 1 = 2", "chained"),
             ("select k from a where k is true", "is"),
             ("select k from {{ ref('a') }}", "Jinja"),
-            ("select \"k\" from a", "引用符"),
-            ("select k from a where d = date '2025-02-29'", "日付"),
-            ("select k || 'x' as k from a", "文字"),
-            ("select k % 2 as k from a", "文字"),
-            ("select 1e5 as k from a", "数値"),
-            ("select k::int as k from a", "文字"),
-            ("with recursive x as (select k from a) select k from x", "再帰"),
+            ("select \"k\" from a", "quoted"),
+            ("select k from a where d = date '2025-02-29'", "date"),
+            ("select k || 'x' as k from a", "character"),
+            ("select k % 2 as k from a", "character"),
+            ("select 1e5 as k from a", "number"),
+            ("select k::int as k from a", "character"),
+            ("with recursive x as (select k from a) select k from x", "recursive"),
         ] {
             let m = err(q);
             let p = parse(0, &format!("model m grain id as {q};")).unwrap_err();

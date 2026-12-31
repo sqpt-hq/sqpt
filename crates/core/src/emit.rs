@@ -148,7 +148,7 @@ impl Program {
                 )
             }
             ClaimKind::Implies(a, k) => format!("{} implies {}", show(a), self.kind_text(r, k)),
-            k => show(&k.row_condition().expect("1行ごとの契約")),
+            k => show(&k.row_condition().expect("a contract on single rows")),
         }
     }
 
@@ -211,7 +211,7 @@ impl Emitter<'_> {
     pub fn physical(&self, r: RelId) -> String {
         match &self.p.rels[r].kind {
             RelKind::Source { table, .. } => table.iter().map(|p| self.ident(p)).collect::<Vec<_>>().join("."),
-            RelKind::Part { .. } => unreachable!("union でつなぐ SELECT は参照されない"),
+            RelKind::Part { .. } => unreachable!("nothing refers to a SELECT in a union"),
             RelKind::Cte { .. } => self.ident(&self.p.rels[r].name),
             RelKind::Model { .. } => {
                 let schema: String = self.schema.iter().flat_map(|s| s.split('.')).map(|s| self.ident(s) + ".").collect();
@@ -227,7 +227,7 @@ impl Emitter<'_> {
             let parts: Vec<_> = parts.iter().map(|x| self.select_sql(*x)).collect();
             return parts.join(&format!("\n{word}\n"));
         }
-        let q = rel.query().expect("source には SELECT がない");
+        let q = rel.query().expect("a source has no SELECT");
         let items: Vec<_> = q
             .items
             .iter()
@@ -287,7 +287,7 @@ impl Emitter<'_> {
     /// モデルの SELECT 文
     pub fn model_sql(&self, r: RelId) -> String {
         let RelKind::Model { ctes, .. } = &self.p.rels[r].kind else {
-            panic!("モデルではない")
+            panic!("not a model")
         };
         format!("{}{}", self.with_sql(ctes), self.select_sql(r))
     }
@@ -330,7 +330,7 @@ impl Emitter<'_> {
                 self.physical(*t)
             ),
             _ => {
-                let cond = match kind.row_condition().expect("1行ごとの契約") {
+                let cond = match kind.row_condition().expect("a contract on single rows") {
                     // NULL にならない条件は、そのまま書く
                     e @ Expr::IsNull(..) => format!("not ({})", self.row_expr(r, &e)),
                     e => format!("not {}", is_true(&e)),

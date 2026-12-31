@@ -1,7 +1,7 @@
 {
   "name": "sqpt",
   "displayName": "sqpt (SQL Proof Tool)",
-  "description": "契約付き SQL（.sqpt）の契約を、書きながら証明する",
+  "description": "Proves the contracts in .sqpt files as you write",
   "version": "0.1.0",
   "publisher": "sqpt",
   "private": true,
@@ -21,7 +21,7 @@
     "grammars": [
       { "language": "sqpt", "scopeName": "source.sqpt", "path": "./syntaxes/sqpt.tmLanguage.json" }
     ],
-    "commands": [{ "command": "sqpt.restart", "title": "sqpt: サーバーを起動し直す" }],
+    "commands": [{ "command": "sqpt.restart", "title": "sqpt: Restart Server" }],
     "configuration": {
       "title": "sqpt",
       "properties": {
@@ -29,19 +29,19 @@
           "type": "string",
           "default": "sqpt",
           "scope": "machine-overridable",
-          "description": "sqpt コマンドの場所"
+          "description": "Path to the sqpt command"
         },
         "sqpt.projects": {
           "type": "array",
           "items": { "type": "string" },
           "default": [],
-          "description": "別々に調べるディレクトリ。`examples/*` と書くと、すぐ下のディレクトリをそれぞれ1つとして扱う。空なら、開いたフォルダ全体を1つとして調べる"
+          "description": "Directories to check separately. `examples/*` means each directory directly under `examples`. If empty, the whole open folder is checked together"
         },
         "sqpt.dialect": {
           "type": "string",
           "enum": ["duckdb", "postgres", "bigquery", "snowflake"],
           "default": "duckdb",
-          "description": "SQL の方言"
+          "description": "SQL dialect"
         }
       }
     }
@@ -49,7 +49,7 @@
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": "limited",
-      "description": "信頼していないフォルダでは、フォルダの設定にある sqpt.path を使いません",
+      "description": "In untrusted folders, the sqpt.path setting of the folder is not used",
       "restrictedConfigurations": ["sqpt.path"]
     }
   },

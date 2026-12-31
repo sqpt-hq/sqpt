@@ -31,7 +31,7 @@ const r = spawnSync(
   ],
   { stdio: "inherit", timeout: 90_000, env: { ...process.env, SQPT_TEST_RESULT: result } },
 );
-const text = fs.existsSync(result) ? fs.readFileSync(result, "utf8") : `結果がありません（終了コード ${r.status}）`;
+const text = fs.existsSync(result) ? fs.readFileSync(result, "utf8") : `no result (exit code ${r.status})`;
 console.log(text);
 fs.rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
-process.exit(text.startsWith("合格") ? 0 : 1);
+process.exit(text.startsWith("passed") ? 0 : 1);

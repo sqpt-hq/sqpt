@@ -13,7 +13,7 @@ pub fn resolve(items: Vec<Item>) -> std::result::Result<Program, Vec<Diagnostic>
     for (i, it) in items.iter().enumerate() {
         let n = item_name(it);
         if names.contains_key(&n.name) {
-            errors.push(Diagnostic::new(n.span, format!("`{}` は2回宣言されています", n.name)));
+            errors.push(Diagnostic::new(n.span, format!("`{}` is declared twice", n.name)));
         } else {
             names.insert(n.name.clone(), i);
         }
@@ -33,7 +33,7 @@ pub fn resolve(items: Vec<Item>) -> std::result::Result<Program, Vec<Diagnostic>
             errors.push(Diagnostic::new(
                 m.name.span,
                 format!(
-                    "model `{}` は、source の実テーブルと同じ名前です。出力するビューと衝突します",
+                    "model `{}` has the same name as the table of a source, so its output would conflict with that table",
                     m.name.name
                 ),
             ));
@@ -42,7 +42,10 @@ pub fn resolve(items: Vec<Item>) -> std::result::Result<Program, Vec<Diagnostic>
             if names.contains_key(&c.name.name) || bare.contains(&c.name.name) {
                 errors.push(Diagnostic::new(
                     c.name.span,
-                    format!("CTE `{}` は、source / model / 実テーブルと同じ名前です", c.name.name),
+                    format!(
+                        "CTE `{}` has the same name as a source, a model or a table in the database",
+                        c.name.name
+                    ),
                 ));
             }
         }
@@ -105,7 +108,8 @@ struct Output {
 }
 
 fn null_only(span: Span) -> Diagnostic {
-    Diagnostic::new(span, "NULL だけの式は使えません。型が決まりません").note("NULL かどうかの判定は `is null` と書きます")
+    Diagnostic::new(span, "an expression that is only NULL has no type, so it cannot be used here")
+        .note("to test for NULL, write `is null`")
 }
 
 /// SELECT 全体のうち、先頭の `select` だけの位置
@@ -185,7 +189,8 @@ impl Builder<'_> {
             return;
         }
         if self.path.len() > MAX_DEPTH {
-            self.errors.push(Diagnostic::new(f.name.span, "関数の呼び出しが深すぎます"));
+            self.errors
+                .push(Diagnostic::new(f.name.span, "function calls are nested too deeply"));
             self.state[i] = State::Failed;
             return;
         }
@@ -205,7 +210,7 @@ impl Builder<'_> {
                 names.push(&n.name);
                 self.errors.push(Diagnostic::new(
                     n.span,
-                    format!("関数の再帰には対応していません: {}", names.join(" → ")),
+                    format!("recursive functions are not supported: {}", names.join(" → ")),
                 ));
                 ok = false;
                 continue;
@@ -231,11 +236,11 @@ impl Builder<'_> {
             if n.name == "result" {
                 return Err(Some(Diagnostic::new(
                     n.span,
-                    "`result` は関数の結果を表すので、引数の名前には使えません",
+                    "`result` means the result of the function, so it cannot be a parameter name",
                 )));
             }
             if params.iter().any(|p| p.name == n.name) {
-                return Err(Some(Diagnostic::new(n.span, format!("引数 `{}` は2回宣言されています", n.name))));
+                return Err(Some(Diagnostic::new(n.span, format!("parameter `{}` is declared twice", n.name))));
             }
             params.push(Col {
                 name: n.name.clone(),
@@ -245,22 +250,24 @@ impl Builder<'_> {
         if ["sum", "count", "min", "max", "avg", "coalesce", "row_number"].contains(&f.name.name.as_str()) {
             return Err(Some(Diagnostic::new(
                 f.name.span,
-                format!("`{}` は、もとからある関数の名前です", f.name.name),
+                format!("`{}` is the name of a built-in function", f.name.name),
             )));
         }
         if let Some(g) = &f.contract.grain {
-            return Err(Some(Diagnostic::new(g.span, "関数は1つの値を返すので、grain は書けません")));
+            return Err(Some(Diagnostic::new(
+                g.span,
+                "a function returns one value, so it cannot have a grain",
+            )));
         }
         for c in &f.contract.claims {
             if c.tested.is_some() {
-                return Err(Some(
-                    Diagnostic::new(c.span, "関数の契約は、`tested` で実行時テストに回せません")
-                        .note("証明できない性質は、関数を使うモデルの契約に `tested` で書いてください"),
-                ));
+                return Err(Some(Diagnostic::new(c.span, "a function contract cannot be `tested`").note(
+                    "if it cannot be proven, write it with `tested` in the contracts of the model that uses the function",
+                )));
             }
-            no_agg(&c.expr, "関数の契約")?;
+            no_agg(&c.expr, "a function contract")?;
         }
-        no_agg(&f.body, "関数")?;
+        no_agg(&f.body, "a function")?;
         let scope = Scope {
             tables: vec![(String::new(), &params)],
             fns: &self.fns,
@@ -271,7 +278,11 @@ impl Builder<'_> {
         if !assignable(ty, f.returns) {
             return Err(Some(Diagnostic::new(
                 f.returns_span,
-                format!("結果の型は {} と宣言されていますが、計算式は {} です", f.returns.name(), ty.name()),
+                format!(
+                    "the result type is declared as {}, but the calculation returns {}",
+                    f.returns.name(),
+                    ty.name()
+                ),
             )));
         }
         let mut cols = vec![Col { name: "result".into(), ty }];
@@ -284,7 +295,7 @@ impl Builder<'_> {
         })?;
         let span = f.name.span;
         let input = Rel {
-            name: "引数".into(),
+            name: "a parameter".into(),
             span,
             cols: params.clone(),
             kind: RelKind::Source {
@@ -373,23 +384,20 @@ impl Builder<'_> {
         let Some(&i) = self.names.get(&n.name) else {
             return Err(Some(Diagnostic::new(
                 n.span,
-                format!("`{}` という source / model / CTE はありません", n.name),
+                format!("there is no source / model / CTE named `{}`", n.name),
             )));
         };
         if matches!(self.items[i], Item::Function(_)) {
             return Err(Some(Diagnostic::new(
                 n.span,
-                format!("`{}` は関数なので、表としては使えません", n.name),
+                format!("`{}` is a function, so it cannot be used as a table", n.name),
             )));
         }
         if self.state[i] == State::Visiting {
             let from = self.path.iter().position(|p| *p == i).unwrap();
             let mut names: Vec<_> = self.path[from..].iter().map(|p| item_name(&self.items[*p]).name.as_str()).collect();
             names.push(&n.name);
-            return Err(Some(Diagnostic::new(
-                n.span,
-                format!("参照が循環しています: {}", names.join(" → ")),
-            )));
+            return Err(Some(Diagnostic::new(n.span, format!("circular reference: {}", names.join(" → ")))));
         }
         self.visit(i);
         match self.state[i] {
@@ -411,7 +419,7 @@ impl Builder<'_> {
             if cols[..i].iter().any(|x| x.name == c.name.name) {
                 return Err(Some(Diagnostic::new(
                     c.name.span,
-                    format!("列 `{}` は2回宣言されています", c.name.name),
+                    format!("column `{}` is declared twice", c.name.name),
                 )));
             }
         }
@@ -456,7 +464,7 @@ impl Builder<'_> {
             if ctes.iter().any(|x: &RelId| self.program.rels[*x].name == c.name.name) {
                 return Err(Some(Diagnostic::new(
                     c.name.span,
-                    format!("CTE `{}` は2回宣言されています", c.name.name),
+                    format!("CTE `{}` is declared twice", c.name.name),
                 )));
             }
             let (body, cols) = self.body(&c.name.name, &c.body, &ctes)?;
@@ -497,7 +505,7 @@ impl Builder<'_> {
                 return Err(Some(Diagnostic::new(
                     keyword(b.selects[k].span),
                     format!(
-                        "union でつなぐ SELECT の列の数が違います。1つ目は {} 個、{}つ目は {} 個です",
+                        "the SELECTs in this union have different numbers of columns: SELECT 1 has {}, but SELECT {} has {}",
                         first.len(),
                         k + 1,
                         cols.len()
@@ -509,13 +517,13 @@ impl Builder<'_> {
                     Diagnostic::new(
                         c.span,
                         format!(
-                            "union でつなぐ列の名前が違います。1つ目の SELECT では `{}` の位置に、{}つ目では `{}` があります",
+                            "the SELECTs in this union have different column names: where SELECT 1 has `{}`, SELECT {} has `{}`",
                             want.name,
                             k + 1,
                             c.name
                         ),
                     )
-                    .note("union は、列を名前ではなく順番で対応させます。順番を揃えるか、`as` で同じ名前にしてください"),
+                    .note("union matches columns by position, not by name. Use the same order, or give them the same name with `as`"),
                 ));
             }
         }
@@ -527,7 +535,7 @@ impl Builder<'_> {
                     Diagnostic::new(
                         cols[i].span,
                         format!(
-                            "union でつなぐ列 `{}` の型が違います。{} と {} は1つの列にできません",
+                            "column `{}` has different types in this union: {} and {} cannot be combined",
                             cols[i].name,
                             ty.map_or("", Type::name),
                             cols[i].ty.map_or("", Type::name)
@@ -551,7 +559,7 @@ impl Builder<'_> {
                 ty: c.ty.unwrap_or(o.ty),
             });
             parts.push(self.push(Rel {
-                name: format!("{owner} の{}つ目の SELECT", k + 1),
+                name: format!("{owner} (SELECT {})", k + 1),
                 span: keyword(s.span),
                 cols: cols.collect(),
                 kind: RelKind::Part { query },
@@ -578,7 +586,7 @@ impl Builder<'_> {
             if scope.tables.iter().any(|(a, _)| *a == t.alias.name) {
                 return Err(Some(Diagnostic::new(
                     t.alias.span,
-                    format!("表の名前 `{}` が重複しています。別名を付けてください", t.alias.name),
+                    format!("table name `{}` is used twice. Give one of them an alias", t.alias.name),
                 )));
             }
             scope.tables.push((t.alias.name.clone(), &self.program.rels[rel].cols));
@@ -607,7 +615,7 @@ impl Builder<'_> {
             no_agg(e, "GROUP BY")?;
             let k = scope.typed(e)?.0;
             if k.columns().is_empty() {
-                return Err(Some(Diagnostic::new(e.span, "GROUP BY に定数は書けません")));
+                return Err(Some(Diagnostic::new(e.span, "GROUP BY cannot contain a constant")));
             }
             group_by.push(k);
         }
@@ -626,14 +634,14 @@ impl Builder<'_> {
                 _ => {
                     return Err(Some(Diagnostic::new(
                         it.expr.span,
-                        "計算した列には名前が必要です。`as 名前` を付けてください",
+                        "a calculated column needs a name. Add `as name`",
                     )));
                 }
             };
             if cols.iter().any(|c| c.name == name.name) {
                 return Err(Some(Diagnostic::new(
                     name.span,
-                    format!("出力の列 `{}` が重複しています", name.name),
+                    format!("output column `{}` appears twice", name.name),
                 )));
             }
             cols.push(Output {
@@ -655,8 +663,11 @@ impl Builder<'_> {
         if q.is_aggregate() {
             if let Some(it) = s.items.iter().find(|i| matches!(i.expr.kind, ExprKind::RowNumber { .. })) {
                 return Err(Some(
-                    Diagnostic::new(it.expr.span, "`row_number()` は、集計や GROUP BY と同じ SELECT には書けません")
-                        .note("先に WITH で集計し、その結果に番号を付けてください"),
+                    Diagnostic::new(
+                        it.expr.span,
+                        "`row_number()` cannot be in the same SELECT as an aggregate or GROUP BY",
+                    )
+                    .note("aggregate in a WITH first, and then number its rows"),
                 ));
             }
             for (e, a) in q
@@ -670,7 +681,7 @@ impl Builder<'_> {
                     let name = format!("{}.{}", scope.tables[t].0, scope.tables[t].1[c].name);
                     return Err(Some(Diagnostic::new(
                         a.span,
-                        format!("`{name}` は GROUP BY になく、集計もされていません"),
+                        format!("`{name}` is neither in GROUP BY nor aggregated"),
                     )));
                 }
             }
@@ -692,7 +703,10 @@ impl Builder<'_> {
                 let mut kind = self.claim(e, cols, ctes, cl.tested.is_some())?;
                 if let Some(a) = &cl.when {
                     if matches!(kind, ClaimKind::SumEq(..)) {
-                        return Err(Some(Diagnostic::new(e.span, "`implies` には、1行ごとの条件だけを書けます")));
+                        return Err(Some(Diagnostic::new(
+                            e.span,
+                            "`implies` can only be used with conditions on single rows",
+                        )));
                     }
                     no_agg(a, "`implies`")?;
                     let scope = Scope {
@@ -700,7 +714,7 @@ impl Builder<'_> {
                         fns: &self.fns,
                         args: None,
                     };
-                    kind = ClaimKind::Implies(scope.boolean(a, "`implies` の左側")?.0, Box::new(kind));
+                    kind = ClaimKind::Implies(scope.boolean(a, "the left side of `implies`")?.0, Box::new(kind));
                 }
                 out.push(Claim {
                     kind,
@@ -721,7 +735,7 @@ impl Builder<'_> {
             let (None, Some(t)) = (out.0, base.0) else {
                 return Err(Some(Diagnostic::new(
                     e.span,
-                    "合計の契約は `sum(出力列) = sum(参照元の表.列)` の形で書いてください",
+                    "write a contract on totals as `sum(output_column) = sum(source_table.column)`",
                 )));
             };
             let i = column(out.1, cols)?;
@@ -731,7 +745,11 @@ impl Builder<'_> {
                 if !matches!(ty, Type::Int | Type::Decimal) {
                     return Err(Some(Diagnostic::new(
                         n.span,
-                        format!("合計の契約には int か decimal の列が必要ですが、`{}` は {} です", n.name, ty.name()),
+                        format!(
+                            "a contract on totals needs int or decimal columns, but `{}` is {}",
+                            n.name,
+                            ty.name()
+                        ),
                     )));
                 }
             }
@@ -739,8 +757,8 @@ impl Builder<'_> {
         }
         if has_agg(e) {
             return Err(Some(
-                Diagnostic::new(e.span, "この形の集計の契約には対応していません")
-                    .note("書けるのは `sum(出力列) = sum(参照元の表.列)` です"),
+                Diagnostic::new(e.span, "this kind of contract on aggregates is not supported")
+                    .note("the supported form is `sum(output_column) = sum(source_table.column)`"),
             ));
         }
         let scope = Scope {
@@ -748,15 +766,15 @@ impl Builder<'_> {
             fns: &self.fns,
             args: None,
         };
-        let (x, _) = scope.boolean(e, "契約")?;
+        let (x, _) = scope.boolean(e, "a contract")?;
         Ok(match classify(&x, cols) {
             Some(k) => k,
             None if tested => ClaimKind::Row(x),
             None => {
                 return Err(Some(
-                    Diagnostic::new(e.span, "この形の契約は証明の対象外です")
-                        .note("証明できる形: `列 is not null`、`列 (= < <= > >=) 数値`、`列 in (値, ...)`、`列 is null or 列 >= 数値`、`sum(出力列) = sum(参照元の表.列)`、これらの `and` と、`条件 implies` を付けた形")
-                        .note("実行時に確かめるなら `tested 条件 because '理由'` と書けます"),
+                    Diagnostic::new(e.span, "sqpt cannot prove contracts of this form")
+                        .note("forms that can be proven: `column is not null`, `column (= < <= > >=) number`, `column in (value, ...)`, `column is null or column >= number`, `sum(output_column) = sum(source_table.column)`, these joined with `and`, and these after `condition implies`")
+                        .note("to check it on the real data instead, write `tested condition because 'reason'`"),
                 ));
             }
         })
@@ -842,8 +860,8 @@ fn ast_conjuncts(e: &ast::Expr) -> Vec<&ast::Expr> {
 
 fn column(n: &ast::Ident, cols: &[Col]) -> Result<usize> {
     cols.iter().position(|c| c.name == n.name).ok_or_else(|| {
-        Diagnostic::new(n.span, format!("列 `{}` はありません", n.name)).note(format!(
-            "ある列: {}",
+        Diagnostic::new(n.span, format!("there is no column `{}`", n.name)).note(format!(
+            "available columns: {}",
             cols.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(", ")
         ))
     })
@@ -854,7 +872,7 @@ fn columns(names: &[ast::Ident], cols: &[Col]) -> Result<Vec<usize>> {
     for n in names {
         let i = column(n, cols)?;
         if v.contains(&i) {
-            return Err(Diagnostic::new(n.span, format!("列 `{}` が重複しています", n.name)));
+            return Err(Diagnostic::new(n.span, format!("column `{}` appears twice", n.name)));
         }
         v.push(i);
     }
@@ -901,7 +919,7 @@ fn has_agg(e: &ast::Expr) -> bool {
 
 fn no_agg(e: &ast::Expr, place: &str) -> Result<()> {
     match find_agg(e) {
-        Some(s) => Err(Diagnostic::new(s, format!("{place} の中で集計関数は使えません"))),
+        Some(s) => Err(Diagnostic::new(s, format!("aggregate functions cannot be used in {place}"))),
         None => Ok(()),
     }
 }
@@ -916,7 +934,10 @@ struct Scope<'a> {
 fn check_size(e: &Expr, span: Span) -> Result<()> {
     let (n, depth) = size(e);
     if n > MAX_SIZE || depth > MAX_DEPTH {
-        return Err(Diagnostic::new(span, "関数を展開すると、計算式が大きくなりすぎます").note("途中の結果を WITH に分けてください"));
+        return Err(
+            Diagnostic::new(span, "the calculation becomes too large when its functions are expanded")
+                .note("split it by moving intermediate results into a WITH"),
+        );
     }
     Ok(())
 }
@@ -928,7 +949,7 @@ impl<'a> Scope<'a> {
         if t != Type::Bool {
             return Err(Diagnostic::new(
                 e.span,
-                format!("{place} には bool の条件が必要ですが、{} です", t.name()),
+                format!("{place} needs a bool condition, but this is {}", t.name()),
             ));
         }
         Ok((x, t))
@@ -947,7 +968,7 @@ impl<'a> Scope<'a> {
             no_agg(e, place)?;
             let (x, t) = self.typed(e)?;
             if x.columns().is_empty() {
-                return Err(Diagnostic::new(e.span, format!("{place} に定数は書けません")));
+                return Err(Diagnostic::new(e.span, format!("{place} cannot contain a constant")));
             }
             Ok((x, t))
         };
@@ -955,8 +976,8 @@ impl<'a> Scope<'a> {
         for e in partition {
             let (x, t) = key(e, "PARTITION BY")?;
             if t == Type::Float {
-                return Err(Diagnostic::new(e.span, "PARTITION BY に浮動小数は書けません")
-                    .note("割り算と avg の結果は、丸め誤差のために、同じはずの値が別の値になることがあります"));
+                return Err(Diagnostic::new(e.span, "PARTITION BY cannot contain a floating-point value")
+                    .note("because of rounding errors, results of division and avg that should be equal can differ"));
             }
             parts.push(x);
         }
@@ -977,7 +998,7 @@ impl<'a> Scope<'a> {
     fn numeric(&self, e: &ast::Expr) -> Result<(Expr, Type)> {
         let (x, t) = self.typed(e)?;
         if !t.is_numeric() {
-            return Err(Diagnostic::new(e.span, format!("数値が必要ですが、{} です", t.name())));
+            return Err(Diagnostic::new(e.span, format!("expected a number, but this is {}", t.name())));
         }
         Ok((x, t))
     }
@@ -987,7 +1008,7 @@ impl<'a> Scope<'a> {
         if unify(Some(t), Some(u)).is_err() {
             return Err(Diagnostic::new(
                 a.span.to(b.span),
-                format!("型が違うので比較できません（{} と {}）", t.name(), u.name()),
+                format!("cannot compare different types ({} and {})", t.name(), u.name()),
             ));
         }
         Ok((x, y))
@@ -1000,7 +1021,7 @@ impl<'a> Scope<'a> {
             ty = unify(ty, t).map_err(|_| {
                 Diagnostic::new(
                     e.span,
-                    format!("型が揃っていません（{} と {}）", ty.unwrap().name(), t.unwrap().name()),
+                    format!("the types do not match ({} and {})", ty.unwrap().name(), t.unwrap().name()),
                 )
             })?;
             v.push(x);
@@ -1014,16 +1035,16 @@ impl<'a> Scope<'a> {
             let mut known: Vec<&str> = self.fns.defs.keys().map(String::as_str).collect();
             known.sort();
             let known = ["sum", "count", "min", "max", "avg", "coalesce"].into_iter().chain(known);
-            return Err(Diagnostic::new(name.span, format!("関数 `{}` はありません", name.name))
-                .note(format!("使える関数: {}", known.collect::<Vec<_>>().join(", "))));
+            return Err(Diagnostic::new(name.span, format!("there is no function `{}`", name.name))
+                .note(format!("available functions: {}", known.collect::<Vec<_>>().join(", "))));
         };
         if args.len() != f.params.len() {
             let params: Vec<_> = f.params.iter().map(|(n, t)| format!("{n} {}", t.name())).collect();
             return Err(Diagnostic::new(
                 span,
-                format!("`{}` の引数は {} 個ですが、{} 個あります", name.name, f.params.len(), args.len()),
+                format!("`{}` takes {} arguments, but {} were given", name.name, f.params.len(), args.len()),
             )
-            .note(format!("定義: {}({})", name.name, params.join(", "))));
+            .note(format!("definition: {}({})", name.name, params.join(", "))));
         }
         let mut values = vec![];
         for (a, (param, want)) in args.iter().zip(&f.params) {
@@ -1031,7 +1052,7 @@ impl<'a> Scope<'a> {
             if !assignable(t, *want) {
                 return Err(Diagnostic::new(
                     a.span,
-                    format!("引数 `{param}` には {} が必要ですが、{} です", want.name(), t.name()),
+                    format!("parameter `{param}` needs {}, but this is {}", want.name(), t.name()),
                 ));
             }
             values.push((param.as_str(), x, t));
@@ -1062,7 +1083,7 @@ impl<'a> Scope<'a> {
                 if let Some(t) = table
                     && !self.tables.iter().any(|(a, _)| *a == t.name)
                 {
-                    return Err(Diagnostic::new(t.span, format!("`{}` という表は、ここでは参照できません", t.name)));
+                    return Err(Diagnostic::new(t.span, format!("table `{}` cannot be used here", t.name)));
                 }
                 let known: Vec<_> = self
                     .tables
@@ -1070,16 +1091,16 @@ impl<'a> Scope<'a> {
                     .filter(|(a, _)| table.is_none_or(|t| t.name == *a))
                     .flat_map(|(_, c)| c.iter().map(|c| c.name.as_str()))
                     .collect();
-                return Err(
-                    Diagnostic::new(name.span, format!("列 `{}` はありません", name.name)).note(format!("ある列: {}", known.join(", ")))
-                );
+                return Err(Diagnostic::new(name.span, format!("there is no column `{}`", name.name))
+                    .note(format!("available columns: {}", known.join(", "))));
             }
             _ => {
                 let c: Vec<_> = hits.iter().map(|(i, _)| format!("{}.{}", self.tables[*i].0, name.name)).collect();
-                return Err(
-                    Diagnostic::new(name.span, format!("列 `{}` は複数の表にあり、どれか決まりません", name.name))
-                        .note(format!("候補: {}", c.join(", "))),
-                );
+                return Err(Diagnostic::new(
+                    name.span,
+                    format!("column `{}` is ambiguous, because several tables have it", name.name),
+                )
+                .note(format!("candidates: {}", c.join(", "))));
             }
         })
     }
@@ -1091,7 +1112,7 @@ impl<'a> Scope<'a> {
             ExprKind::Call { name, args } => self.call(e.span, name, args)?,
             ExprKind::Column { table: None, name } if self.args.is_some() => {
                 let args = self.args.as_ref().unwrap();
-                let (_, x, t) = args.iter().find(|(n, ..)| *n == name.name).expect("定義のときに確認済み");
+                let (_, x, t) = args.iter().find(|(n, ..)| *n == name.name).expect("checked at the definition");
                 (x.clone(), Some(*t))
             }
             ExprKind::Column { table, name } => self.column(table.as_ref(), name)?,
@@ -1164,16 +1185,16 @@ impl<'a> Scope<'a> {
             ExprKind::RowNumber { .. } => {
                 return Err(Diagnostic::new(
                     e.span,
-                    "`row_number()` は、SELECT の列として `row_number() over (...) as 名前` の形だけで書けます",
+                    "`row_number()` can only be a column of a SELECT, in the form `row_number() over (...) as name`",
                 )
-                .note("番号で絞り込むには、WITH で番号を付けてから、次の SELECT の `where 名前 = 1` で絞ってください"));
+                .note("to filter by the number, add it in a WITH and then use `where name = 1` in the next SELECT"));
             }
             ExprKind::Agg { func, distinct, arg } => {
                 let Some(a) = arg else {
                     return Ok((Expr::Agg(*func, false, None), Some(Type::Int)));
                 };
                 if let Some(s) = find_agg(a) {
-                    return Err(Diagnostic::new(s, "集計関数を入れ子にはできません"));
+                    return Err(Diagnostic::new(s, "aggregate functions cannot be nested"));
                 }
                 use ast::AggFunc::*;
                 let (x, t) = match func {
