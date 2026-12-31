@@ -90,7 +90,7 @@ pub fn lex(file: usize, src: &str) -> Result<Vec<Token>> {
         } else {
             let msg = match c {
                 '"' | '`' | '[' => "quoted names are not supported".to_string(),
-                '{' => "templates such as Jinja are not supported. Refer to other tables by their source / model name".to_string(),
+                '{' => "templates are not supported. Refer to other tables by their source / model name".to_string(),
                 _ => format!("unsupported character `{c}`"),
             };
             return Err(Diagnostic::new(span(i, i + c.len_utf8()), msg));
