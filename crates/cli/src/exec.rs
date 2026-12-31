@@ -1,6 +1,6 @@
 //! `run` and `show`: check the assumptions of the proofs on the real data, and then run on the database
 
-use crate::duckdb::DuckDb;
+use crate::duckdb::{self, DuckDb};
 use crate::postgres::Postgres;
 use crate::render;
 use crate::session::{Database, Existing, Row};
@@ -52,16 +52,62 @@ fn exit_code(r: Result<(), Failure>, unchanged: &str) -> u8 {
     code
 }
 
-fn open(d: &dyn Dialect, database: &OsStr, readonly: bool) -> Result<Box<dyn Database>, String> {
-    Ok(match d.name() {
-        "postgres" => Box::new(Postgres::open(database, readonly)?),
-        _ => Box::new(DuckDb::open(database, readonly)?),
+/// Opens a database, read-only or not
+type Open = fn(&OsStr, bool) -> Result<Box<dyn Database>, String>;
+
+/// A database that sqpt can connect to
+struct Connector {
+    /// The name of its dialect
+    dialect: &'static str,
+    open: Open,
+    /// What people should know before they run the generated SQL
+    sql_note: Option<fn() -> String>,
+}
+
+/// To support another database, implement `Database` and add it here
+const CONNECTORS: [Connector; 2] = [
+    Connector {
+        dialect: "duckdb",
+        open: |database, readonly| Ok(Box::new(DuckDb::open(database, readonly)?)),
+        sql_note: Some(duckdb::optimizer_note),
+    },
+    Connector {
+        dialect: "postgres",
+        open: |database, readonly| Ok(Box::new(Postgres::open(database, readonly)?)),
+        sql_note: None,
+    },
+];
+
+fn connector(d: &dyn Dialect) -> Result<&'static Connector, String> {
+    CONNECTORS.iter().find(|c| c.dialect == d.name()).ok_or_else(|| {
+        format!(
+            "`run` and `show` do not support {} yet, only {}",
+            d.name(),
+            supported().join(" and ")
+        )
     })
 }
 
-/// Whether `run` and `show` support the dialect
-pub fn supports(d: &dyn Dialect) -> bool {
-    matches!(d.name(), "duckdb" | "postgres")
+/// The dialects that `run` and `show` support
+pub fn supported() -> [&'static str; CONNECTORS.len()] {
+    CONNECTORS.map(|c| c.dialect)
+}
+
+pub fn sql_note(d: &dyn Dialect) -> Option<String> {
+    connector(d).ok()?.sql_note.map(|note| note())
+}
+
+/// Finds mistakes that are clear before connecting. The message leaves out the connection, because it may contain a password
+pub fn check_database(d: &dyn Dialect, database: &OsStr) -> Result<(), String> {
+    let postgres = database.to_str().is_some_and(|s| s.starts_with("postgres") && s.contains("://"));
+    if connector(d)?.dialect == "duckdb" && postgres {
+        return Err("--database is a PostgreSQL connection, so add `--dialect postgres`".into());
+    }
+    Ok(())
+}
+
+fn open(d: &dyn Dialect, database: &OsStr, readonly: bool) -> Result<Box<dyn Database>, String> {
+    (connector(d)?.open)(database, readonly)
 }
 
 /// Creates the views and tables. If anything fails, nothing changes
@@ -71,9 +117,8 @@ pub fn run(sql: &Emitter, database: &OsStr, verify: bool, combine: bool, files: 
 }
 
 /// Shows the result of a model. Opens the database read-only
-pub fn show(p: &Program, d: &dyn Dialect, model: RelId, database: &OsStr, combine: bool, files: &[SourceFile]) -> u8 {
-    let sql = Emitter { p, d, schema: None };
-    exit_code(show_rows(&sql, model, database, combine, files), "no result is shown")
+pub fn show(sql: &Emitter, model: RelId, database: &OsStr, combine: bool, files: &[SourceFile]) -> u8 {
+    exit_code(show_rows(sql, model, database, combine, files), "no result is shown")
 }
 
 pub fn models(p: &Program) -> impl Iterator<Item = RelId> {

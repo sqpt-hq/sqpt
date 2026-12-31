@@ -4,6 +4,7 @@
 //! The same input gives the same output, so that changes can be reviewed.
 
 use crate::catalog::{Catalog, Column, ColumnDoc, FunctionDoc, Statement, Status, Step, TableDoc, WithDoc, one_row};
+use crate::sql_files::generated_files;
 use sqpt_core::NAME;
 use sqpt_core::ir::RelId;
 use std::collections::{BTreeMap, BTreeSet};
@@ -727,16 +728,7 @@ pub fn write(out: &Path, files: &BTreeMap<String, String>) -> std::io::Result<()
     }
     let mut old = vec![];
     for dir in ["tables", "functions"] {
-        let entries = match fs::read_dir(out.join(dir)) {
-            Err(e) if e.kind() == ErrorKind::NotFound => continue,
-            entries => entries?,
-        };
-        for e in entries {
-            let e = e?;
-            if e.file_type()?.is_file() && is_generated(&e.path())? {
-                old.push(e.path());
-            }
-        }
+        old.extend(generated_files(&out.join(dir), is_generated)?);
     }
     for path in old {
         fs::remove_file(path)?;
