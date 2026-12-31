@@ -14,6 +14,7 @@ impl Dir {
         Dir(d)
     }
     fn write(&self, name: &str, text: &str) {
+        fs::create_dir_all(self.0.join(name).parent().unwrap()).unwrap();
         fs::write(self.0.join(name), text).unwrap();
     }
     fn run(&self, args: &[&str]) -> (i32, String) {
@@ -415,4 +416,204 @@ fn combine_checks() {
         "{sql}"
     );
     assert_eq!(d.run(&["check", "--combine-checks"]).0, 2);
+}
+
+/// A project with the examples in docs/projects.md
+fn project(name: &str) -> Dir {
+    let d = Dir::new(name);
+    assert_eq!(d.run(&["init"]).0, 0);
+    let doc = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/projects.md")).unwrap();
+    let mut n = 0;
+    for b in doc.split("```").skip(1).step_by(2) {
+        if let Some((path, text)) = b.strip_prefix("sql\n-- ").and_then(|b| b.split_once('\n')) {
+            d.write(path, text);
+            n += 1;
+        }
+    }
+    assert_eq!(n, 3);
+    d
+}
+
+#[test]
+fn init_creates_a_project() {
+    let d = Dir::new("init");
+    d.write("p/README.md", "mine");
+    let (code, out) = d.run(&["init", "p"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(fs::read_to_string(d.0.join("p/README.md")).unwrap(), "mine");
+    for f in ["sources", "facts", "dimensions"] {
+        assert!(d.0.join("p/sqls").join(f).join(".gitkeep").is_file());
+    }
+    // The settings can be read, and there is nothing to check yet
+    let (code, out) = d.run(&["check", "p"]);
+    assert!(code == 2 && out.contains("no .sqpt files yet"), "{out}");
+    let before = fs::read_to_string(d.0.join("p/sqpt.toml")).unwrap();
+    let (code, out) = d.run(&["init", "p"]);
+    assert!(code == 2 && out.contains("already exists"), "{out}");
+    assert_eq!(fs::read_to_string(d.0.join("p/sqpt.toml")).unwrap(), before);
+    assert_eq!(d.run(&["init", "a", "b"]).0, 2);
+    assert_eq!(d.run(&["init", "--nope"]).0, 2);
+}
+
+#[test]
+fn directories_are_namespaces() {
+    let d = project("namespaces");
+    let (code, out) = d.run(&["build"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(d.files("models"), ["001_dimensions__customers.sql", "002_facts__orders.sql"]);
+    let sql = fs::read_to_string(d.0.join("sqpt-out/models/002_facts__orders.sql")).unwrap();
+    assert!(
+        sql.contains("view facts__orders as\n-- sqpt: sqls/facts/orders.sqpt\nselect") && sql.contains("from raw.orders as orders"),
+        "{sql}"
+    );
+    let test = fs::read_to_string(d.0.join("sqpt-out/tests/source_sources__orders__grain.sql")).unwrap();
+    assert!(test.contains("-- sqpt: sqls/sources/shop.sqpt\nselect"), "{test}");
+
+    // The whole project is used from any directory inside it, but a part of it cannot be checked alone
+    let inner = Dir(d.0.join("sqls/facts"));
+    let (code, out) = inner.run(&["build"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(!inner.0.join("sqpt-out").exists());
+    let (code, out) = inner.run(&["check", "orders.sqpt"]);
+    assert!(code == 2 && out.contains("is in a project"), "{out}");
+    // A project inside a directory that is not a project
+    let (code, out) = Dir(d.0.parent().unwrap().into()).run(&["check", "namespaces"]);
+    assert_eq!(code, 0, "{out}");
+    let outer = Dir::new("namespaces_outer");
+    outer.write("a.sqpt", SOURCE);
+    outer.write("p/sqpt.toml", "");
+    let (code, out) = outer.run(&["check"]);
+    assert!(code == 2 && out.contains("separate project"), "{out}");
+}
+
+#[test]
+fn names_in_projects() {
+    let d = project("project_names");
+    for (path, text, want) in [
+        (
+            "facts/x",
+            "model x grain order_id as select order_id from ../orders;",
+            "the same name exists in another directory: `/facts/orders`, `/sources/orders`",
+        ),
+        (
+            "facts/x",
+            "model x grain order_id as select order_id from ../../orders;",
+            "above the top directory",
+        ),
+        (
+            "facts/x",
+            "model x grain order_id as select order_id from sources/orders;",
+            "a path starts with",
+        ),
+        (
+            "facts/x",
+            "model orders grain order_id as select order_id from ../sources/orders;",
+            "`/facts/orders` is declared twice",
+        ),
+        (
+            "x",
+            "model facts__orders grain order_id as select order_id from ./sources/orders;",
+            "would both be named `facts__orders`",
+        ),
+        (
+            "facts/x",
+            "model x grain order_id as with orders grain order_id as (select order_id from ../sources/orders) select order_id from orders;",
+            "CTE `orders`",
+        ),
+        // In the SQL, this CTE would hide the view of another model
+        (
+            "x",
+            "model x grain order_id as with facts__orders grain order_id as (select order_id from /sources/orders) select order_id from facts__orders;",
+            "CTE `facts__orders`",
+        ),
+        (
+            "facts/x",
+            "model x grain order_id as select o.order_id from orders join ../sources/orders as o on o.order_id = orders.order_id join ../sources/orders on true;",
+            "`orders` is used twice",
+        ),
+        (
+            "facts/my-dir/x",
+            "model x grain order_id as select order_id from /sources/orders;",
+            "directory name `my-dir`",
+        ),
+        (
+            "facts/x",
+            "model x grain order_id as select order_id from y; model y grain order_id as select order_id from ../facts/x;",
+            "circular reference: /facts/x → /facts/y → /facts/x",
+        ),
+    ] {
+        let path = format!("sqls/{path}.sqpt");
+        d.write(&path, text);
+        let (code, out) = d.run(&["check"]);
+        assert!(code == 2 && out.contains(want), "{text}\n{want}\n{out}");
+        fs::remove_file(d.0.join(path)).unwrap();
+    }
+    // A CTE can have the name of something in another directory. Functions are found from the file that contains them
+    d.write(
+        "sqls/facts/deep/x.sqpt",
+        "model x grain order_id as with orders grain order_id as (select order_id, /functions/f(amount) as a from ../orders)
+         select order_id, a from orders;",
+    );
+    d.write(
+        "sqls/functions/f.sqpt",
+        "function f(x int) returns int as g(x) + 1; function g(x int) returns int as x * 2;",
+    );
+    let (code, out) = d.run(&["check"]);
+    assert_eq!(code, 0, "{out}");
+    let plain = Dir::new("project_names_plain");
+    plain.write("a.sqpt", "model x grain id as select id from ../a/b;");
+    let (code, out) = plain.run(&["check"]);
+    assert!(code == 2 && out.contains("only in a project"), "{out}");
+}
+
+#[test]
+fn materialization_of_directories() {
+    let d = project("materialization");
+    let model = |name: &str| format!("model {name} grain order_id as select order_id from /sources/orders;");
+    d.write("sqls/facts/daily/a.sqpt", &model("a"));
+    d.write("sqls/facts/daily/recent/b.sqpt", &model("b"));
+    d.write("sqls/facts/daily/c.sqpt", &model("c materialized"));
+    d.write("sqls/facts_old/d.sqpt", &model("d"));
+    let tables = |settings: &str| {
+        d.write("sqpt.toml", settings);
+        let (code, out) = d.run(&["build"]);
+        assert_eq!(code, 0, "{out}");
+        let sql = |f: &String| fs::read_to_string(d.0.join("sqpt-out/models").join(f)).unwrap();
+        let files = d.files("models").into_iter().filter(|f| sql(f).contains("create or replace table"));
+        let mut names: Vec<_> = files.map(|f| f[4..].trim_end_matches(".sql").to_string()).collect();
+        names.sort();
+        names.join(" ")
+    };
+    assert_eq!(tables(""), "facts__daily__c");
+    assert_eq!(
+        tables("[materialization]\n\"facts\" = \"table\""),
+        "facts__daily__a facts__daily__c facts__daily__recent__b facts__orders"
+    );
+    // The deepest directory decides, whatever the order of the lines
+    assert_eq!(
+        tables("[materialization]\n\"facts/daily\" = \"view\"\n\"/facts/\" = \"table\""),
+        "facts__daily__c facts__orders"
+    );
+    assert_eq!(
+        tables("[materialization]\n\".\" = \"table\"\n\"facts\" = \"view\"\n\"facts/daily/recent\" = \"table\""),
+        "dimensions__customers facts__daily__c facts__daily__recent__b facts_old__d"
+    );
+    for (settings, want) in [
+        ("[materialization]\n\"fact\" = \"table\"", "no directory `fact` in `sqls`"),
+        ("[materialization]\n\"facts\" = \"tabel\"", "but found \"tabel\""),
+        ("[materialization]\n\"facts\" = true", "expected \"view\" or \"table\""),
+        ("[materialization]\n\"facts\" = \"table\"\n\"facts/\" = \"view\"", "is set twice"),
+        ("[materialisation]\n\"facts\" = \"table\"", "no setting `materialisation`"),
+        ("sqls = \"../x\"", "inside the project"),
+        ("sqls = \"nope\"", "no directory `nope`"),
+        ("sqls = ", "sqpt.toml:1:"),
+    ] {
+        d.write("sqpt.toml", settings);
+        let (code, out) = d.run(&["build"]);
+        assert!(
+            code == 2 && out.contains(want) && out.contains("--> sqpt.toml:"),
+            "{settings}\n{out}"
+        );
+        assert!(d.files("models").is_empty(), "old SQL must not remain");
+    }
 }

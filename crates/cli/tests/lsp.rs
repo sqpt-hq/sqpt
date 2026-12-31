@@ -297,3 +297,39 @@ model m grain id as select id, plus(id) as x from o;";
     let h = c.at("textDocument/hover", &path, text, "a >= 0 implies");
     assert!(h["contents"]["value"].as_str().unwrap().starts_with("**proven**"), "{h}");
 }
+
+#[test]
+fn projects_with_namespaces() {
+    // The project is inside the open folder, next to files that belong to no project
+    let d = dir("project");
+    let write = |path: &str, text: &str| {
+        let p = d.join(path);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, text).unwrap();
+        p
+    };
+    write("other.sqpt", SOURCE);
+    let settings = write("p/sqpt.toml", "");
+    let source = write("p/sqls/sources/a.sqpt", SOURCE);
+    let model = "model orders grain id ensures sum(amount) = sum(../sources/orders.amount) as select id, amount from ../sources/orders;";
+    let facts = write("p/sqls/facts/a.sqpt", model);
+    let mut c = Client::start(&d, Value::Null);
+    c.open(&facts, model);
+    assert_eq!(c.wait(&facts, 1), Vec::<Value>::new());
+    let there = json!({ "uri": uri(&source), "range": {
+        "start": { "line": 0, "character": 7 }, "end": { "line": 0, "character": 13 },
+    }});
+    assert_eq!(c.at("textDocument/definition", &facts, model, "orders;"), there);
+    assert_eq!(c.at("textDocument/definition", &facts, model, "orders.amount"), there);
+    let h = c.at("textDocument/hover", &facts, model, "orders grain");
+    assert!(h["contents"]["value"].as_str().unwrap().contains("`/facts/orders`"), "{h}");
+
+    // A problem in the settings is shown there
+    fs::write(&settings, "nope = 1").unwrap();
+    c.change(&facts, 2, model);
+    c.wait(&facts, 2);
+    while c.shown.get(&uri(&settings)).is_none_or(Vec::is_empty) {
+        c.receive();
+    }
+    assert!(first_line(&c.shown[&uri(&settings)][0]).contains("no setting `nope`"));
+}

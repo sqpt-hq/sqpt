@@ -268,3 +268,27 @@ fn errors() {
     assert_eq!(code, 2, "{out}");
     assert!(out.contains("error: "), "{out}");
 }
+
+#[test]
+fn projects() {
+    let Some(db) = Db::new("project") else { return };
+    db.write("");
+    for d in ["sqls/sources", "sqls/facts"] {
+        fs::create_dir_all(db.dir.join(d)).unwrap();
+    }
+    fs::rename(db.dir.join("a.sqpt"), db.dir.join("sqls/sources/a.sqpt")).unwrap();
+    let model = |name: &str| format!("model {name} grain id tested id > 0 because 'x' as select id from ../sources/orders;");
+    fs::write(db.dir.join("sqls/facts/a.sqpt"), model("orders")).unwrap();
+    for (how, want) in [
+        ("table", "r facts__orders"),
+        ("view", "v facts__orders"),
+        ("view", "v facts__orders"),
+    ] {
+        fs::write(db.dir.join("sqpt.toml"), format!("[materialization]\nfacts = \"{how}\"")).unwrap();
+        db.run(0);
+        assert_eq!(db.objects(), want);
+    }
+    // The limit applies to the name with the directories
+    fs::write(db.dir.join("sqls/facts/a.sqpt"), model(&"x".repeat(57))).unwrap();
+    assert!(db.run(2).contains("at most 63 bytes"));
+}

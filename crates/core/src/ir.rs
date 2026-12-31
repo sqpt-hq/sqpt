@@ -15,6 +15,8 @@ pub struct Program {
     pub calls: Vec<(Span, usize)>,
     /// Whether this program exists to check the contracts of a function
     pub is_function: bool,
+    /// In a project, the path of each file. The SQL has it as a comment, so that a query in the history of the database can be traced back
+    pub files: Vec<String>,
 }
 
 /// A user-defined function. Its calls are already replaced with its calculation
@@ -30,6 +32,7 @@ pub struct Function {
 
 #[derive(Debug, Clone)]
 pub struct Rel {
+    /// In a project, the path of a source or model, such as `/facts/orders`
     pub name: String,
     pub span: Span,
     pub cols: Vec<Col>,
@@ -80,7 +83,19 @@ pub enum Body {
     },
 }
 
+/// The name of a model in the database, such as `facts__orders`. It always contains the directories, so that adding a file never changes it
+pub fn sql_name(name: &str) -> String {
+    name.trim_start_matches('/').replace('/', "__")
+}
+
 impl Rel {
+    pub fn sql_name(&self) -> String {
+        sql_name(&self.name)
+    }
+    /// The name without the directories
+    pub fn short_name(&self) -> &str {
+        self.name.rsplit('/').next().unwrap_or(&self.name)
+    }
     /// None for a source or a `union`
     pub fn query(&self) -> Option<&Query> {
         match &self.kind {

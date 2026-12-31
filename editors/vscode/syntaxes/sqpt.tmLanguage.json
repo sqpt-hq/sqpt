@@ -10,6 +10,10 @@
       "patterns": [{ "name": "constant.character.escape.sqpt", "match": "''" }]
     },
     {
+      "name": "entity.name.type.sqpt",
+      "match": "(?<![\\p{L}\\p{N}_)./])(?:\\.\\.?)?(?:/(?:\\.\\.?(?=/)|[\\p{L}_][\\p{L}\\p{N}_]*))+"
+    },
+    {
       "match": "(?i)\\b(source|model|function)\\s+([\\p{L}_][\\p{L}\\p{N}_]*)",
       "captures": {
         "1": { "name": "keyword.declaration.sqpt" },

@@ -55,6 +55,19 @@ violated: contract `ensures sum(total) = sum(orders.amount)` is false (counterex
 
 **[Try it yourself in 5 minutes](docs/quickstart.md)**, including the fix and what happens when the data itself is wrong.
 
+## Projects
+
+For more than a few files, create a project:
+
+```sh
+sqpt init my_project
+```
+
+This creates a settings file, an empty README and the directories `sqls/sources`, `sqls/facts` and `sqls/dimensions`.
+Each directory is a namespace, so `facts/orders` and `sources/orders` can both exist. Refer to other directories with a path, such as `from ../sources/orders`. In `sqpt.toml`, you choose for each directory whether its models are saved as views or tables.
+
+**[Projects](docs/projects.md)** describes the paths, the settings and the names in the database.
+
 ## Usage
 
 ```sh
@@ -179,7 +192,7 @@ code --install-extension sqpt.vsix
 
 If `sqpt` is not on your PATH, set its location in the `sqpt.path` setting.
 
-The whole open folder is checked as one project. If tables in different directories have the same name, separate them with `sqpt.projects`. This repository uses `examples/*`.
+A directory with `sqpt.toml` is checked as [a project](docs/projects.md). Without one, the whole open folder is checked together. If tables in different directories then have the same name, separate them with `sqpt.projects`. This repository uses `examples/*`.
 
 ### Other editors
 
@@ -241,7 +254,7 @@ On Windows, users will download and extract `sqpt-x86_64-pc-windows-msvc.zip`. T
 |---|---|
 | `crates/syntax` | Lexer, parser, and syntax tree with source positions |
 | `crates/core` | Name resolution, type checking, prover, counterexample search, and SQL output |
-| `crates/cli` | `check` / `build` / `run` / `show` / `lsp` and error messages |
+| `crates/cli` | `init` / `check` / `build` / `run` / `show` / `lsp` and error messages |
 | `crates/testing` | Random tests and fault tests |
 | `editors/vscode` | VS Code extension |
 | `install.sh` | Installs a released `sqpt` on macOS and Linux |

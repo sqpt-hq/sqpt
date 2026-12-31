@@ -3,8 +3,8 @@
 //! The main thread receives messages and another thread runs the proofs. Proofs start once typing stops, so they never block it.
 //! Go to definition and hover use the last result that could be parsed, and only for files whose text has not changed since then.
 
+use crate::project::{self, Input};
 use crate::report::{self, Finding};
-use crate::{compile, walk};
 use serde_json::{Value, json};
 use sqpt_core::dialect::{self, Dialect};
 use sqpt_core::prove::{self, Outcome, Proof};
@@ -345,11 +345,13 @@ fn work(state: Shared, changes: Receiver<()>) {
     }
 }
 
-/// The project of this file. If it is in none, the directory of the file
+/// The projects to check: the listed ones, those with `sqpt.toml` that contain an open file, and the directories of files in no project
 fn projects(projects: &[PathBuf], docs: &HashMap<PathBuf, Doc>) -> BTreeSet<PathBuf> {
-    let mut all: BTreeSet<PathBuf> = projects.iter().cloned().collect();
+    let mut all: BTreeSet<PathBuf> = projects.iter().map(|p| project::root(p).unwrap_or(p.clone())).collect();
     for d in docs.keys() {
-        if !projects.iter().any(|p| d.starts_with(p)) {
+        if let Some(root) = project::root(d) {
+            all.insert(root);
+        } else if !projects.iter().any(|p| d.starts_with(p)) {
             all.extend(d.parent().map(Path::to_path_buf));
         }
     }
@@ -357,35 +359,36 @@ fn projects(projects: &[PathBuf], docs: &HashMap<PathBuf, Doc>) -> BTreeSet<Path
 }
 
 /// The same files as `check directory`. Open files use their unsaved text
-fn load(dir: &Path, docs: &HashMap<PathBuf, Doc>) -> io::Result<(Vec<PathBuf>, Vec<SourceFile>)> {
-    let mut paths = vec![];
-    walk(dir, &mut paths)?;
+fn load(dir: &Path, docs: &HashMap<PathBuf, Doc>) -> Result<Input, String> {
+    let read = |p: &Path| match docs.get(p) {
+        Some(d) => Ok(d.text.clone()),
+        None => std::fs::read_to_string(p),
+    };
     let new = docs
         .keys()
-        .filter(|d| d.starts_with(dir) && d.extension().is_some_and(|x| x == EXTENSION));
-    for d in new {
-        if !paths.contains(d) && !d.exists() {
-            paths.push(d.clone());
-        }
+        .filter(|d| d.starts_with(dir) && d.extension().is_some_and(|x| x == EXTENSION) && !d.exists());
+    if project::is_project(dir) {
+        return project::load(dir, &read, &new.cloned().collect::<Vec<_>>());
     }
+    let mut paths = vec![];
+    // Projects inside this directory are separate. They are checked when one of their files is open
+    project::walk(dir, &mut paths, &mut vec![]).map_err(|e| format!("{}: {e}", dir.display()))?;
+    paths.extend(new.filter(|d| project::root(d).is_none()).cloned());
     let files = paths.iter().map(|p| {
-        let text = match docs.get(p) {
-            Some(d) => d.text.clone(),
-            None => std::fs::read_to_string(p).map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", p.display())))?,
-        };
+        let text = read(p).map_err(|e| format!("{}: {e}", p.display()))?;
         Ok(SourceFile {
             name: p.strip_prefix(dir).unwrap_or(p).display().to_string(),
             text,
         })
     });
-    let files = files.collect::<io::Result<_>>()?;
-    Ok((paths, files))
+    let files = files.collect::<Result<_, String>>()?;
+    Ok(Input::new(paths, files))
 }
 
 /// Checks in the same order as `check` in the CLI, and stops at the same points
-fn check(files: &[SourceFile], d: &'static dyn Dialect) -> (Vec<Finding>, Option<(Program, Proof)>) {
+fn check(input: &Input, d: &'static dyn Dialect) -> (Vec<Finding>, Option<(Program, Proof)>) {
     let error = |d| Finding::new("error", d);
-    let program = match compile(files) {
+    let program = match input.compile() {
         Ok(p) => p,
         Err(errors) => return (errors.into_iter().map(error).collect(), None),
     };
@@ -419,20 +422,21 @@ fn refresh(state: &Shared) {
     let mut all: BTreeMap<PathBuf, Vec<Value>> = BTreeMap::new();
     let mut analyses = vec![];
     for dir in &dirs {
-        let (paths, files) = match load(dir, &docs) {
+        let input = match load(dir, &docs) {
             Ok(x) => x,
             Err(e) => {
                 notify(
                     "window/logMessage",
-                    json!({ "type": 1, "message": format!("cannot read this file: {e}") }),
+                    json!({ "type": 1, "message": format!("cannot read the files: {e}") }),
                 );
                 continue;
             }
         };
-        if files.is_empty() {
+        if input.files.is_empty() {
             continue;
         }
-        let (found, checked) = check(&files, dialect);
+        let (found, checked) = check(&input, dialect);
+        let Input { paths, files, .. } = input;
         for f in &found {
             let path = &paths[f.diagnostic.span.file];
             all.entry(path.clone()).or_default().push(to_lsp(f, &paths, &files, &docs));
@@ -581,7 +585,7 @@ fn target<'a>(s: &'a State, params: &Value) -> Option<(&'a Analysis, usize, Targ
         // The orders in `sum(orders.amount)`, and the table after `references`
         let w = word(text, at);
         if let Some(t) = rel.claims[n].kind.other()
-            && text[w.start..w.end].eq_ignore_ascii_case(&p.rels[t].name)
+            && text[w.start..w.end].eq_ignore_ascii_case(p.rels[t].short_name())
         {
             return Some((a, file, Target::Rel(t, Span { file, ..w })));
         }
@@ -722,7 +726,7 @@ mod tests {
     fn half_written_files() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
         let mut paths = vec![];
-        walk(&root, &mut paths).unwrap();
+        project::walk(&root, &mut paths, &mut vec![]).unwrap();
         assert!(paths.len() >= 6);
         std::thread::scope(|scope| {
             for path in &paths {
@@ -739,7 +743,7 @@ mod tests {
                             text: text.clone(),
                         }];
                         let start = std::time::Instant::now();
-                        let (found, _) = check(&files, dialect::ALL[0]);
+                        let (found, _) = check(&Input::new(vec![], files.to_vec()), dialect::ALL[0]);
                         for f in &found {
                             to_lsp(f, std::slice::from_ref(path), &files, &HashMap::new());
                         }

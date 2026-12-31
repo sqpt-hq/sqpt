@@ -8,14 +8,102 @@ use std::collections::{HashMap, HashSet};
 
 /// Resolves the declarations of all files and puts them in dependency order.
 pub fn resolve(items: Vec<Item>) -> std::result::Result<Program, Vec<Diagnostic>> {
+    resolve_all(items, Paths { dirs: None })
+}
+
+/// Resolves a project, where each directory is a namespace. `dirs` has the directory of each file, such as `/facts/daily`, or an empty
+/// string for the top directory
+pub fn resolve_project(items: Vec<Item>, dirs: &[String]) -> std::result::Result<Program, Vec<Diagnostic>> {
+    resolve_all(items, Paths { dirs: Some(dirs) })
+}
+
+/// Finds the full name, such as `/facts/orders`, for a name in a file
+#[derive(Clone, Copy)]
+struct Paths<'a> {
+    /// None outside a project, where all names are in one namespace
+    dirs: Option<&'a [String]>,
+}
+
+impl Paths<'_> {
+    fn full(&self, n: &ast::Ident) -> Result<String> {
+        let Some(dirs) = self.dirs else {
+            if n.name.contains('/') {
+                return Err(Diagnostic::new(n.span, "a path can be used only in a project")
+                    .note("a project is a directory with `sqpt.toml`. `sqpt init` creates one"));
+            }
+            return Ok(n.name.clone());
+        };
+        let dir = &dirs[n.span.file];
+        if !n.name.contains('/') {
+            return Ok(format!("{dir}/{}", n.name));
+        }
+        let (mut out, rest) = match n.name.strip_prefix('/') {
+            Some(rest) => (vec![], rest),
+            None => (dir.split('/').skip(1).collect(), n.name.as_str()),
+        };
+        for part in rest.split('/') {
+            match part {
+                "." => {}
+                ".." if out.pop().is_none() => {
+                    return Err(Diagnostic::new(
+                        n.span,
+                        format!("`{}` goes above the top directory of the project", n.name),
+                    ));
+                }
+                ".." => {}
+                p => out.push(p),
+            }
+        }
+        Ok(format!("/{}", out.join("/")))
+    }
+}
+
+/// A note for a name that is not found, if it exists in other directories
+fn elsewhere<'k>(name: &str, known: impl Iterator<Item = &'k String>, d: Diagnostic) -> Diagnostic {
+    let last = |s: &str| s.rsplit('/').next().unwrap_or(s).to_string();
+    let mut found: Vec<_> = known
+        .filter(|k| *k != name && last(k) == last(name))
+        .map(|k| format!("`{k}`"))
+        .collect();
+    found.sort();
+    if found.is_empty() {
+        return d;
+    }
+    d.note(format!("the same name exists in another directory: {}", found.join(", ")))
+}
+
+fn resolve_all(items: Vec<Item>, paths: Paths) -> std::result::Result<Program, Vec<Diagnostic>> {
     let mut errors = vec![];
+    let mut keys = vec![];
     let mut names: HashMap<String, usize> = HashMap::new();
     for (i, it) in items.iter().enumerate() {
         let n = item_name(it);
-        if names.contains_key(&n.name) {
-            errors.push(Diagnostic::new(n.span, format!("`{}` is declared twice", n.name)));
+        let key = paths.full(n).map_err(|d| vec![d])?;
+        if names.contains_key(&key) {
+            errors.push(Diagnostic::new(n.span, format!("`{key}` is declared twice")));
         } else {
-            names.insert(n.name.clone(), i);
+            names.insert(key.clone(), i);
+        }
+        keys.push(key);
+    }
+    // `/a/b__c` and `/a__b/c` would be the same view in the database
+    let mut models: HashMap<String, &String> = HashMap::new();
+    let mut sources: HashMap<String, &String> = HashMap::new();
+    for (it, key) in items.iter().zip(&keys) {
+        let seen = match it {
+            Item::Source(_) => &mut sources,
+            Item::Model(_) => &mut models,
+            Item::Function(_) => continue,
+        };
+        let name = sql_name(key);
+        match seen.get(&name) {
+            Some(other) if *other != key => errors.push(Diagnostic::new(
+                item_name(it).span,
+                format!("`{key}` and `{other}` would both be named `{name}` in the output. Rename one of them"),
+            )),
+            _ => {
+                seen.insert(name, key);
+            }
         }
     }
     // Table names without a schema. If a CTE or view had the same name, the SQL would read the wrong table
@@ -26,20 +114,21 @@ pub fn resolve(items: Vec<Item>) -> std::result::Result<Program, Vec<Diagnostic>
             _ => None,
         })
         .collect();
-    for it in &items {
+    for (it, key) in items.iter().zip(&keys) {
         let Item::Model(m) = it else { continue };
         // Conflicts with tables that have a schema depend on the dialect and the destination, so dialect::check looks for them
-        if bare.contains(&m.name.name) {
+        if bare.contains(&sql_name(key)) {
             errors.push(Diagnostic::new(
                 m.name.span,
                 format!(
                     "model `{}` has the same name as the table of a source, so its output would conflict with that table",
-                    m.name.name
+                    sql_name(key)
                 ),
             ));
         }
         for c in &m.query.ctes {
-            if names.contains_key(&c.name.name) || bare.contains(&c.name.name) {
+            let same_dir = paths.full(&c.name).is_ok_and(|k| names.contains_key(&k));
+            if same_dir || models.contains_key(&c.name.name) || bare.contains(&c.name.name) {
                 errors.push(Diagnostic::new(
                     c.name.span,
                     format!(
@@ -52,8 +141,13 @@ pub fn resolve(items: Vec<Item>) -> std::result::Result<Program, Vec<Diagnostic>
     }
 
     let mut b = Builder {
-        fns: Fns::default(),
+        fns: Fns {
+            paths,
+            defs: HashMap::new(),
+            calls: RefCell::default(),
+        },
         items: &items,
+        keys: &keys,
         names,
         program: Program::default(),
         state: vec![State::New; items.len()],
@@ -97,8 +191,9 @@ struct Def {
     body: ast::Expr,
 }
 
-#[derive(Default)]
-struct Fns {
+struct Fns<'a> {
+    paths: Paths<'a>,
+    /// By the full name
     defs: HashMap<String, Def>,
     calls: RefCell<Vec<(Span, usize)>>,
 }
@@ -159,8 +254,10 @@ enum State {
 }
 
 struct Builder<'a> {
-    fns: Fns,
+    fns: Fns<'a>,
     items: &'a [Item],
+    /// The full name of each item
+    keys: &'a [String],
     names: HashMap<String, usize>,
     program: Program,
     state: Vec<State>,
@@ -206,11 +303,13 @@ impl Builder<'_> {
         }
         let mut ok = true;
         for n in callees {
-            let Some(&j) = self.names.get(&n.name) else { continue };
+            let Some(&j) = self.fns.paths.full(n).ok().and_then(|k| self.names.get(&k)) else {
+                continue;
+            };
             if self.state[j] == State::Visiting {
                 let from = self.path.iter().position(|p| *p == j).unwrap();
-                let mut names: Vec<_> = self.path[from..].iter().map(|p| item_name(&items[*p]).name.as_str()).collect();
-                names.push(&n.name);
+                let mut names: Vec<_> = self.path[from..].iter().map(|p| self.keys[*p].as_str()).collect();
+                names.push(&self.keys[j]);
                 self.errors.push(Diagnostic::new(
                     n.span,
                     format!("recursive functions are not supported: {}", names.join(" → ")),
@@ -223,7 +322,11 @@ impl Builder<'_> {
             ok &= self.state[j] != State::Failed;
         }
         self.path.pop();
-        let result = if ok { self.function(f).map_err(Some) } else { Err(None) };
+        let result = if ok {
+            self.function(f, &self.keys[i]).map_err(Some)
+        } else {
+            Err(None)
+        };
         self.state[i] = match result {
             Ok(()) => State::Done(0),
             Err(e) => {
@@ -233,7 +336,7 @@ impl Builder<'_> {
         };
     }
 
-    fn function(&mut self, f: &ast::Function) -> std::result::Result<(), Option<Diagnostic>> {
+    fn function(&mut self, f: &ast::Function, key: &str) -> std::result::Result<(), Option<Diagnostic>> {
         let mut params: Vec<Col> = vec![];
         for (n, ty) in &f.params {
             if n.name == "result" {
@@ -328,7 +431,7 @@ impl Builder<'_> {
             having: None,
         };
         let output = Rel {
-            name: f.name.name.clone(),
+            name: key.into(),
             span,
             cols,
             kind: RelKind::Model {
@@ -339,7 +442,7 @@ impl Builder<'_> {
             claims,
         };
         self.fns.defs.insert(
-            f.name.name.clone(),
+            key.into(),
             Def {
                 index: self.program.functions.len(),
                 params: params.iter().map(|p| (p.name.clone(), p.ty)).collect(),
@@ -347,7 +450,7 @@ impl Builder<'_> {
             },
         );
         self.program.functions.push(Function {
-            name: f.name.name.clone(),
+            name: key.into(),
             span,
             params,
             returns: f.returns,
@@ -368,8 +471,8 @@ impl Builder<'_> {
         self.path.push(i);
         let items = self.items;
         let r = match &items[i] {
-            Item::Source(s) => self.source(s),
-            Item::Model(m) => self.model(m),
+            Item::Source(s) => self.source(s, &self.keys[i]),
+            Item::Model(m) => self.model(m, &self.keys[i]),
             Item::Function(_) => return,
         };
         self.path.pop();
@@ -388,11 +491,10 @@ impl Builder<'_> {
         if let Some(c) = ctes.iter().find(|c| self.program.rels[**c].name == n.name) {
             return Ok(*c);
         }
-        let Some(&i) = self.names.get(&n.name) else {
-            return Err(Some(Diagnostic::new(
-                n.span,
-                format!("there is no source / model / CTE named `{}`", n.name),
-            )));
+        let key = self.fns.paths.full(n)?;
+        let Some(&i) = self.names.get(&key) else {
+            let d = Diagnostic::new(n.span, format!("there is no source / model / CTE named `{}`", n.name));
+            return Err(Some(elsewhere(&key, self.names.keys(), d)));
         };
         if matches!(self.items[i], Item::Function(_)) {
             return Err(Some(Diagnostic::new(
@@ -402,8 +504,8 @@ impl Builder<'_> {
         }
         if self.state[i] == State::Visiting {
             let from = self.path.iter().position(|p| *p == i).unwrap();
-            let mut names: Vec<_> = self.path[from..].iter().map(|p| item_name(&self.items[*p]).name.as_str()).collect();
-            names.push(&n.name);
+            let mut names: Vec<_> = self.path[from..].iter().map(|p| self.keys[*p].as_str()).collect();
+            names.push(&self.keys[i]);
             return Err(Some(Diagnostic::new(n.span, format!("circular reference: {}", names.join(" → ")))));
         }
         self.visit(i);
@@ -413,7 +515,7 @@ impl Builder<'_> {
         }
     }
 
-    fn source(&mut self, s: &ast::Source) -> std::result::Result<RelId, Option<Diagnostic>> {
+    fn source(&mut self, s: &ast::Source, key: &str) -> std::result::Result<RelId, Option<Diagnostic>> {
         let cols: Vec<Col> = s
             .columns
             .iter()
@@ -447,7 +549,7 @@ impl Builder<'_> {
         let not_null = s.columns.iter().map(|c| c.not_null.is_some()).collect();
         let table = s.table.iter().map(|t| t.raw.clone()).collect();
         Ok(self.push(Rel {
-            name: s.name.name.clone(),
+            name: key.into(),
             span: s.name.span,
             cols,
             kind: RelKind::Source {
@@ -471,14 +573,21 @@ impl Builder<'_> {
             let id = *id;
             for (c, col) in s.columns.iter().enumerate() {
                 let Some(x) = &col.references else { continue };
-                let target = match self.names.get(&x.table.name).map(|i| (&self.items[*i], &self.state[*i])) {
+                let key = match self.fns.paths.full(&x.table) {
+                    Ok(k) => k,
+                    Err(d) => {
+                        self.errors.push(d);
+                        continue;
+                    }
+                };
+                let target = match self.names.get(&key).map(|i| (&self.items[*i], &self.state[*i])) {
                     Some((Item::Source(_), State::Done(t))) => self.referenced(x, *t, col.ty),
                     Some(_) => Err(Diagnostic::new(x.table.span, "a source can only reference another source")
                         .note("to compare with a model, write `ensures column references model` in a model that reads this source")),
-                    None => Err(Diagnostic::new(
-                        x.table.span,
-                        format!("there is no source named `{}`", x.table.name),
-                    )),
+                    None => {
+                        let d = Diagnostic::new(x.table.span, format!("there is no source named `{}`", x.table.name));
+                        Err(elsewhere(&key, self.names.keys(), d))
+                    }
                 };
                 match target {
                     Ok(t) => {
@@ -534,7 +643,7 @@ impl Builder<'_> {
         self.program.rels.len() - 1
     }
 
-    fn model(&mut self, m: &ast::Model) -> std::result::Result<RelId, Option<Diagnostic>> {
+    fn model(&mut self, m: &ast::Model, key: &str) -> std::result::Result<RelId, Option<Diagnostic>> {
         let mut ctes = vec![];
         for c in &m.query.ctes {
             if ctes.iter().any(|x: &RelId| self.program.rels[*x].name == c.name.name) {
@@ -554,10 +663,10 @@ impl Builder<'_> {
             });
             ctes.push(id);
         }
-        let (body, cols) = self.body(&m.name.name, &m.query.body, &ctes)?;
+        let (body, cols) = self.body(key, &m.query.body, &ctes)?;
         let claims = self.contract(&m.contract, &cols, &ctes)?;
         Ok(self.push(Rel {
-            name: m.name.name.clone(),
+            name: key.into(),
             span: m.name.span,
             cols,
             kind: RelKind::Model {
@@ -1019,7 +1128,7 @@ fn no_agg(e: &ast::Expr, place: &str) -> Result<()> {
 
 struct Scope<'a> {
     tables: Vec<(String, &'a [Col])>,
-    fns: &'a Fns,
+    fns: &'a Fns<'a>,
     /// The parameter names and values while expanding a function. Table columns are not visible then
     args: Option<Vec<(&'a str, Expr, Type)>>,
 }
@@ -1124,7 +1233,8 @@ impl<'a> Scope<'a> {
 
     /// Expands a function call. Separate from `expr` to keep its stack frame small, because the recursion is deep
     fn call(&self, span: Span, name: &ast::Ident, args: &[ast::Expr]) -> Result<(Expr, Option<Type>)> {
-        let Some(f) = self.fns.defs.get(&name.name) else {
+        let key = self.fns.paths.full(name)?;
+        let Some(f) = self.fns.defs.get(&key) else {
             let mut known: Vec<&str> = self.fns.defs.keys().map(String::as_str).collect();
             known.sort();
             let known = ["sum", "count", "min", "max", "avg", "coalesce"].into_iter().chain(known);

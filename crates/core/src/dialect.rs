@@ -343,10 +343,15 @@ pub fn check(p: &Program, d: &dyn Dialect, schema: Option<&str>) -> Vec<Diagnost
                 errors.extend(problems(e, d).into_iter().map(|m| Diagnostic::new(c.span, m)));
             }
         }
-        if matches!(rel.kind, RelKind::Model { .. }) && rel.name.len() > d.max_name() {
+        if matches!(rel.kind, RelKind::Model { .. }) && rel.sql_name().len() > d.max_name() {
             errors.push(Diagnostic::new(
                 rel.span,
-                format!("model `{}`: {} names can have at most {} bytes", rel.name, d.name(), d.max_name()),
+                format!(
+                    "model `{}`: {} names can have at most {} bytes",
+                    rel.sql_name(),
+                    d.name(),
+                    d.max_name()
+                ),
             ));
         }
         match &rel.kind {
@@ -366,7 +371,10 @@ pub fn check(p: &Program, d: &dyn Dialect, schema: Option<&str>) -> Vec<Diagnost
                 let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
                 if let [.., s, t] = &table[..]
                     && target.is_some_and(|x| same(x, s))
-                    && let Some(m) = p.rels.iter().find(|m| matches!(m.kind, RelKind::Model { .. }) && same(&m.name, t))
+                    && let Some(m) = p
+                        .rels
+                        .iter()
+                        .find(|m| matches!(m.kind, RelKind::Model { .. }) && same(&m.sql_name(), t))
                 {
                     errors.push(Diagnostic::new(
                         m.span,
