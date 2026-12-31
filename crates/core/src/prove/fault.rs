@@ -1,0 +1,130 @@
+//! Deliberate mistakes in the prover. `sqpt-testing` checks that the random tests find each of them.
+
+/// Errors that the fault tests put into the prover. Normally `None`.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fault {
+    None,
+    /// Treats an equation in the ON of a LEFT JOIN as a dependency in both directions, as for an INNER JOIN
+    LeftOnAsInner,
+    /// Uses NOT NULL of the right side of a LEFT JOIN as it is
+    LeftKeepsNotNull,
+    /// Uses the grain of the right side of a LEFT JOIN without considering real rows where it is NULL
+    LeftGrainIgnoresNull,
+    /// Accepts ON equations that cover only part of the grain of the right side
+    LeftPartialGrain,
+    /// Assumes that the left columns in the ON equations alone determine the right row
+    LeftOnlyEquatedColumns,
+    /// Also counts equations between columns of the right side, such as `b.id = b.k`
+    LeftRightToRight,
+    /// Uses equations inside `or`
+    EqualityInsideOr,
+    /// Accepts it if any one of the GROUP BY keys is determined
+    AnyGroupKey,
+    /// Accepts it if any one of the outputs of DISTINCT is determined
+    AnyDistinctColumn,
+    /// Keeps the lower bound for a sum even if it is negative
+    SumKeepsNegativeBound,
+    /// Treats aggregates without GROUP BY as NOT NULL
+    GlobalAggregateNotNull,
+    /// Assumes that count is always at least 1
+    CountAtLeastOne,
+    /// Treats a case without else as NOT NULL
+    CaseIgnoresMissingElse,
+    /// Ignores WHERE / HAVING when comparing totals
+    SumIgnoresFilter,
+    /// Ignores INNER JOIN when comparing totals
+    SumIgnoresInnerJoin,
+    /// Ignores rows multiplied by a LEFT JOIN when comparing totals
+    SumIgnoresFanout,
+    /// Ignores DISTINCT when comparing totals
+    SumIgnoresDistinct,
+    /// Ignores that the product of two decimals may be rounded
+    IgnoresRounding,
+    /// Treats earlier conditions that are not true as false (forgets NULL)
+    NotTrueMeansFalse,
+    /// Applies upstream contracts on single rows to the right side of a LEFT JOIN
+    LeftKeepsRowContracts,
+    /// Checks only the first branch of case and coalesce
+    FirstBranchOnly,
+    /// Assumes that a branch inside a GROUP BY key is the same for the whole group
+    SplitsGroupKeys,
+    /// Treats the right side of a LEFT JOIN as always NULL
+    LeftIsNull,
+    /// Treats a part of `or` in a `check` as true when the other part is false, although it can be NULL
+    CheckOrIgnoresNull,
+    /// Assumes that a row with NULL in a column with `references` has a match
+    ReferenceIgnoresNull,
+    /// Assumes that a row has a match although the ON of the join has other conditions
+    ReferenceIgnoresConditions,
+    /// Assumes that a filtered table still has all values
+    ReferenceIgnoresFilter,
+    /// Accepts NULL in comparison contracts
+    ComparisonIgnoresNull,
+    /// Assumes that a `case` that covers all possible values also covers rows with NULL
+    CoverageIgnoresNull,
+    /// Assumes that the number alone determines the row, ignoring the PARTITION BY keys
+    RowNumberIgnoresPartition,
+    /// Assumes that the referenced columns alone determine the number (forgets ties)
+    RowNumberIgnoresTies,
+    /// Assumes that the SELECTs in a union never have rows with the same key
+    UnionIgnoresOverlap,
+    /// Forgets that both keys can be NULL when comparing the SELECTs in a union
+    UnionOverlapIgnoresNull,
+    /// Checks only the first SELECT in a union
+    UnionFirstOnly,
+    /// Assumes that a text can always be converted
+    CastIgnoresFailures,
+    /// Assumes that different texts give different numbers (forgets '7' and '007')
+    CastKeepsTexts,
+    /// Assumes that different texts give different dates, although every text that cannot be converted gives NULL
+    CastForgetsFailures,
+    /// Assumes that WHERE has already removed rows when it calculates a `cast` in WHERE
+    CastAssumesFilter,
+    /// Uses unproven contracts as assumptions in later proofs
+    UsesUnproven,
+}
+
+impl Fault {
+    pub const ALL: &[Fault] = &[
+        Fault::LeftOnAsInner,
+        Fault::LeftKeepsNotNull,
+        Fault::LeftGrainIgnoresNull,
+        Fault::LeftPartialGrain,
+        Fault::LeftOnlyEquatedColumns,
+        Fault::LeftRightToRight,
+        Fault::EqualityInsideOr,
+        Fault::AnyGroupKey,
+        Fault::AnyDistinctColumn,
+        Fault::SumKeepsNegativeBound,
+        Fault::GlobalAggregateNotNull,
+        Fault::CountAtLeastOne,
+        Fault::CaseIgnoresMissingElse,
+        Fault::SumIgnoresFilter,
+        Fault::SumIgnoresInnerJoin,
+        Fault::SumIgnoresFanout,
+        Fault::SumIgnoresDistinct,
+        Fault::IgnoresRounding,
+        Fault::NotTrueMeansFalse,
+        Fault::LeftKeepsRowContracts,
+        Fault::FirstBranchOnly,
+        Fault::SplitsGroupKeys,
+        Fault::LeftIsNull,
+        Fault::CheckOrIgnoresNull,
+        Fault::ReferenceIgnoresNull,
+        Fault::ReferenceIgnoresConditions,
+        Fault::ReferenceIgnoresFilter,
+        Fault::ComparisonIgnoresNull,
+        Fault::CoverageIgnoresNull,
+        Fault::RowNumberIgnoresPartition,
+        Fault::RowNumberIgnoresTies,
+        Fault::UnionIgnoresOverlap,
+        Fault::UnionOverlapIgnoresNull,
+        Fault::UnionFirstOnly,
+        Fault::CastIgnoresFailures,
+        Fault::CastKeepsTexts,
+        Fault::CastForgetsFailures,
+        Fault::CastAssumesFilter,
+        Fault::UsesUnproven,
+    ];
+}

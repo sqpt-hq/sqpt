@@ -260,11 +260,13 @@ On Windows, users will download and extract `sqpt-x86_64-pc-windows-msvc.zip`. T
 
 ## Repository layout
 
+[docs/architecture.md](docs/architecture.md) explains how the parts work together and where to add things.
+
 | Path | Role |
 |---|---|
 | `crates/syntax` | Lexer, parser, and syntax tree with source positions |
 | `crates/core` | Name resolution, type checking, prover, counterexample search, and SQL output |
-| `crates/cli` | `init` / `check` / `build` / `run` / `show` / `lsp` and error messages |
+| `crates/cli` | `init` / `check` / `build` / `docs` / `run` / `show` / `lsp` and error messages |
 | `crates/testing` | Random tests and fault tests |
 | `editors/vscode` | VS Code extension |
 | `install.sh` | Installs a released `sqpt` on macOS and Linux |

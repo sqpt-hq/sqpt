@@ -4,7 +4,7 @@
 //! To add a command, implement `Command`, describe it in `help`, and create it in `args`.
 
 use crate::args;
-use crate::catalog::Catalog;
+use crate::docs::Catalog;
 use crate::project::{self, Env, Input, Output};
 use crate::report::Unit;
 use crate::{ERROR, UNPROVEN, docs, exec, render, report, sql_files};

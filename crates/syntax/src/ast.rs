@@ -341,3 +341,27 @@ pub enum ExprKind {
         arg: Option<Box<Expr>>,
     },
 }
+
+impl Expr {
+    /// The direct subexpressions
+    pub fn children(&self) -> Vec<&Expr> {
+        match &self.kind {
+            ExprKind::Column { .. }
+            | ExprKind::Number { .. }
+            | ExprKind::Str(_)
+            | ExprKind::Date(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Null => {
+                vec![]
+            }
+            ExprKind::Neg(a) | ExprKind::Not(a) | ExprKind::IsNull { expr: a, .. } | ExprKind::Cast { expr: a, .. } => vec![a],
+            ExprKind::Binary(_, a, b) => vec![a, b],
+            ExprKind::In { expr, list, .. } => std::iter::once(&**expr).chain(list).collect(),
+            ExprKind::Between { expr, lo, hi, .. } => vec![expr, lo, hi],
+            ExprKind::Coalesce(l) | ExprKind::Call { args: l, .. } => l.iter().collect(),
+            ExprKind::Case { whens, else_ } => whens.iter().flat_map(|(a, b)| [a, b]).chain(else_.as_deref()).collect(),
+            ExprKind::Agg { arg, .. } => arg.as_deref().into_iter().collect(),
+            ExprKind::RowNumber { partition, order } => partition.iter().chain(order.iter().map(|o| &o.expr)).collect(),
+        }
+    }
+}

@@ -245,12 +245,12 @@ pub struct Gap {
     pub notes: Vec<String>,
 }
 
-pub(super) fn find_gaps(p: &Program, id: RelId, q: &Query, facts: &[Facts]) -> Vec<Gap> {
+pub(super) fn find_gaps(cx: Context, id: RelId, q: &Query) -> Vec<Gap> {
     let mut found: Vec<(Expr, Vec<String>)> = vec![];
     let mut out = vec![];
-    let after = Prover::new(p, q, facts, None, Fault::None);
+    let after = Prover::new(Context::exact(cx.p, cx.facts), q);
     // ON and WHERE are calculated before the rows are filtered
-    let before = Prover::unfiltered(p, q, facts);
+    let before = Prover::unfiltered(cx.p, q, cx.facts);
     let mut look = |prover: &Prover, e: &Expr, column: Option<usize>| {
         let n = found.len();
         prover.gaps(e, &mut found);

@@ -1,5 +1,4 @@
 mod args;
-mod catalog;
 mod command;
 mod docs;
 mod duckdb;
