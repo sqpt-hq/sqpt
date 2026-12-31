@@ -45,6 +45,9 @@ impl Pool {
         nums.push(Dec::new(5, 1).unwrap());
         let mut texts = vec!["a".to_string(), "b".into()];
         let mut dates = vec!["2024-01-01".to_string(), "2024-01-02".into()];
+        // Texts that can be converted come first, so that data that satisfies a `check` on a conversion is found
+        let mut converted: Vec<&str> = vec![];
+        let mut numeric = false;
         fn walk(e: &Expr, f: &mut impl FnMut(&Expr)) {
             f(e);
             e.children().into_iter().for_each(|c| walk(c, f));
@@ -55,6 +58,14 @@ impl Pool {
             }
             Expr::Str(s) => texts.push(s.clone()),
             Expr::Date(s) => dates.push(s.clone()),
+            Expr::Cast { from: Type::Text, to, .. } => {
+                numeric |= *to != Type::Date;
+                converted.extend(match to {
+                    Type::Date => ["2024-01-01", "2024-01-02", "2024-02-30", "20240101"],
+                    Type::Int => ["1", "01", "-2", " 1"],
+                    _ => ["1", "1.0", "-0.5", "1e3"],
+                });
+            }
             _ => {}
         };
         for r in rels {
@@ -85,6 +96,9 @@ impl Pool {
             })
         }
         let nums = uniq(nums);
+        // The numbers in the queries and contracts can be written as text too
+        let written = nums.iter().filter(|_| numeric).map(Dec::to_string);
+        let texts = converted.into_iter().map(String::from).chain(texts).chain(written).collect();
         Pool {
             ints: nums.iter().filter(|d| d.is_int()).map(|d| Value::Num(*d)).collect(),
             decimals: nums.iter().map(|d| Value::Num(*d)).collect(),

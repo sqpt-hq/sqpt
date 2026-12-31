@@ -314,6 +314,12 @@ pub enum ExprKind {
         negated: bool,
     },
     Coalesce(Vec<Expr>),
+    /// `cast(expr as ty)`, or `try_cast` if `safe` is true
+    Cast {
+        expr: Box<Expr>,
+        ty: Type,
+        safe: bool,
+    },
     Case {
         whens: Vec<(Expr, Expr)>,
         else_: Option<Box<Expr>>,

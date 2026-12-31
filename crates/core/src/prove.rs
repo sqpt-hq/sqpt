@@ -3,6 +3,7 @@
 //! Soundness matters most: a contract reported as proven must hold on any data that satisfies the assumptions.
 //! When in doubt, report it as unproven. Only source declarations, proven contracts and `tested` contracts may be assumed.
 
+mod casts;
 mod explain;
 mod references;
 mod rows;
@@ -10,13 +11,14 @@ mod union;
 mod values;
 mod window;
 
-use crate::eval::compare_constants;
+use crate::eval::{compare_constants, convert_constant};
 use crate::ir::*;
 use sqpt_syntax::ast::{AggFunc, BinOp, JoinKind, Type};
-use sqpt_syntax::{Dec, Round};
+use sqpt_syntax::{Dec, Round, Span};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
+pub use casts::BadCast;
 pub use explain::{Explanation, Fanout, Fix, Unit, explain};
 use values::Domain;
 pub use values::Gap;
@@ -107,6 +109,14 @@ pub enum Fault {
     UnionOverlapIgnoresNull,
     /// Checks only the first SELECT in a union
     UnionFirstOnly,
+    /// Assumes that a text can always be converted
+    CastIgnoresFailures,
+    /// Assumes that different texts give different numbers (forgets '7' and '007')
+    CastKeepsTexts,
+    /// Assumes that different texts give different dates, although every text that cannot be converted gives NULL
+    CastForgetsFailures,
+    /// Assumes that WHERE has already removed rows when it calculates a `cast` in WHERE
+    CastAssumesFilter,
     /// Uses unproven contracts as assumptions in later proofs
     UsesUnproven,
 }
@@ -154,6 +164,10 @@ impl Fault {
         Fault::UnionIgnoresOverlap,
         Fault::UnionOverlapIgnoresNull,
         Fault::UnionFirstOnly,
+        Fault::CastIgnoresFailures,
+        Fault::CastKeepsTexts,
+        Fault::CastForgetsFailures,
+        Fault::CastAssumesFilter,
         Fault::UsesUnproven,
     ];
 }
@@ -483,7 +497,7 @@ fn non_null_if_true(e: &Expr) -> HashSet<Expr> {
 /// Subexpressions that are not NULL if `e` is not NULL (including `e` itself)
 fn strict(e: &Expr) -> HashSet<Expr> {
     let mut s = match e {
-        Expr::Neg(x) => strict(x),
+        Expr::Neg(x) | Expr::Cast { x, .. } => strict(x),
         Expr::Bin(op, a, b) if op.is_arith() => &strict(a) | &strict(b),
         _ => HashSet::new(),
     };
@@ -515,6 +529,8 @@ struct Prover<'a> {
     /// Conditions that are true, and conditions that are not true
     truths: Vec<(Expr, bool, Deps)>,
     fds: Rc<Vec<Fd>>,
+    /// Whether this is part of a proof that a text can be converted
+    converting: bool,
 }
 
 impl<'a> Prover<'a> {
@@ -546,6 +562,7 @@ impl<'a> Prover<'a> {
             values: HashMap::new(),
             truths: vec![],
             fds: Rc::new(vec![]),
+            converting: false,
         }
     }
 
@@ -691,11 +708,11 @@ impl<'a> Prover<'a> {
         }
         self.window_fds(&mut fds);
         for (i, e) in self.q.items.iter().enumerate() {
-            if let Expr::Col(t, c) = e {
+            if let Some(((t, c), deps)) = self.original(e) {
                 fds.push(Fd {
                     from: vec![Attr::Out(i)],
-                    to: Attr::Col(*t, *c),
-                    deps: Deps::new(),
+                    to: Attr::Col(t, c),
+                    deps,
                 });
             }
             if let Some(k) = self.q.group_by.iter().position(|k| k == e) {
@@ -773,6 +790,19 @@ impl<'a> Prover<'a> {
                 )
             })
             .collect();
+        for i in cols {
+            if let Expr::Cast {
+                from: Type::Text,
+                to: Type::Int | Type::Decimal,
+                ..
+            } = &q.items[*i]
+            {
+                out.push(format!(
+                    "`{}` can turn different texts, such as '7' and '007', into the same number",
+                    self.p.show(q, &q.items[*i])
+                ));
+            }
+        }
         if q.distinct {
             out.push("there is a DISTINCT, but the grain does not determine the other output columns".into());
         }
@@ -815,6 +845,13 @@ impl<'a> Prover<'a> {
             Expr::Num { .. } | Expr::Str(_) | Expr::Date(_) | Expr::Bool(_) | Expr::IsNull(..) => Some(Deps::new()),
             Expr::Null | Expr::Bin(BinOp::Div, ..) => None,
             Expr::Neg(_) | Expr::Not(_) | Expr::Bin(..) | Expr::In(..) | Expr::Between(..) => all(e.children()),
+            Expr::Cast { x, from, to, .. } => {
+                let d = self.non_null(x)?;
+                if *from == Type::Text && self.fault != Fault::CastIgnoresFailures {
+                    return Some(&d | &self.convertible(x, *to)?);
+                }
+                Some(d)
+            }
             Expr::Coalesce(l) => l.iter().fold(None, |d, x| better(d, self.non_null(x))),
             Expr::Case(w, els) => {
                 let (values, deps) = self.reachable(w, els);
@@ -859,6 +896,7 @@ impl<'a> Prover<'a> {
                     _ => r,
                 }
             }
+            Expr::Cast { x, from: Type::Int, .. } => self.range(x),
             Expr::Coalesce(l) => l.iter().map(|x| self.range(x)).reduce(Range::hull).unwrap_or(Range::any()),
             Expr::Case(w, els) => {
                 let (values, deps) = self.reachable(w, els);
@@ -1030,6 +1068,7 @@ impl<'a> Prover<'a> {
             Expr::Col(t, _) if self.is_left(*t) => format!(" (when the LEFT JOIN finds no row in {})", self.label(*t)),
             Expr::Agg(..) if self.q.group_by.is_empty() => " (when there are 0 rows, because there is no GROUP BY)".into(),
             Expr::Bin(BinOp::Div, ..) => " (sqpt does not treat a division as NOT NULL)".into(),
+            Expr::Cast { x, from: Type::Text, .. } if self.non_null(x).is_some() => " (when the text cannot be converted)".into(),
             Expr::Case(_, None) => " (when no condition matches, because there is no else)".into(),
             _ => String::new(),
         }
@@ -1061,6 +1100,8 @@ pub struct Proof {
     pub missing_grain: Vec<(RelId, Vec<Vec<usize>>)>,
     /// Gaps in `case` (warnings)
     pub gaps: Vec<Gap>,
+    /// `cast`s that could fail
+    pub casts: Vec<BadCast>,
     /// `row_number()` whose order can have ties (warnings)
     pub ties: Vec<Tie>,
     facts: Vec<Facts>,
@@ -1081,6 +1122,7 @@ pub fn prove_with(p: &Program, product_scale: Option<u32>, fault: Fault) -> Proo
         outcomes: vec![],
         missing_grain: vec![],
         gaps: vec![],
+        casts: vec![],
         ties: vec![],
         facts: vec![],
     };
@@ -1143,6 +1185,11 @@ pub fn prove_with(p: &Program, product_scale: Option<u32>, fault: Fault) -> Proo
         facts.grains.extend(numbered);
         if let Some(q) = rel.query() {
             proof.gaps.extend(values::find_gaps(p, id, q, &proof.facts));
+            // The arguments of a function are known only where it is called, and its calls are already expanded there
+            if !p.is_function {
+                let inner = inner[id].as_ref().filter(|(_, d)| d.is_empty()).map(|(q, _)| q);
+                proof.casts.extend(casts::find(p, id, q, inner, &proof.facts, product_scale, fault));
+            }
         }
         proof.outcomes.push(outcomes);
         proof.facts.push(facts);
@@ -1264,6 +1311,12 @@ fn source_facts(
             _ => {}
         }
     }
+    // A condition on a conversion says something about the texts, so keep it as it is
+    for e in checks.iter().flat_map(|c| c.conjuncts()).filter(|e| has_cast(e)) {
+        if let Some(e) = true_if_not_false(e, &f, fault) {
+            f.rows.push((None, e, Deps::new()));
+        }
+    }
     // `A or B` is not false, so where A is false, B is not false, and the other way around
     for e in checks.iter().flat_map(|c| c.conjuncts()) {
         if let Expr::Bin(BinOp::Or, a, b) = e {
@@ -1275,6 +1328,10 @@ fn source_facts(
         }
     }
     f
+}
+
+fn has_cast(e: &Expr) -> bool {
+    matches!(e, Expr::Cast { .. }) || e.children().into_iter().any(has_cast)
 }
 
 /// What is true about a row of a source when the condition is not false. None if nothing simple can be said
@@ -1293,7 +1350,7 @@ fn true_if_not_false(e: &Expr, f: &Facts, fault: Fault) -> Option<Expr> {
     }
     match e {
         // The column is NULL, or the comparison is true
-        Expr::Bin(op, x, v) if op.is_comparison() && matches!(**x, Expr::Col(..)) && never_null(v, f) => {
+        Expr::Bin(op, x, v) if op.is_comparison() && matches!(**x, Expr::Col(..) | Expr::Cast { .. }) && never_null(v, f) => {
             Some(Expr::Bin(BinOp::Or, Box::new(Expr::IsNull(x.clone(), false)), Box::new(e.clone())))
         }
         _ => None,

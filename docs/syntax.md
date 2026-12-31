@@ -14,6 +14,7 @@ A `.sqpt` file is SQL with a few additions. This page describes the additions. T
 | [`tested ... because`](#tested) | A contract that is checked on the real data instead of proven |
 | [Contracts in `with`](#contracts-in-with) | Contracts on intermediate results |
 | [`function`](#function) | Name a calculation, with its own contracts |
+| [`cast`, `try_cast`](#converting-types-cast) | Convert a type, with proof that no value is lost |
 
 In the patterns below, `[ ]` marks an optional part and `...` marks a part that can be repeated.
 
@@ -380,6 +381,56 @@ If a `case` has no `else` and some rows may match none of its conditions, sqpt w
 
 Example: `sqpt check examples/status`
 
+### Converting types (`cast`)
+
+`cast(x as type)` and `try_cast(x as type)` convert a value. They differ when a text cannot be converted:
+
+| | A text that cannot be converted |
+|---|---|
+| `try_cast` | Gives NULL |
+| `cast` | Must not exist. If sqpt cannot prove that every text can be converted, it reports an error and writes no SQL |
+
+Usually only the person who writes the query knows that a text column always contains numbers. Say it in the `check` of the `source`. `sqpt run` then checks it on the real data, and the proofs can use it:
+
+```sql
+source payments from raw.payments (
+  payment_id text not null check (try_cast(payment_id as int) is not null),
+  paid_on    text check (paid_on is null or try_cast(paid_on as date) is not null),
+  fee        text
+)
+grain payment_id;
+
+model payment_dates
+grain payment_id tested because 'the payment system writes numbers without leading zeros'
+ensures payment_id is not null
+as
+select
+  cast(payment_id as int) as payment_id,
+  cast(paid_on as date) as paid_on,
+  try_cast(fee as decimal) as fee
+from payments;
+```
+
+- In a `check`, always write `is not null`. `check (try_cast(payment_id as int) > 0)` is not enough, because the condition is NULL for a text that cannot be converted, and NULL passes
+- `cast` also takes into account the possible values from `check (column in (...))`, the conditions of `where` and `case` before it, and the contracts of upstream models. For `where`, only the conditions to its left count
+- NULL stays NULL, which is not a failure
+- A `cast` in a `function` is checked where the function is called
+- `check` and contracts can only use `try_cast` to convert a text
+
+These conversions are supported. The accepted texts are the same in every dialect, although the databases differ, and the output SQL checks them before converting:
+
+| From | To | Accepted |
+|---|---|---|
+| `text` | `int` | `12`, `-12`, `007` (which is 7), with up to 18 digits |
+| `text` | `decimal` | The same, and `12.50`, with up to 9 decimal places |
+| `text` | `date` | A date that exists, in the form `2026-01-05` |
+| `int` | `decimal`, `text` | Everything |
+| `date` | `text` | Everything, in the form `2026-01-05` |
+
+- Spaces, `+5`, `1e3`, `1,000` and `2026/01/05` are not accepted
+- `'7'` and `'007'` become the same number, so the grain of a text column cannot be proven after converting it to a number. Use `tested`, as above. The other conversions keep different values different, so their grain can be proven
+- `decimal` to `int` or `text`, and conversions to or from `bool`, are not supported. Databases do them in different ways
+
 ### Keeping only the latest row
 
 If you number rows with `row_number()` and keep only number 1, sqpt can prove a grain such as "one row per customer".
@@ -448,6 +499,6 @@ Example: `sqpt check examples/union`
 | `order by`, `limit` in a query | Nothing. The rows of a model have no order |
 | Window functions other than `row_number()`, `qualify` | For the latest row, [`row_number()`](#keeping-only-the-latest-row) |
 | `distinct on` | [`row_number()`](#keeping-only-the-latest-row) |
-| `intersect`, `except`, `like`, `filter`, `with recursive`, `cast`, `\|\|`, `%` | No direct replacement |
+| `intersect`, `except`, `like`, `filter`, `with recursive`, `\|\|`, `%` | No direct replacement |
 
-The available functions are `sum`, `count`, `min`, `max`, `avg`, `coalesce`, `row_number`, and your own.
+The available functions are `sum`, `count`, `min`, `max`, `avg`, `coalesce`, `cast`, `try_cast`, `row_number`, and your own.

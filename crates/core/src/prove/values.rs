@@ -111,6 +111,17 @@ impl<'a> Prover<'a> {
                 parts.push(Some((vec![], deps)));
                 union(parts)
             }
+            // A text that cannot be converted gives NULL, which is not in the list
+            Expr::Cast { x, to, .. } => self.domain(x).map(|(values, deps)| {
+                let values = values.iter().filter_map(|v| convert_constant(v, *to));
+                let mut distinct: Vec<Expr> = vec![];
+                values.for_each(|v| {
+                    if !distinct.iter().any(|w| same(&v, w)) {
+                        distinct.push(v);
+                    }
+                });
+                (distinct, deps)
+            }),
             Expr::Coalesce(l) => union(l.iter().map(|x| self.domain(x)).collect()),
             Expr::Agg(AggFunc::Min | AggFunc::Max, _, Some(a)) => self.domain(a),
             _ => None,

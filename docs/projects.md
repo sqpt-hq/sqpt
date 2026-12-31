@@ -114,7 +114,7 @@ There is no directory for steps in between, because such a directory tends to co
 |---|---|
 | A step that only one model needs | In the `with` of that model. It [has contracts too](syntax.md#contracts-in-with) |
 | A calculation that several models need | A [`function`](syntax.md#function), for example in a directory `logic`. It creates nothing in the database |
-| Better names, or a value instead of NULL | In the view in `raw` |
+| Better names, a value instead of NULL, or a [type conversion](syntax.md#converting-types-cast) | In the view in `raw` |
 | A join or an aggregate that several models need | A model of its own, in a directory that you add |
 
 ## Names in the database

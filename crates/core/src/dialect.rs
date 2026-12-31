@@ -7,10 +7,13 @@
 //! - Additions, subtractions, products and sums of int and decimal are exact (overflow is a runtime error).
 //!   Some dialects round the product of two decimals. `product_scale` tells this to the prover
 //! - Constants such as `1.5` are decimal
+//! - `cast` of a text accepts only the forms in `text_form`, and gives NULL for the rest. Databases accept more, such as `' 12 '` or `today`
+//! - Dates are from year 1 to 9999
 //! - Names are case-insensitive (only the names of tables in the database are passed on as written)
 //!
 //! To add a dialect, implement `Dialect` and add it to `ALL`.
 
+use crate::eval::CAST_SCALE;
 use crate::ir::*;
 use sqpt_syntax::ast::{BinOp, Type};
 use sqpt_syntax::{Dec, Diagnostic};
@@ -57,6 +60,35 @@ pub trait Dialect: Sync {
     /// A column of a union that is only NULL
     fn null(&self, _: Type) -> String {
         "null".into()
+    }
+
+    /// The type to convert to in a `cast`
+    fn cast_type(&self, ty: Type) -> &'static str;
+
+    /// Whether the whole text matches a regular expression
+    fn matches(&self, x: &str, pattern: &str) -> String;
+
+    /// Converts a text that has the right form. A date that does not exist must give NULL, not an error
+    fn convert_text(&self, x: &str, to: Type) -> String;
+
+    /// Writes a date as `YYYY-MM-DD`
+    fn date_text(&self, x: &str) -> String {
+        format!("cast({x} as {})", self.cast_type(Type::Text))
+    }
+
+    /// A conversion with the same result in every dialect
+    fn cast(&self, x: &str, from: Type, to: Type) -> String {
+        match (from, to) {
+            (Type::Text, _) => {
+                let mut form = self.matches(x, &text_form(to));
+                if to == Type::Date {
+                    form += &format!(" and {x} not like '0000%'");
+                }
+                format!("case when {form} then {} end", self.convert_text(x, to))
+            }
+            (Type::Date, Type::Text) => self.date_text(x),
+            _ => format!("cast({x} as {})", self.cast_type(to)),
+        }
     }
 
     /// The type that makes divisions and avg floating point. None if they are floating point without a cast
@@ -123,6 +155,16 @@ fn one_of(names: &[&str]) -> String {
     names.iter().map(|n| format!("'{n}'")).collect::<Vec<_>>().join(", ")
 }
 
+/// The texts that can be converted. The evaluator has the same rules
+fn text_form(to: Type) -> String {
+    match to {
+        Type::Int => "-?[0-9]{1,18}".into(),
+        Type::Decimal => format!("-?[0-9]{{1,18}}([.][0-9]{{1,{CAST_SCALE}}})?"),
+        Type::Date => "[0-9]{4}-[0-9]{2}-[0-9]{2}".into(),
+        _ => unreachable!("checked when resolving"),
+    }
+}
+
 pub struct DuckDb;
 
 impl Dialect for DuckDb {
@@ -137,6 +179,21 @@ impl Dialect for DuckDb {
     }
     fn ident(&self, name: &str) -> String {
         if needs_quote(name) { format!("\"{name}\"") } else { name.into() }
+    }
+    fn cast_type(&self, ty: Type) -> &'static str {
+        match ty {
+            Type::Int => "bigint",
+            Type::Decimal => "decimal(38, 9)",
+            Type::Text => "varchar",
+            Type::Date => "date",
+            _ => unreachable!("checked when resolving"),
+        }
+    }
+    fn matches(&self, x: &str, pattern: &str) -> String {
+        format!("regexp_full_match({x}, '{pattern}')")
+    }
+    fn convert_text(&self, x: &str, to: Type) -> String {
+        format!("try_cast({x} as {})", self.cast_type(to))
     }
     fn float_type(&self) -> Option<&'static str> {
         None
@@ -183,6 +240,31 @@ impl Dialect for Postgres {
     fn create_table(&self, name: &str, select: &str) -> String {
         // PostgreSQL has no create or replace table. If other views read the table, fail instead of dropping them with cascade
         format!("begin;\ndrop table if exists {name};\ncreate table {name} as\n{select};\ncommit;\n")
+    }
+    fn cast_type(&self, ty: Type) -> &'static str {
+        match ty {
+            Type::Int => "bigint",
+            Type::Decimal => "numeric",
+            Type::Text => "text",
+            Type::Date => "date",
+            _ => unreachable!("checked when resolving"),
+        }
+    }
+    fn matches(&self, x: &str, pattern: &str) -> String {
+        format!("{x} ~ '^({pattern})$'")
+    }
+    fn convert_text(&self, x: &str, to: Type) -> String {
+        let cast = format!("cast({x} as {})", self.cast_type(to));
+        if to == Type::Date {
+            // Needs PostgreSQL 16
+            format!("case when pg_input_is_valid({x}, 'date') then {cast} end")
+        } else {
+            cast
+        }
+    }
+    /// The text of a plain cast depends on the setting `datestyle`
+    fn date_text(&self, x: &str) -> String {
+        format!("to_char({x}, 'YYYY-MM-DD')")
     }
     fn float_type(&self) -> Option<&'static str> {
         Some("double precision")
@@ -255,6 +337,21 @@ impl Dialect for BigQuery {
     fn decimal(&self, v: Dec) -> String {
         format!("numeric '{v}'")
     }
+    fn cast_type(&self, ty: Type) -> &'static str {
+        match ty {
+            Type::Int => "int64",
+            Type::Decimal => "numeric",
+            Type::Text => "string",
+            Type::Date => "date",
+            _ => unreachable!("checked when resolving"),
+        }
+    }
+    fn matches(&self, x: &str, pattern: &str) -> String {
+        format!("regexp_contains({x}, r'^({pattern})$')")
+    }
+    fn convert_text(&self, x: &str, to: Type) -> String {
+        format!("safe_cast({x} as {})", self.cast_type(to))
+    }
     fn float_type(&self) -> Option<&'static str> {
         Some("float64")
     }
@@ -306,6 +403,30 @@ impl Dialect for Snowflake {
     }
     fn string(&self, s: &str) -> String {
         format!("'{}'", s.replace('\\', "\\\\").replace('\'', "''"))
+    }
+    fn cast_type(&self, ty: Type) -> &'static str {
+        match ty {
+            Type::Int => "number(38, 0)",
+            Type::Decimal => "number(38, 9)",
+            Type::Text => "varchar",
+            Type::Date => "date",
+            _ => unreachable!("checked when resolving"),
+        }
+    }
+    /// Always compares the whole text
+    fn matches(&self, x: &str, pattern: &str) -> String {
+        format!("regexp_like({x}, '{pattern}')")
+    }
+    /// The date formats that a plain cast accepts depend on the session
+    fn convert_text(&self, x: &str, to: Type) -> String {
+        if to == Type::Date {
+            format!("try_to_date({x}, 'YYYY-MM-DD')")
+        } else {
+            format!("try_cast({x} as {})", self.cast_type(to))
+        }
+    }
+    fn date_text(&self, x: &str) -> String {
+        format!("to_varchar({x}, 'YYYY-MM-DD')")
     }
     fn float_type(&self) -> Option<&'static str> {
         Some("double")

@@ -1,5 +1,6 @@
 //! Name resolution and type checking.
 
+use crate::eval::convert_constant;
 use crate::ir::*;
 use sqpt_syntax::ast::{self, BinOp, ExprKind, Item, Type};
 use sqpt_syntax::{Diagnostic, Result, Span};
@@ -228,6 +229,19 @@ fn size(e: &Expr) -> (usize, usize) {
     (n + 1, d + 1)
 }
 
+const BUILT_IN: [&str; 8] = ["sum", "count", "min", "max", "avg", "coalesce", "cast", "try_cast"];
+
+/// A failing `cast` stops a query, but a condition about the data must give an answer for every row
+fn no_strict_cast(x: &Expr, span: Span, place: &str) -> Result<()> {
+    match x.strict_cast() {
+        Some(_) => Err(
+            Diagnostic::new(span, format!("{place} cannot use `cast` to convert a text. Write `try_cast`"))
+                .note("`try_cast(column as int) is not null` says that every value can be converted"),
+        ),
+        None => Ok(()),
+    }
+}
+
 /// Whether a value of this type can be a parameter or result of type `to`
 fn assignable(from: Type, to: Type) -> bool {
     let rank = |t| match t {
@@ -354,7 +368,7 @@ impl Builder<'_> {
                 ty: *ty,
             });
         }
-        if ["sum", "count", "min", "max", "avg", "coalesce", "row_number"].contains(&f.name.name.as_str()) {
+        if BUILT_IN.contains(&f.name.name.as_str()) || f.name.name == "row_number" {
             return Err(Some(Diagnostic::new(
                 f.name.span,
                 format!("`{}` is the name of a built-in function", f.name.name),
@@ -545,6 +559,7 @@ impl Builder<'_> {
             if let Some(e) = &c.check {
                 let (x, _) = scope.boolean(e, "check")?;
                 no_agg(e, "check")?;
+                no_strict_cast(&x, e.span, "check")?;
                 checks.push(x);
             }
         }
@@ -921,7 +936,9 @@ impl Builder<'_> {
                         fns: &self.fns,
                         args: None,
                     };
-                    kind = ClaimKind::Implies(scope.boolean(a, "the left side of `implies`")?.0, Box::new(kind));
+                    let when = scope.boolean(a, "the left side of `implies`")?.0;
+                    no_strict_cast(&when, a.span, "a contract")?;
+                    kind = ClaimKind::Implies(when, Box::new(kind));
                 }
                 out.push(Claim {
                     kind,
@@ -974,6 +991,7 @@ impl Builder<'_> {
             args: None,
         };
         let (x, _) = scope.boolean(e, "a contract")?;
+        no_strict_cast(&x, e.span, "a contract")?;
         Ok(match classify(&x, cols) {
             Some(k) => k,
             None if tested => ClaimKind::Row(x),
@@ -1102,7 +1120,7 @@ fn ast_children(e: &ast::Expr) -> Vec<&ast::Expr> {
         ExprKind::Column { .. } | ExprKind::Number { .. } | ExprKind::Str(_) | ExprKind::Date(_) | ExprKind::Bool(_) | ExprKind::Null => {
             vec![]
         }
-        ExprKind::Neg(a) | ExprKind::Not(a) | ExprKind::IsNull { expr: a, .. } => vec![a],
+        ExprKind::Neg(a) | ExprKind::Not(a) | ExprKind::IsNull { expr: a, .. } | ExprKind::Cast { expr: a, .. } => vec![a],
         ExprKind::Binary(_, a, b) => vec![a, b],
         ExprKind::In { expr, list, .. } => std::iter::once(&**expr).chain(list).collect(),
         ExprKind::Between { expr, lo, hi, .. } => vec![expr, lo, hi],
@@ -1236,13 +1254,43 @@ impl<'a> Scope<'a> {
         Ok((v, ty))
     }
 
+    fn cast(&self, span: Span, e: &ast::Expr, to: Type, safe: bool) -> Result<(Expr, Option<Type>)> {
+        let (x, from) = self.typed(e)?;
+        if from == to {
+            return Ok((x, Some(to)));
+        }
+        use Type::*;
+        if !matches!((from, to), (Text, Int | Decimal | Date) | (Int, Decimal | Text) | (Date, Text)) {
+            let d = Diagnostic::new(span, format!("converting {} to {} is not supported", from.name(), to.name()));
+            return Err(match (from, to) {
+                (Decimal | Float, Int) => d.note("databases round in different ways, so the result would depend on the database"),
+                (Decimal | Float, Text) => {
+                    d.note("databases write decimal places in different ways, so the result would depend on the database")
+                }
+                _ => d.note("the supported conversions are text to int / decimal / date, int to decimal / text, and date to text"),
+            });
+        }
+        if x.is_const()
+            && let Some(v) = convert_constant(&x, to)
+        {
+            return Ok((v, Some(to)));
+        }
+        let cast = Expr::Cast {
+            x: Box::new(x),
+            from,
+            to,
+            strict: Strict((from == Text && !safe).then_some(span)),
+        };
+        Ok((cast, Some(to)))
+    }
+
     /// Expands a function call. Separate from `expr` to keep its stack frame small, because the recursion is deep
     fn call(&self, span: Span, name: &ast::Ident, args: &[ast::Expr]) -> Result<(Expr, Option<Type>)> {
         let key = self.fns.paths.full(name)?;
         let Some(f) = self.fns.defs.get(&key) else {
             let mut known: Vec<&str> = self.fns.defs.keys().map(String::as_str).collect();
             known.sort();
-            let known = ["sum", "count", "min", "max", "avg", "coalesce"].into_iter().chain(known);
+            let known = BUILT_IN.into_iter().chain(known);
             return Err(Diagnostic::new(name.span, format!("there is no function `{}`", name.name))
                 .note(format!("available functions: {}", known.collect::<Vec<_>>().join(", "))));
         };
@@ -1374,6 +1422,7 @@ impl<'a> Scope<'a> {
                 let (v, t) = self.unify_all(l.iter())?;
                 (Expr::Coalesce(v), t)
             }
+            ExprKind::Cast { expr, ty, safe } => self.cast(e.span, expr, *ty, *safe)?,
             ExprKind::Case { whens, else_ } => {
                 let conds = whens
                     .iter()

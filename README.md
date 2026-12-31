@@ -157,7 +157,7 @@ sqpt check --dialect all examples/tax   # compare what changes between dialects
 | Dialect | Tested on a real engine | Notes |
 |---|---|---|
 | `duckdb` | Yes (2.0.1) | |
-| `postgres` | Yes (PGlite, PostgreSQL 19) | If you change the columns of a view or their types, drop the view by hand first. `create or replace view` cannot replace it: it fails and the old view remains. A table cannot be rebuilt while a view reads from it, so drop that view first. `sqpt run` does both for the models in your files |
+| `postgres` | Yes (PGlite, PostgreSQL 19) | Converting a text to a date needs PostgreSQL 16 or later. If you change the columns of a view or their types, drop the view by hand first. `create or replace view` cannot replace it: it fails and the old view remains. A table cannot be rebuilt while a view reads from it, so drop that view first. `sqpt run` does both for the models in your files |
 | `bigquery` | **Not yet** | `--schema dataset` is required. Products of two decimals may be rounded |
 | `snowflake` | **Not yet** | Products of two decimals may be rounded |
 

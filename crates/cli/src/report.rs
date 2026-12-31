@@ -3,7 +3,7 @@
 use crate::render;
 use sqpt_core::dialect::{self, Dialect};
 use sqpt_core::ir::*;
-use sqpt_core::prove::{Explanation, Fix, Outcome, Proof, Unit as RowUnit, explain, grain_candidates, prove_for};
+use sqpt_core::prove::{BadCast, Explanation, Fix, Outcome, Proof, Unit as RowUnit, explain, grain_candidates, prove_for};
 use sqpt_core::search::{Counterexample, counterexample};
 use sqpt_syntax::{Diagnostic, SourceFile, Span};
 
@@ -13,6 +13,14 @@ pub struct Summary {
     pub conditional: usize,
     pub tested: usize,
     pub unproven: usize,
+    /// `cast`s that could fail
+    pub casts: usize,
+}
+
+impl Summary {
+    pub fn failed(&self) -> bool {
+        self.unproven + self.casts > 0
+    }
 }
 
 /// Another place that is involved in a violated contract
@@ -248,7 +256,8 @@ pub fn compare(p: &Program, dialects: &[&'static dyn Dialect], schema: Option<&s
         let errors = dialect::check(p, *d, schema);
         let warnings = dialect::warnings(p, *d);
         let mut only_here = 0;
-        for (p, r, rel, u) in units(p, *d)
+        let units = units(p, *d);
+        for (p, r, rel, u) in units
             .iter()
             .flat_map(|u| u.program.rels.iter().enumerate().map(move |(r, rel)| (u.program, r, rel, u)))
         {
@@ -270,6 +279,15 @@ pub fn compare(p: &Program, dialects: &[&'static dyn Dialect], schema: Option<&s
                     diagnostic.notes = why.iter().map(|w| format!("reason: {w}")).chain([rounding_note(*d)]).collect();
                     details.push(render::diagnostic("unproven", files, &diagnostic));
                 }
+            }
+        }
+        for (u, c) in units.iter().flat_map(|u| u.proof.casts.iter().map(move |c| (u, c))) {
+            unproven = true;
+            if !u.exact.casts.iter().any(|x| x.span == c.span) {
+                only_here += 1;
+                let mut found = bad_cast(u.program, c);
+                found.diagnostic.notes.push(rounding_note(*d));
+                details.push(found.render(files));
             }
         }
         failed |= !errors.is_empty();
@@ -319,6 +337,7 @@ pub fn print(units: &[Unit], d: &dyn Dialect, files: &[SourceFile], list: bool) 
     let mut s = Summary::default();
     let list = list || units.iter().any(|u| u.proof.outcomes.iter().flatten().any(is_unproven));
     for u in units {
+        s.casts += u.proof.casts.len();
         print_claims(u.program, &u.proof, &mut s, list);
     }
     if list {
@@ -391,6 +410,7 @@ pub fn findings(p: &Program, proof: &Proof, exact: &Proof, d: &dyn Dialect) -> V
             out.push(failure(p, proof, r, c, why));
         }
     }
+    out.extend(proof.casts.iter().map(|c| bad_cast(p, c)));
     for gap in &proof.gaps {
         let place = match gap.column {
             Some(c) => format!("column `{}` of ", p.rels[gap.rel].cols[c].name),
@@ -433,6 +453,51 @@ pub fn findings(p: &Program, proof: &Proof, exact: &Proof, d: &dyn Dialect) -> V
         out.push(Finding::new("warning", d));
     }
     out
+}
+
+fn bad_cast(p: &Program, c: &BadCast) -> Finding {
+    let q = p.rels[c.rel].query().expect("a `cast` is in a SELECT");
+    let Expr::Cast { x, to, .. } = &c.expr else {
+        unreachable!("only `cast`s are reported")
+    };
+    let place = c
+        .column
+        .map_or(String::new(), |i| format!("column `{}` of ", p.rels[c.rel].cols[i].name));
+    let text = p.show(q, x);
+    let mut d = Diagnostic::new(
+        c.span,
+        format!(
+            "cannot prove that `{}` in {place}`{}` never fails",
+            p.show(q, &c.expr),
+            full_name(p, c.rel)
+        ),
+    );
+    d.notes.push(if c.values.is_empty() {
+        format!("reason: `{text}` can be a text that is not {}", to.name())
+    } else {
+        let values: Vec<_> = c.values.iter().map(|v| p.show(q, v)).collect();
+        format!("reason: `{text}` can be {}", values.join(" or "))
+    });
+    if let Expr::Col(t, i) = **x
+        && let rel = &p.rels[q.tables[t].rel]
+        && let RelKind::Source { not_null, .. } = &rel.kind
+        && c.values.is_empty()
+    {
+        let name = &rel.cols[i].name;
+        let null = if not_null[i] {
+            String::new()
+        } else {
+            format!("{name} is null or ")
+        };
+        d.notes.push(format!(
+            "if every value can be converted, add `check ({null}try_cast({name} as {}) is not null)` to the column in source `{}`",
+            to.name(),
+            rel.name
+        ));
+    }
+    d.notes
+        .push("to get NULL for values that cannot be converted, write `try_cast`".into());
+    Finding::new("unproven", d)
 }
 
 fn failure(p: &Program, proof: &Proof, r: RelId, c: &Claim, mut notes: Vec<String>) -> Finding {

@@ -2,6 +2,7 @@
 
 use crate::NAME;
 use crate::dialect::{Dialect, DuckDb};
+use crate::eval::convert_constant;
 use crate::ir::*;
 use sqpt_syntax::ast::{AggFunc, BinOp, JoinKind, Type};
 use sqpt_syntax::{Dec, Span};
@@ -12,6 +13,8 @@ struct Printer<'a> {
     /// How to write a column
     col: &'a dyn Fn(usize, usize) -> String,
     ty: &'a dyn Fn(usize, usize) -> Type,
+    /// Whether to write expressions as in a `.sqpt` file, for messages
+    language: bool,
 }
 
 impl Printer<'_> {
@@ -67,6 +70,21 @@ impl Printer<'_> {
             Expr::IsNull(x, n) => format!("{} is {}null", self.sub(x), not(*n)),
             Expr::In(x, l, n) => format!("{} {}in ({})", self.sub(x), not(*n), self.list(l)),
             Expr::Between(x, a, b, n) => format!("{} {}between {} and {}", self.sub(x), not(*n), self.sub(a), self.sub(b)),
+            Expr::Cast { x, from, to, strict } if self.language => {
+                // A conversion that cannot fail is shown as `cast`, whichever was written
+                let name = if *from == Type::Text && strict.0.is_none() {
+                    "try_cast"
+                } else {
+                    "cast"
+                };
+                format!("{name}({} as {})", self.expr(x), to.name())
+            }
+            // PostgreSQL converts a constant when it reads the SQL, so a constant that cannot be converted would be an error
+            Expr::Cast { x, to, .. } if x.is_const() => match convert_constant(x, *to) {
+                Some(v) => self.expr(&v),
+                None => format!("cast(null as {})", self.d.cast_type(*to)),
+            },
+            Expr::Cast { x, from, to, .. } => self.d.cast(&self.sub(x), *from, *to),
             // Some dialects do not accept coalesce with one argument
             Expr::Coalesce(l) if l.len() == 1 => format!("({})", self.expr(&l[0])),
             Expr::Coalesce(l) => format!("coalesce({})", self.list(l)),
@@ -118,7 +136,13 @@ impl Printer<'_> {
 
 /// The dialect-independent form used in errors and contracts
 fn display(e: &Expr, col: &dyn Fn(usize, usize) -> String, ty: &dyn Fn(usize, usize) -> Type) -> String {
-    Printer { d: &DuckDb, col, ty }.expr(e)
+    Printer {
+        d: &DuckDb,
+        col,
+        ty,
+        language: true,
+    }
+    .expr(e)
 }
 
 impl Program {
@@ -197,6 +221,7 @@ impl Emitter<'_> {
             d: self.d,
             col: &col,
             ty: &self.p.query_col_ty(q),
+            language: false,
         }
         .expr(e)
     }
@@ -208,6 +233,7 @@ impl Emitter<'_> {
             d: self.d,
             col: &|_, c| self.ident(&cols[c].name),
             ty: &|_, c| cols[c].ty,
+            language: false,
         }
         .expr(e)
     }

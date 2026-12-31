@@ -6,6 +6,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+include!("casts.rs.inc");
+
 struct Db {
     dir: PathBuf,
     /// The output schema. The tables of the sources are in the schema with `_raw` added
@@ -291,4 +293,17 @@ fn projects() {
     // The limit applies to the name with the directories
     fs::write(db.dir.join("sqls/facts/a.sqpt"), model(&"x".repeat(57))).unwrap();
     assert!(db.run(2).contains("at most 63 bytes"));
+}
+
+/// PostgreSQL itself accepts more texts, such as `today`, and its `datestyle` changes how dates are written
+#[test]
+fn casts_accept_the_same_texts_everywhere() {
+    let Some(db) = Db::new("casts") else { return };
+    let raw = db.raw();
+    db.sql(&cast_tables(&raw));
+    db.write(&cast_models(&raw));
+    db.run(0);
+    for style in ["ISO, MDY", "German, DMY"] {
+        assert_eq!(db.sql(&format!("set datestyle = '{style}'; {}", cast_differences(&raw))), "");
+    }
 }

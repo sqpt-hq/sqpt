@@ -1138,3 +1138,235 @@ fn reference_errors() {
     // Sources can refer to each other
     resolve("source a from a (id int not null references b) grain id; source b from b (id int not null references a) grain id;").unwrap();
 }
+
+/// The columns of `t` are texts: `n` and `m` are ints (`m` can be NULL), `d` is a date, `x` can be anything, and `y` is one of three values
+const TEXTS: &str = "source t from raw.t (
+    id int not null,
+    n text not null check (try_cast(n as int) is not null),
+    m text check ((m is null or try_cast(m as int) is not null) and try_cast(m as int) >= 0),
+    o text check (o is null or try_cast(o as int) >= 0),
+    d text not null check (try_cast(d as date) is not null),
+    x text,
+    y text not null check (y in ('1', '02', 'a')),
+    kind text not null,
+    v text check (kind <> 'number' or try_cast(v as int) is not null)
+) grain id;
+source u from raw.u (id int not null, n text not null check (try_cast(n as int) is not null), day date not null, name text not null) grain id;
+source w from raw.w (day text not null check (try_cast(day as date) is not null)) grain day;
+source z from raw.z (day text not null, n text not null check (try_cast(n as int) is not null)) grain day, n;
+";
+
+/// Whether `cast` is known to never fail
+#[test]
+fn casts_that_never_fail() {
+    for (query, safe) in [
+        ("select t.id, cast(n as int) as c from t", true),
+        ("select t.id, cast(n as decimal) as c from t", false),
+        ("select t.id, cast(m as int) as c from t", true),
+        // If `o` cannot be converted, its check is NULL, which passes
+        ("select t.id, cast(o as int) as c from t", false),
+        ("select t.id, cast(d as date) as c from t", true),
+        ("select t.id, cast(x as int) as c from t", false),
+        ("select t.id, cast('12' as int) as c from t", true),
+        ("select t.id, cast('x' as int) as c from t", false),
+        // Possible values
+        ("select t.id, cast(y as int) as c from t", false),
+        ("select t.id, cast(y as int) as c from t where y <> 'a'", true),
+        ("select t.id, cast(case when y = 'a' then null else y end as int) as c from t", true),
+        (
+            "select t.id, case when y in ('1', '02') then cast(y as int) else 0 end as c from t",
+            true,
+        ),
+        // Conditions
+        ("select t.id, cast(x as int) as c from t where try_cast(x as int) is not null", true),
+        (
+            "select t.id, cast(x as int) as c from t where x is null or try_cast(x as int) is not null",
+            true,
+        ),
+        ("select t.id, cast(x as int) as c from t where try_cast(x as int) > 5", true),
+        (
+            "select t.id, case when try_cast(x as int) is null then 0 else cast(x as int) end as c from t",
+            true,
+        ),
+        (
+            "select t.id, case when id = 1 then cast(x as int) when try_cast(x as int) is not null then 1 else 0 end as c from t",
+            false,
+        ),
+        (
+            "select t.id, case when kind = 'number' then cast(v as int) else null end as c from t",
+            true,
+        ),
+        (
+            "select t.id, case when kind <> 'number' then cast(v as int) else null end as c from t",
+            false,
+        ),
+        ("select t.id, coalesce(try_cast(x as int), cast(n as int)) as c from t", true),
+        ("select t.id, cast(coalesce(m, n) as int) as c from t", true),
+        ("select t.id, cast(coalesce(m, x) as int) as c from t", false),
+        // In WHERE, only the conditions on the left hold already
+        (
+            "select t.id from t where try_cast(x as int) is not null and cast(x as int) > 5",
+            true,
+        ),
+        ("select t.id from t where cast(x as int) > 5", false),
+        (
+            "select t.id from t where cast(x as int) > 5 and try_cast(x as int) is not null",
+            false,
+        ),
+        ("select t.id from t where try_cast(x as int) is null or cast(x as int) > 5", true),
+        // Joins. A row without a match is NULL, which is not a failure
+        ("select t.id, cast(u.n as int) as c from t left join u on u.id = t.id", true),
+        ("select t.id from t left join u on cast(u.n as int) = t.id", true),
+        ("select t.id from t join u on cast(u.name as int) = t.id", false),
+        // Aggregates
+        ("select sum(cast(n as int)) as c from t", true),
+        ("select sum(cast(x as int)) as c from t", false),
+        ("select cast(max(n) as int) as c from t", true),
+        ("select cast(max(x) as int) as c from t", false),
+        ("select cast(n as int) as c, count(*) as k from t group by cast(n as int)", true),
+        ("select cast(x as int) as c, count(*) as k from t group by cast(x as int)", false),
+        // These conversions cannot fail
+        ("select t.id, cast(id as text) as c, cast(id as decimal) as e from t", true),
+    ] {
+        let first = if query.contains("t.id") { "id" } else { "c" };
+        let src = format!("{TEXTS}model o grain {first} tested because 'x' as {query};");
+        let p = sqpt_core::resolve(sqpt_syntax::parse(0, &src).unwrap()).unwrap_or_else(|e| panic!("{query}: {e:?}"));
+        assert_eq!(prove(&p).casts.is_empty(), safe, "{query}");
+    }
+}
+
+#[test]
+fn contracts_on_casts() {
+    for (query, contract, proven) in [
+        ("select id, cast(n as int) as c from t", "ensures c is not null", true),
+        ("select id, try_cast(n as int) as c from t", "ensures c is not null", true),
+        ("select id, cast(m as int) as c from t", "ensures c is not null", false),
+        ("select id, cast(m as int) as c from t", "ensures c is null or c >= 0", true),
+        ("select id, cast(m as int) as c from t where m is not null", "ensures c >= 0", true),
+        ("select id, try_cast(x as int) as c from t", "ensures c is not null", false),
+        (
+            "select id, try_cast(x as int) as c from t where x is not null",
+            "ensures c is not null",
+            false,
+        ),
+        (
+            "select id, coalesce(try_cast(x as int), 0) as c from t",
+            "ensures c is not null",
+            true,
+        ),
+        (
+            "select id, try_cast(y as int) as c from t",
+            "ensures c is null or c in (1, 2)",
+            true,
+        ),
+        ("select id, try_cast(y as int) as c from t", "ensures c is null or c in (1)", false),
+        ("select id, cast(m as int) as c from t", "ensures c is null or c > 0", false),
+        (
+            "select id, x, try_cast(x as int) as c from t",
+            "ensures x is null implies c is null",
+            true,
+        ),
+        (
+            "select id, x, try_cast(x as int) as c from t",
+            "ensures c is not null implies x is not null",
+            true,
+        ),
+        (
+            "select id, u.id as k, try_cast(name as int) as c from u",
+            "ensures k = 1 implies c is not null",
+            false,
+        ),
+        ("select cast(id as decimal) as c from t where id > 5", "ensures c >= 6", true),
+        // Different ids stay different, but '7' and '007' become the same number
+        ("select cast(id as text) as c from t", "grain c", true),
+        ("select cast(id as decimal) as c from t", "grain c", true),
+        ("select cast(day as text) as c, count(*) as k from u group by day", "grain c", true),
+        ("select cast(day as date) as c from w", "grain c", true),
+        ("select try_cast(day as date) as c, n from z", "grain c, n", false),
+        ("select cast(n as int) as c, day from z", "grain day, c", false),
+        (
+            "select cast(n as int) as c, count(*) as k from t group by cast(n as int)",
+            "grain c",
+            true,
+        ),
+        ("select cast(n as int) as c, count(*) as k from t group by n", "grain c", false),
+    ] {
+        let grain = if contract.starts_with("grain") {
+            ""
+        } else {
+            "grain c tested because 'x' "
+        };
+        let query = query.replace("select id, u.id", "select u.id as i, u.id");
+        // The grain does not matter here, so let it be a column that is always unique
+        let grain = if query.starts_with("select id") {
+            "grain id tested because 'x' "
+        } else if query.starts_with("select u.id") {
+            "grain i tested because 'x' "
+        } else {
+            grain
+        };
+        let src = format!("{TEXTS}model o {grain}{contract} as {query};");
+        let p = sqpt_core::resolve(sqpt_syntax::parse(0, &src).unwrap()).unwrap_or_else(|e| panic!("{query}: {e:?}"));
+        let r = p.rels.len() - 1;
+        let o = prove(&p).outcomes[r].last().unwrap().clone();
+        assert_eq!(matches!(o, Outcome::Proven(_)), proven, "{query} / {contract}: {o:?}");
+        if !proven {
+            let kind = &p.rels[r].claims.last().unwrap().kind;
+            assert!(counterexample(&p, r, kind).is_some(), "no counterexample: {query} / {contract}");
+        }
+    }
+}
+
+#[test]
+fn casts_in_functions_are_checked_where_called() {
+    let casts = |rest: &str| {
+        let src = format!("{TEXTS}function number(s text) returns int as cast(s as int);{rest}");
+        let p = sqpt_core::resolve(sqpt_syntax::parse(0, &src).unwrap()).unwrap();
+        assert!(prove(&p.functions[0].program).casts.is_empty());
+        prove(&p).casts.len()
+    };
+    assert_eq!(casts(""), 0);
+    assert_eq!(casts("model o grain id as select id, number(n) as c from t;"), 0);
+    assert_eq!(casts("model o grain id as select id, number(x) as c from t;"), 1);
+}
+
+#[test]
+fn cast_errors() {
+    let query = |e: &str| format!("model o grain id as select id, {e} as c from t;");
+    for (src, want) in [
+        (query("cast(id / 2 as int)"), "converting float to int is not supported"),
+        (query("cast(1.5 as text)"), "converting decimal to text is not supported"),
+        (query("cast(id = 1 as int)"), "converting bool to int is not supported"),
+        (query("cast(id as date)"), "converting int to date is not supported"),
+        (query("cast(null as int)"), "only NULL"),
+        (
+            "source s from s (id int not null, a text check (cast(a as int) > 0)) grain id;".into(),
+            "check cannot use `cast` to convert a text. Write `try_cast`",
+        ),
+        (
+            "model o grain id tested cast(x as int) > 0 because 'x' as select id, x from t;".into(),
+            "a contract cannot use `cast`",
+        ),
+        (
+            "model o grain id ensures cast(x as int) > 0 implies id > 0 as select id, x from t;".into(),
+            "a contract cannot use `cast`",
+        ),
+        (
+            "function cast2(a text) returns int as cast(a as decimal);".into(),
+            "declared as int",
+        ),
+    ] {
+        let e = resolve(&format!("{TEXTS}{src}")).unwrap_err();
+        assert!(e.contains(want), "{src}: {e}");
+    }
+    // Converting to the same type does nothing
+    resolve(&format!("{TEXTS}{}", query("cast(id as int)"))).unwrap();
+    for (e, want) in [
+        ("cast(x int)", "`as`"),
+        ("cast(x as varchar)", "`varchar` is not supported"),
+        ("cast(x as decimal(9, 2))", "Write just `decimal`"),
+    ] {
+        let e = sqpt_syntax::parse(0, &query(e)).unwrap_err();
+        assert!(format!("{e:?}").contains(want), "{e:?}");
+    }
+}
