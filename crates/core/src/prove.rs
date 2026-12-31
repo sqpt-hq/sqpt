@@ -782,8 +782,9 @@ impl<'a> Prover<'a> {
     /// The table name to show to the user
     fn label(&self, t: usize) -> String {
         let table = &self.q.tables[t];
-        let name = &self.p.rels[table.rel].name;
-        if *name == table.alias {
+        let rel = &self.p.rels[table.rel];
+        let name = &rel.name;
+        if rel.short_name() == table.alias {
             format!("`{name}`")
         } else {
             format!("`{name}` (alias {})", table.alias)

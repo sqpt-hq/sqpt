@@ -90,7 +90,7 @@ impl Database for Postgres {
                  obj_description(c.oid, 'pg_class') as comment \
                  from pg_class as c join pg_namespace as n on n.oid = c.relnamespace \
                  where c.relname = {} and n.nspname in ({schema})",
-                name(&sql.p.rels[model].name)
+                name(&sql.p.rels[model].sql_name())
             ),
             "",
         )?;

@@ -2,14 +2,16 @@ mod duckdb;
 mod exec;
 mod lsp;
 mod postgres;
+mod project;
 mod render;
 mod report;
 mod session;
 
+use project::Input;
 use sqpt_core::dialect::{self, Dialect};
 use sqpt_core::emit::{self, Emitter, SourceTest};
-use sqpt_core::{EXTENSION, NAME, ir::*, prove, resolve};
-use sqpt_syntax::{Diagnostic, SourceFile, parse};
+use sqpt_core::{EXTENSION, NAME, ir::*, prove};
+use sqpt_syntax::SourceFile;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -44,12 +46,15 @@ struct Args {
     out: PathBuf,
     /// The database for `run` and `show`: a file for DuckDB, or what to pass to `psql -d` for PostgreSQL
     database: OsString,
+    /// The directory with `sqpt.toml`. If there is one, `paths` is not used
+    project: Option<PathBuf>,
     paths: Vec<PathBuf>,
 }
 
 fn usage() -> String {
     format!(
         "Usage:
+  {NAME} init [directory]             create the files of a new project
   {NAME} check [options] [path...]  prove the contracts
   {NAME} build [options] [path...]  write SQL if every contract is proven
   {NAME} run --database DB [options] [path...]
@@ -62,6 +67,8 @@ fn usage() -> String {
   {NAME} --version                    show the version
 
 Each path is a .{EXTENSION} file or a directory (default: the current directory)
+In a project (a directory with {}), all of its files are used together. Run the command
+anywhere inside it without a path, or give the directory of the project
   --database DB   database to use (run and show only, required)
                   duckdb: a file. postgres: a database name or a connection, as in `psql -d`
   --strict        fail if there is any `tested` contract
@@ -78,6 +85,7 @@ Each path is a .{EXTENSION} file or a directory (default: the current directory)
 
 Exit codes: 0 success / 1 a contract is unproven, or the data does not match a declaration or contract /
             2 an error in syntax, types, the database and so on",
+        project::CONFIG,
         dialect_names(),
         dialect::ALL[0].name()
     )
@@ -108,7 +116,7 @@ fn parse_args() -> Result<Args, String> {
         _ => return Err(usage()),
     };
     let (build, executes) = (command == "build", matches!(command.as_str(), "run" | "show"));
-    let mut database = None;
+    let (mut database, mut out) = (None, None);
     let mut a = Args {
         mode: Mode::Check,
         strict: false,
@@ -116,8 +124,9 @@ fn parse_args() -> Result<Args, String> {
         combine: false,
         dialects: vec![dialect::ALL[0]],
         schema: None,
-        out: format!("{NAME}-out").into(),
+        out: PathBuf::new(),
         database: OsString::new(),
+        project: None,
         paths: vec![],
     };
     while let Some(s) = it.next() {
@@ -144,7 +153,7 @@ fn parse_args() -> Result<Args, String> {
                 }
                 a.schema = Some(name);
             }
-            Some("--out") if build => a.out = it.next().ok_or("--out needs a directory")?.into(),
+            Some("--out") if build => out = Some(it.next().ok_or("--out needs a directory")?),
             Some("--database") if executes => database = Some(it.next().ok_or("--database needs a file or a connection")?),
             Some(o) if o.starts_with('-') => return Err(format!("there is no option `{o}`\n\n{}", usage())),
             _ => a.paths.push(s.into()),
@@ -165,14 +174,62 @@ fn parse_args() -> Result<Args, String> {
         _ => Mode::Check,
     };
     if a.paths.is_empty() {
+        a.project = project::root_from(Path::new("."));
         a.paths.push(".".into());
     }
+    for p in &a.paths {
+        // Checking only some files of a project would miss the files they refer to
+        match project::root_from(p) {
+            Some(_) if a.project.is_some() => {}
+            Some(_) if a.paths.len() == 1 && project::is_project(p) => a.project = Some(p.clone()),
+            Some(root) => {
+                return Err(format!(
+                    "{} is in a project, where all files are used together. Give only the directory of the project: {}",
+                    p.display(),
+                    root.display()
+                ));
+            }
+            None => {}
+        }
+    }
+    let default = format!("{NAME}-out");
+    a.out = match (out, &a.project) {
+        (Some(o), _) => o.into(),
+        (None, Some(root)) if root != Path::new(".") => root.join(default),
+        _ => default.into(),
+    };
     Ok(a)
+}
+
+fn init() -> ExitCode {
+    let args: Vec<_> = std::env::args_os().skip(2).collect();
+    let dir = match &args[..] {
+        [] => Path::new(""),
+        [d] if !d.to_string_lossy().starts_with('-') => Path::new(d),
+        _ => {
+            eprintln!("{}", usage());
+            return ExitCode::from(if args.iter().any(|a| a == "--help" || a == "-h") {
+                0
+            } else {
+                ERROR
+            });
+        }
+    };
+    match project::init(dir) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::from(ERROR)
+        }
+    }
 }
 
 fn main() -> ExitCode {
     if std::env::args_os().nth(1).is_some_and(|a| a == "lsp") {
         return lsp::main();
+    }
+    if std::env::args_os().nth(1).is_some_and(|a| a == "init") {
+        return init();
     }
     let args = match parse_args() {
         Ok(a) => a,
@@ -206,18 +263,29 @@ fn main() -> ExitCode {
 }
 
 fn run(args: &Args) -> u8 {
-    let files = match load(&args.paths) {
+    let loaded = match &args.project {
+        Some(root) => project::load(root, &|p| fs::read_to_string(p), &[]).and_then(|i| {
+            if i.files.is_empty() {
+                Err(format!("the project has no .{EXTENSION} files yet"))
+            } else {
+                Ok(i)
+            }
+        }),
+        None => load(&args.paths),
+    };
+    let input = match loaded {
         Ok(f) => f,
         Err(e) => {
             eprintln!("error: {e}");
             return ERROR;
         }
     };
-    let program = match compile(&files) {
+    let files = &input.files;
+    let program = match input.compile() {
         Ok(p) => p,
         Err(errors) => {
             for d in &errors {
-                eprintln!("{}", render::diagnostic("error", &files, d));
+                eprintln!("{}", render::diagnostic("error", files, d));
             }
             eprintln!("errors: {}", errors.len());
             return ERROR;
@@ -235,7 +303,7 @@ fn run(args: &Args) -> u8 {
         for (r, candidates) in &proof.missing_grain {
             eprintln!(
                 "{}",
-                render::diagnostic("error", &files, &report::missing_grain(&program, *r, candidates))
+                render::diagnostic("error", files, &report::missing_grain(&program, *r, candidates))
             );
         }
         eprintln!("errors: {}", proof.missing_grain.len());
@@ -247,7 +315,7 @@ fn run(args: &Args) -> u8 {
         errors.sort_by_key(|d| (d.span.file, d.span.start));
         if !errors.is_empty() {
             for d in &errors {
-                eprintln!("{}", render::diagnostic("error", &files, d));
+                eprintln!("{}", render::diagnostic("error", files, d));
             }
             eprintln!("errors: {}", errors.len());
             return ERROR;
@@ -256,9 +324,9 @@ fn run(args: &Args) -> u8 {
             eprintln!("error: {} needs --schema, to know where to create the views and tables", d.name());
             return ERROR;
         }
-        let summary = report::print(&report::units(&program, d), d, &files, !matches!(args.mode, Mode::Show(_)));
+        let summary = report::print(&report::units(&program, d), d, files, !matches!(args.mode, Mode::Show(_)));
         for w in dialect::warnings(&program, d) {
-            eprintln!("{}", render::diagnostic("warning", &files, &w));
+            eprintln!("{}", render::diagnostic("warning", files, &w));
         }
         if summary.unproven > 0 {
             return UNPROVEN;
@@ -269,8 +337,8 @@ fn run(args: &Args) -> u8 {
     } else {
         // Show the result with exact arithmetic first, and then compare the dialects
         let exact = dialect::ALL[0];
-        let summary = report::print(&report::units(&program, exact), exact, &files, true);
-        let (unproven, errors) = report::compare(&program, &args.dialects, schema, &files);
+        let summary = report::print(&report::units(&program, exact), exact, files, true);
+        let (unproven, errors) = report::compare(&program, &args.dialects, schema, files);
         if errors {
             return ERROR;
         }
@@ -288,10 +356,10 @@ fn run(args: &Args) -> u8 {
     };
     match &args.mode {
         Mode::Check => return 0,
-        Mode::Run => return exec::run(&sql, &args.database, args.verify, args.combine, &files),
+        Mode::Run => return exec::run(&sql, &args.database, args.verify, args.combine, files),
         Mode::Show(name) => {
             let model = find_model(&program, name).expect("checked above");
-            return exec::show(&program, sql.d, model, &args.database, args.combine, &files);
+            return exec::show(&program, sql.d, model, &args.database, args.combine, files);
         }
         Mode::Build => {}
     }
@@ -316,7 +384,9 @@ fn run(args: &Args) -> u8 {
 }
 
 fn find_model(p: &Program, name: &str) -> Option<RelId> {
-    exec::models(p).find(|r| p.rels[*r].name == name)
+    // `facts/orders`, `/facts/orders` and `facts__orders` are the same
+    let name = sql_name(name);
+    exec::models(p).find(|r| p.rels[*r].sql_name() == name)
 }
 
 fn strict_failure(tested: usize) -> u8 {
@@ -324,26 +394,18 @@ fn strict_failure(tested: usize) -> u8 {
     UNPROVEN
 }
 
-fn compile(files: &[SourceFile]) -> Result<Program, Vec<Diagnostic>> {
-    let (mut items, mut errors) = (vec![], vec![]);
-    for (i, f) in files.iter().enumerate() {
-        match parse(i, &f.text) {
-            Ok(v) => items.extend(v),
-            Err(e) => errors.push(e),
-        }
-    }
-    if errors.is_empty() { resolve(items) } else { Err(errors) }
-}
-
-fn load(paths: &[PathBuf]) -> Result<Vec<SourceFile>, String> {
-    let mut found = vec![];
+fn load(paths: &[PathBuf]) -> Result<Input, String> {
+    let (mut found, mut nested) = (vec![], vec![]);
     for p in paths {
         let meta = fs::metadata(p).map_err(|e| format!("{}: {e}", p.display()))?;
         if meta.is_dir() {
-            walk(p, &mut found).map_err(|e| format!("{}: {e}", p.display()))?;
+            project::walk(p, &mut found, &mut nested).map_err(|e| format!("{}: {e}", p.display()))?;
         } else {
             found.push(p.clone());
         }
+    }
+    if let Some(n) = nested.first() {
+        return Err(project::nested_error(n));
     }
     // Do not read the same file twice
     let mut seen = std::collections::HashSet::new();
@@ -351,33 +413,17 @@ fn load(paths: &[PathBuf]) -> Result<Vec<SourceFile>, String> {
     if found.is_empty() {
         return Err(format!("no .{EXTENSION} files found"));
     }
-    found
-        .into_iter()
+    let files = found
+        .iter()
         .map(|p| {
-            let text = fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+            let text = fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?;
             Ok(SourceFile {
-                name: p.strip_prefix("./").unwrap_or(&p).display().to_string(),
+                name: p.strip_prefix("./").unwrap_or(p).display().to_string(),
                 text,
             })
         })
-        .collect()
-}
-
-fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
-    let mut entries = fs::read_dir(dir)?.collect::<Result<Vec<_>, _>>()?;
-    entries.sort_by_key(|e| e.file_name());
-    for e in entries {
-        let path = e.path();
-        if e.file_name().to_string_lossy().starts_with('.') {
-            continue;
-        }
-        if e.file_type()?.is_dir() {
-            walk(&path, out)?;
-        } else if path.extension().is_some_and(|x| x == EXTENSION) {
-            out.push(path);
-        }
-    }
-    Ok(())
+        .collect::<Result<_, String>>()?;
+    Ok(Input::new(found, files))
 }
 
 const SUBDIRS: [&str; 2] = ["models", "tests"];
@@ -434,7 +480,7 @@ fn write_sql(sql: &Emitter, out: &Path, combine: bool) -> std::io::Result<(usize
                     let list: String = rows.iter().map(|t: &SourceTest| format!("--   {}: {}\n", t.name, t.text)).collect();
                     write(
                         "tests",
-                        format!("source_{}__rows.sql", rel.name),
+                        format!("source_{}__rows.sql", rel.sql_name()),
                         format!(
                             "-- assumed by the proofs: source {}:\n{list}-- passes if it returns 0 rows. Otherwise it returns the number of violations of each\n{combined};\n",
                             rel.name
@@ -445,7 +491,7 @@ fn write_sql(sql: &Emitter, out: &Path, combine: bool) -> std::io::Result<(usize
                     tests += 1;
                     write(
                         "tests",
-                        format!("source_{}__{}.sql", rel.name, t.name),
+                        format!("source_{}__{}.sql", rel.sql_name(), t.name),
                         format!(
                             "-- assumed by the proofs: source {}: {}\n-- passes if it returns 0 rows\n{};\n",
                             rel.name, t.text, t.sql
@@ -457,12 +503,12 @@ fn write_sql(sql: &Emitter, out: &Path, combine: bool) -> std::io::Result<(usize
             RelKind::Model { .. } => {
                 models += 1;
                 // In numeric order, each file comes after the ones it refers to
-                write("models", format!("{models:03}_{}.sql", rel.name), sql.create_sql(r))?;
+                write("models", format!("{models:03}_{}.sql", rel.sql_name()), sql.create_sql(r))?;
                 for t in sql.claim_tests(r, true) {
                     tests += 1;
                     write(
                         "tests",
-                        format!("model_{}__{}.sql", t.owner, t.number),
+                        format!("model_{}__{}.sql", sql_name(&t.owner), t.number),
                         format!("-- {}: {}\n-- passes if it returns 0 rows\n{};\n", t.owner, t.text, t.sql),
                     )?;
                 }

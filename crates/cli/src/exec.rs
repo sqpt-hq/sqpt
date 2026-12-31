@@ -314,7 +314,7 @@ fn same_name(p: &Program, schema: &str) -> Result<(), String> {
         if parents.last().is_some_and(|s| !same(s, schema)) {
             continue;
         }
-        if let Some(m) = models(p).find(|m| same(&p.rels[*m].name, name)) {
+        if let Some(m) = models(p).find(|m| same(&p.rels[*m].sql_name(), name)) {
             return Err(format!(
                 "the output of model {} would have the same name as the table of source {}, {}. Rename one of them, or choose another schema with --schema",
                 p.rels[m].name,

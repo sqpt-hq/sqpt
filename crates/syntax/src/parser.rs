@@ -189,6 +189,60 @@ impl Parser<'_> {
         }
         self.unexpected(what)
     }
+    /// Whether a path such as `../sources/orders`, `./daily/orders` or `/sources/orders` starts here
+    fn at_path(&self) -> bool {
+        let dots = (0..2).take_while(|i| *self.peek_at(*i) == Tok::Sym(".")).count();
+        *self.peek_at(dots) == Tok::Sym("/")
+    }
+    /// A name in the same directory, or the path of a name in another directory
+    fn path(&mut self, what: &str) -> Result<Ident> {
+        if !self.at_path() {
+            let name = self.ident(what)?;
+            if self.at_sym("/") && matches!(self.peek_at(1), Tok::Word(_)) {
+                return Err(
+                    Diagnostic::new(name.span.to(self.peek().span), "a path starts with `./`, `../` or `/`")
+                        .note(format!("for a directory below this one, write `./{}/...`", name.raw)),
+                );
+            }
+            return Ok(name);
+        }
+        let start = self.peek().span;
+        let mut last = Span { end: start.start, ..start };
+        loop {
+            if self.at_sym(".") {
+                for _ in 0..2 {
+                    if self.at_sym(".") {
+                        self.follows(last)?;
+                        last = self.next().span;
+                    }
+                }
+            } else if matches!(self.peek().tok, Tok::Word(_)) && *self.peek_at(1) == Tok::Sym("/") {
+                // Directories can have the name of a reserved word
+                self.follows(last)?;
+                last = self.next().span;
+            } else if !self.at_sym("/") || last.end != start.start {
+                self.follows(last)?;
+                last = self.ident(what)?.span;
+                break;
+            }
+            self.follows(last)?;
+            last = self.expect_sym("/")?;
+        }
+        let span = start.to(last);
+        let raw = &self.src[span.start..span.end];
+        Ok(Ident {
+            name: raw.to_ascii_lowercase(),
+            raw: raw.into(),
+            span,
+        })
+    }
+    /// The parts of a path must not have spaces between them, so that they do not look like a division
+    fn follows(&self, last: Span) -> Result<()> {
+        if self.peek().span.start == last.end {
+            return Ok(());
+        }
+        Err(Diagnostic::new(last.to(self.peek().span), "a path cannot contain spaces"))
+    }
     fn string(&mut self, what: &str) -> Result<String> {
         if let Tok::Str(s) = &self.peek().tok {
             let s = s.clone();
@@ -357,7 +411,7 @@ impl Parser<'_> {
         if !self.eat("references") {
             return Ok(None);
         }
-        let table = self.ident("the name of a source or model")?;
+        let table = self.path("the name of a source or model")?;
         let mut column = None;
         if self.eat_sym("(") {
             column = Some(self.ident("a column name")?);
@@ -631,7 +685,7 @@ impl Parser<'_> {
                 "subqueries are not supported. Give it a name with WITH",
             ));
         }
-        let name = self.ident("the name of a source / model / CTE")?;
+        let name = self.path("the name of a source / model / CTE")?;
         if self.at_sym(".") {
             return Err(
                 Diagnostic::new(name.span.to(self.peek().span), "tables in the database cannot be used directly")
@@ -644,7 +698,13 @@ impl Parser<'_> {
         let alias = if self.eat("as") || matches!(&self.peek().tok, Tok::Word(w) if !RESERVED.contains(&w.as_str())) {
             self.ident("a table alias")?
         } else {
-            name.clone()
+            // Without the directories
+            let last = |s: &str| s.rsplit('/').next().unwrap_or(s).to_string();
+            Ident {
+                name: last(&name.name),
+                raw: last(&name.raw),
+                span: name.span,
+            }
         };
         Ok(TableRef { name, alias })
     }
@@ -898,6 +958,19 @@ impl Parser<'_> {
                     }
                 }
             },
+            Tok::Sym("." | "/") if self.at_path() => {
+                let name = self.path("a name")?;
+                if self.eat_sym("(") {
+                    self.args(name)?
+                } else if self.eat_sym(".") {
+                    ExprKind::Column {
+                        table: Some(name),
+                        name: self.ident("a column name")?,
+                    }
+                } else {
+                    return self.unexpected("`(` to call a function, or `.` and a column");
+                }
+            }
             _ => return self.unexpected("an expression"),
         };
         Ok(Expr {
@@ -971,6 +1044,22 @@ impl Parser<'_> {
         Ok(ExprKind::RowNumber { partition, order })
     }
 
+    /// The rest of a call of a user-defined function, after the `(`
+    fn args(&mut self, name: Ident) -> Result<ExprKind> {
+        let mut args = vec![];
+        while !self.at_sym(")") {
+            if !args.is_empty() {
+                self.expect_sym(",")?;
+            }
+            args.push(self.expr()?);
+        }
+        self.expect_sym(")")?;
+        if self.at("over") || self.at("filter") {
+            return self.unexpected("");
+        }
+        Ok(ExprKind::Call { name, args })
+    }
+
     fn call(&mut self, name: &str, start: Span) -> Result<ExprKind> {
         if name == "row_number" {
             return self.row_number();
@@ -990,23 +1079,11 @@ impl Parser<'_> {
                 return Ok(ExprKind::Coalesce(v));
             }
             _ => {
-                let mut args = vec![];
-                while !self.at_sym(")") {
-                    if !args.is_empty() {
-                        self.expect_sym(",")?;
-                    }
-                    args.push(self.expr()?);
-                }
-                self.expect_sym(")")?;
-                if self.at("over") || self.at("filter") {
-                    return self.unexpected("");
-                }
-                let name = Ident {
+                return self.args(Ident {
                     name: name.into(),
                     raw: self.src[start.start..start.end].into(),
                     span: start,
-                };
-                return Ok(ExprKind::Call { name, args });
+                });
             }
         };
         let (distinct, arg) = if func == AggFunc::Count && self.eat_sym("*") {
@@ -1097,6 +1174,45 @@ mod tests {
             let p = parse(0, &format!("model m grain id as {q};")).unwrap_err();
             assert!(m.contains(want) || p.notes.iter().any(|n| n.contains(want)), "{q}: {m}");
         }
+    }
+
+    #[test]
+    fn paths() {
+        let parse = |s: &str| super::parse(0, &format!("model m grain id as {s};"));
+        let from = |s: &str| {
+            let Item::Model(m) = parse(&format!("select id from {s}")).unwrap().remove(0) else {
+                panic!("not a model")
+            };
+            let t = m.query.body.selects[0].from.clone();
+            (t.name.name, t.alias.name)
+        };
+        let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+        assert_eq!(from("../Sources/orders"), pair("../sources/orders", "orders"));
+        assert_eq!(from("/a/orders as o"), pair("/a/orders", "o"));
+        assert_eq!(from("./group/../../x"), pair("./group/../../x", "x"));
+        for ok in ["a / b", "a/b", "a / ../f/g(b) / 2", "/f/g(a)/b", "../f/g()", "a/ /*c*/ b"] {
+            parse(&format!("select {ok} as x from t")).unwrap_or_else(|e| panic!("{ok}: {}", e.message));
+        }
+        for (bad, want) in [
+            ("a/b", "a path starts with"),
+            ("../ a/b", "cannot contain spaces"),
+            (".. /a/b", "cannot contain spaces"),
+            ("../a /b", "cannot contain spaces"),
+            ("../a//b", "expected"),
+            (".../a", "expected"),
+            ("../a/", "expected"),
+            ("../..", "expected"),
+            ("../a/select", "reserved word"),
+        ] {
+            let e = parse(&format!("select id from {bad}")).expect_err(bad);
+            assert!(e.message.contains(want), "{bad}: {}", e.message);
+        }
+        assert!(
+            parse("select ../a/b as x from t")
+                .unwrap_err()
+                .message
+                .contains("to call a function")
+        );
     }
 
     #[test]

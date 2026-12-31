@@ -9,6 +9,7 @@ publish.workspace = true
 sqpt-syntax.workspace = true
 sqpt-core.workspace = true
 serde_json = { version = "1", features = ["preserve_order"] }
+toml = { version = "1", default-features = false, features = ["parse", "std"] }
 
 [[bin]]
 name = "sqpt"

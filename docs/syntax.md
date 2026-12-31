@@ -20,7 +20,7 @@ In the patterns below, `[ ]` marks an optional part and `...` marks a part that 
 ## Files
 
 - A file contains any number of `source`, `model` and `function` definitions, each ending with `;`
-- The order does not matter, and a definition can refer to those in other files. All the files that you pass to one command are read together, so each name must be unique among them
+- The order does not matter, and a definition can refer to those in other files. All the files that you pass to one command are read together, so each name must be unique among them. In a [project](projects.md), each directory has its own names, and `../sources/orders` refers to another directory
 - sqpt creates the models in the order that their references need. Circular references are an error
 - Names are not case-sensitive. Quoted names such as `"Order"` are not supported
 - Comments are `-- to the end of the line` or `/* ... */`
@@ -100,6 +100,8 @@ group by status;
 - The whole table is rebuilt each time you run `sqpt run` or the output of `build`. Updating only new rows is not supported
 - Until then, the table keeps the old data. A contract that compares totals with another table, such as `sum(total) = sum(orders.amount)`, holds for the data at the time of the run
 - The proofs are the same as for a view, and other models can use the table in the same way
+
+In a [project](projects.md#settings), you can also set this for a whole directory.
 
 ## `grain`
 

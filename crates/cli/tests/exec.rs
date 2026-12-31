@@ -377,3 +377,34 @@ fn quickstart_works_as_written() {
     }
     assert_eq!(checked, 5);
 }
+
+#[test]
+fn projects() {
+    let db = Db::new("project");
+    for (path, text) in [
+        ("sqpt.toml", "[materialization]\n\"facts\" = \"table\""),
+        ("sqls/sources/a.sqpt", SOURCE),
+        (
+            "sqls/facts/a.sqpt",
+            "model orders grain id tested amount > 0 because 'x' as select id, amount from ../sources/orders where amount > 0;",
+        ),
+        ("sqls/b.sqpt", "model orders grain id as select id from ./facts/orders;"),
+    ] {
+        let path = db.0.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    for args in [
+        &["run", "--database", "t.db"][..],
+        &["run", "--database", "t.db", "--verify", "--combine-checks"],
+    ] {
+        let (code, out) = db.sqpt(args);
+        assert_eq!(code, 0, "{out}");
+    }
+    assert_eq!(db.views(), "main.orders");
+    assert_eq!(db.sql("from facts__orders order by id"), "1,10\n2,20");
+    for name in ["facts/orders", "/facts/orders", "facts__orders"] {
+        let (code, out) = db.sqpt(&["show", "--database", "t.db", name]);
+        assert!(code == 0 && out.contains("| 20"), "{out}");
+    }
+}

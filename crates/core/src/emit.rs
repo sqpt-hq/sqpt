@@ -220,7 +220,7 @@ impl Emitter<'_> {
             RelKind::Cte { .. } => self.ident(&self.p.rels[r].name),
             RelKind::Model { .. } => {
                 let schema: String = self.schema.iter().flat_map(|s| s.split('.')).map(|s| self.ident(s) + ".").collect();
-                schema + &self.ident(&self.p.rels[r].name)
+                schema + &self.ident(&self.p.rels[r].sql_name())
             }
         }
     }
@@ -297,6 +297,15 @@ impl Emitter<'_> {
         format!("{}{}", self.with_sql(ctes), self.select_sql(r))
     }
 
+    /// In a project, a comment with the file of a source or model. It is inside the statement, because some databases remove the comments
+    /// around it
+    fn origin(&self, r: RelId) -> String {
+        match self.p.files.get(self.p.rels[r].span.file) {
+            Some(f) => format!("-- {NAME}: {}\n", f.replace(['\n', '\r'], " ")),
+            None => String::new(),
+        }
+    }
+
     /// SQL that calculates a model without the views and tables of its upstream models
     pub fn calculation_sql(&self, r: RelId) -> String {
         let sql = Emitter { schema: None, ..*self };
@@ -307,7 +316,7 @@ impl Emitter<'_> {
             .filter(|x| matches!(self.p.rels[*x].kind, RelKind::Model { .. }))
             .map(|x| format!("{} as (\n{}\n)", sql.physical(x), sql.model_sql(x)))
             .collect();
-        format!("with {}\nselect * from {}", models.join(",\n"), sql.physical(r))
+        format!("{}with {}\nselect * from {}", self.origin(r), models.join(",\n"), sql.physical(r))
     }
 
     /// SQL that creates the view or table, with the contracts as comments
@@ -317,7 +326,7 @@ impl Emitter<'_> {
         for c in &rel.claims {
             s += &format!("-- {}\n", self.p.claim_text(r, c));
         }
-        let (name, select) = (self.physical(r), self.model_sql(r));
+        let (name, select) = (self.physical(r), self.origin(r) + &self.model_sql(r));
         if rel.is_materialized() {
             return s + &self.d.create_table(&name, &select);
         }
@@ -389,7 +398,7 @@ impl Emitter<'_> {
                     owner: owner.clone(),
                     number: n + 1,
                     text: self.p.claim_text(x, c),
-                    sql: self.claim_test_sql(r, x, &c.kind),
+                    sql: self.origin(r) + &self.claim_test_sql(r, x, &c.kind),
                     span: c.span,
                 });
             }
@@ -477,6 +486,9 @@ impl Emitter<'_> {
                 violated: Some(violated),
             });
         }
+        for t in &mut out {
+            t.sql.insert_str(0, &self.origin(r));
+        }
         out
     }
 
@@ -499,7 +511,8 @@ impl Emitter<'_> {
             .map(|(n, (_, violated))| format!("    count(case when {violated} then 1 end) as {n}"))
             .collect();
         Some(format!(
-            "select * from (\n  select\n{}\n  from {}\n) as t\nwhere {} > 0",
+            "{}select * from (\n  select\n{}\n  from {}\n) as t\nwhere {} > 0",
+            self.origin(r),
             counts.join(",\n"),
             self.physical(r),
             names.join(" + ")

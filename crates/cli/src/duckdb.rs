@@ -81,7 +81,7 @@ impl Database for DuckDb {
             Some(("", s)) => ("current_database()".into(), text(s)),
             Some((c, s)) => (text(c), text(s)),
         };
-        let name = text(&sql.p.rels[model].name);
+        let name = text(&sql.p.rels[model].sql_name());
         let find = |kind: &str| {
             format!(
                 "select '{kind}' as kind, comment from duckdb_{kind}s() where lower(database_name) = lower({catalog}) \

@@ -8,7 +8,7 @@ pub mod prove;
 mod resolve;
 pub mod search;
 
-pub use resolve::resolve;
+pub use resolve::{resolve, resolve_project};
 
 /// Short for SQL Proof Tool
 pub const NAME: &str = "sqpt";

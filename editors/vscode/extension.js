@@ -12,7 +12,7 @@ async function start() {
     { command, args: ["lsp"] },
     {
       documentSelector: [{ scheme: "file", language: "sqpt" }],
-      synchronize: { fileEvents: vscode.workspace.createFileSystemWatcher("**/*.sqpt") },
+      synchronize: { fileEvents: vscode.workspace.createFileSystemWatcher("**/{*.sqpt,sqpt.toml}") },
       initializationOptions: { projects: settings.get("projects"), dialect: settings.get("dialect") },
     },
   );
