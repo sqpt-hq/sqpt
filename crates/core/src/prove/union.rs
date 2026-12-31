@@ -160,7 +160,7 @@ impl<'a> Union<'a> {
         }
         let target = if let ClaimKind::Implies(_, k) = kind { k } else { kind };
         let mut used: Vec<Expr> = kind.when().cloned().into_iter().collect();
-        if !matches!(target, ClaimKind::NotNull(_)) {
+        if !matches!(target, ClaimKind::NotNull(_) | ClaimKind::IsNull(_)) {
             used.extend(target.row_condition());
         }
         if let Some((_, c)) = used.iter().flat_map(Expr::columns).find(|(_, c)| self.converted(*c)) {

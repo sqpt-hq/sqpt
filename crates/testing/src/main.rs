@@ -311,7 +311,7 @@ fn parallel(f: impl Fn() + Sync) {
 
 fn random(count: u64, seed: u64) -> bool {
     let next = AtomicU64::new(0);
-    let kinds: [AtomicU64; 6] = Default::default();
+    let kinds: [AtomicU64; 7] = Default::default();
     let conditional = AtomicU64::new(0);
     let (executed, skipped, compared) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
     let (rounded, overflowed, crashed) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
@@ -354,6 +354,7 @@ fn random(count: u64, seed: u64) -> bool {
                     ClaimKind::Cmp(..) | ClaimKind::NullOr(..) => 2,
                     ClaimKind::Implies(..) => 4,
                     ClaimKind::OneOf { .. } => 5,
+                    ClaimKind::IsNull(_) => 6,
                     _ => 3,
                 };
                 kinds[k].fetch_add(1, Relaxed);
@@ -462,11 +463,11 @@ fn random(count: u64, seed: u64) -> bool {
     });
     let failures = failures.into_inner().unwrap();
     failures.iter().for_each(|f| println!("{f}\n"));
-    let [g, nn, c, s, i, v] = kinds.map(|k| k.into_inner());
+    let [g, nn, c, s, i, v, null] = kinds.map(|k| k.into_inner());
     println!("generated programs: {count} (seed {seed})");
     println!(
-        "proven contracts: {} (grain {g} / NOT NULL {nn} / range {c} / total {s} / implies {i} / values {v}; conditional: {})",
-        g + nn + c + s + i + v,
+        "proven contracts: {} (grain {g} / NOT NULL {nn} / NULL {null} / range {c} / total {s} / implies {i} / values {v}; conditional: {})",
+        g + nn + c + s + i + v + null,
         conditional.into_inner()
     );
     println!("data sets run: {}, given up: {}", executed.into_inner(), skipped.into_inner());

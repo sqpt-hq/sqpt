@@ -248,6 +248,18 @@ impl<'a> Prover<'a> {
         }
     }
 
+    /// Whether it is NULL in every row, also because one of its operands is
+    fn always_null(&self, e: &Expr) -> Option<Deps> {
+        if self.fault == Fault::LeftIsNull && matches!(e, Expr::Col(t, _) if self.is_left(*t)) {
+            return Some(Deps::new());
+        }
+        // Fewer assumptions first, so that the result does not depend on the order of the set
+        strict(e)
+            .iter()
+            .filter_map(|x| self.known_null(x))
+            .min_by(|a, b| a.len().cmp(&b.len()).then_with(|| a.cmp(b)))
+    }
+
     fn value(&self, e: &Expr) -> Option<(Expr, Deps)> {
         if e.is_const() {
             Some((e.clone(), Deps::new()))
@@ -393,7 +405,12 @@ impl<'a> Prover<'a> {
 
     /// Whether `target` (not NULL / the comparison holds) holds for every row where `when` is true
     pub(super) fn row_claim(&self, when: Option<&Expr>, target: &ClaimKind) -> Result<Deps, Vec<String>> {
-        let (ClaimKind::NotNull(i) | ClaimKind::Cmp(i, ..) | ClaimKind::NullOr(i, ..) | ClaimKind::OneOf { col: i, .. }) = target else {
+        let (ClaimKind::NotNull(i)
+        | ClaimKind::IsNull(i)
+        | ClaimKind::Cmp(i, ..)
+        | ClaimKind::NullOr(i, ..)
+        | ClaimKind::OneOf { col: i, .. }) = target
+        else {
             return Err(vec!["sqpt cannot prove contracts of this form".into()]);
         };
         let when = when.map(|a| {
@@ -550,7 +567,10 @@ impl<'a> Prover<'a> {
         };
         match target {
             ClaimKind::NotNull(_) => not_null(),
-            ClaimKind::NullOr(i, op, v) => range(*i, *op, *v),
+            ClaimKind::IsNull(_) => p
+                .always_null(value)
+                .ok_or_else(|| vec![format!("{place}`{show}` can have a value that is not NULL")]),
+            ClaimKind::NullOr(i, op, v) => p.always_null(value).map_or_else(|| range(*i, *op, *v), Ok),
             ClaimKind::Cmp(i, op, v) => {
                 let r = range(*i, *op, *v)?;
                 if self.fault == Fault::ComparisonIgnoresNull {
@@ -563,6 +583,9 @@ impl<'a> Prover<'a> {
                 Ok(&r | &n)
             }
             ClaimKind::OneOf { values, null, .. } => {
+                if *null && let Some(d) = p.always_null(value) {
+                    return Ok(d);
+                }
                 let Some((possible, d)) = p.domain(value) else {
                     return Err(vec![format!("{place}the possible values of `{show}` are not known")]);
                 };

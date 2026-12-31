@@ -5,6 +5,9 @@ You write what must always be true before each query, and sqpt checks it without
 If a contract cannot be proven, you get a compile error and no SQL is written.
 It can also run the proven SQL on DuckDB or PostgreSQL, after checking that the real data matches your assumptions.
 
+The person who writes a query knows what its result contains: whether "no sales" is 0, an empty text or NULL, and what one row stands for.
+sqpt lets them write this down as contracts that are checked, not as notes that go out of date.
+
 ## Installation
 
 You need [Rust](https://www.rust-lang.org/tools/install). In a clone of this repository, run:
