@@ -74,6 +74,14 @@ impl Pool {
                 nums.extend([Some(*value), value.add(Dec::ONE), value.sub(Dec::ONE)].into_iter().flatten());
             }
             Expr::Str(s) => texts.push(s.clone()),
+            Expr::Func(Func::Lower | Func::Upper, _) => texts.push("A".into()),
+            Expr::Func(Func::Trim, _) => texts.push(" a".into()),
+            Expr::Func(Func::Substring(..), _) => texts.push("ab".into()),
+            // Rounded down to 0, and up to the next number
+            Expr::Func(Func::Round(_), _) => nums.extend([Dec::new(4, 1), Dec::new(-5, 1), Dec::new(25, 1)].into_iter().flatten()),
+            Expr::Func(Func::Remainder(n), _) => nums.extend([n - 1, *n, n + 1, 1 - n].map(Dec::int)),
+            // The second one is a Sunday
+            Expr::Func(Func::Extract(_), _) => dates.extend(["2024-05-31", "2023-12-31"].map(String::from)),
             Expr::Date(s) => {
                 dates.push(s.clone());
                 times.extend(

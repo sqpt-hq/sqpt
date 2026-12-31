@@ -107,6 +107,20 @@ pub enum Fault {
     MaxBelowMin,
     /// Assumes that `x / y` is at most 1 when `x <= y`, although `y` can be negative
     RatioIgnoresSign,
+    /// Assumes that `abs` does not change the range
+    AbsKeepsRange,
+    /// Assumes that `round` cannot reach an excluded bound, or go beyond one between two rounded values
+    RoundKeepsBounds,
+    /// Assumes that `greatest` and `least` use all arguments, although they leave out NULL
+    GreatestCountsNull,
+    /// Assumes that a remainder is never negative
+    RemainderIsPositive,
+    /// Assumes that the first of two subtracted dates is the later one
+    DaysArePositive,
+    /// Assumes that functions such as `upper` do not change the possible values
+    TextsStayTheSame,
+    /// Assumes that functions such as `upper` give different results for different values
+    FunctionKeepsValues,
     /// Uses unproven contracts as assumptions in later proofs
     UsesUnproven,
 }
@@ -164,6 +178,13 @@ impl Fault {
         Fault::DistinctCountsAll,
         Fault::MaxBelowMin,
         Fault::RatioIgnoresSign,
+        Fault::AbsKeepsRange,
+        Fault::RoundKeepsBounds,
+        Fault::GreatestCountsNull,
+        Fault::RemainderIsPositive,
+        Fault::DaysArePositive,
+        Fault::TextsStayTheSame,
+        Fault::FunctionKeepsValues,
         Fault::UsesUnproven,
     ];
 }

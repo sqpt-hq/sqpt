@@ -60,6 +60,21 @@ impl Dec {
         Dec::new(floor + up as i128, scale).expect("the scale only gets smaller")
     }
 
+    /// Rounds half away from zero. A negative number of places rounds to tens, hundreds and so on
+    pub fn round_to(self, places: i64) -> Option<Dec> {
+        if places >= 0 {
+            return Some(self.round(places as u32, Round::HalfUp));
+        }
+        let unit = 10i128.checked_pow(places.unsigned_abs() as u32)?;
+        let small = Dec::new(self.m, self.s.checked_add(places.unsigned_abs() as u32)?)?;
+        Dec::new(small.round(0, Round::HalfUp).m.checked_mul(unit)?, 0)
+    }
+
+    /// The remainder of whole numbers, with the sign of `self`
+    pub fn remainder(self, n: i64) -> Option<Dec> {
+        (self.s == 0).then(|| Dec::new(self.m.checked_rem(n as i128)?, 0)).flatten()
+    }
+
     pub fn is_int(self) -> bool {
         self.s == 0
     }

@@ -17,8 +17,8 @@ use sqpt_syntax::ast::BinOp;
 use sqpt_syntax::{Dec, Round, Span};
 use std::cell::Cell;
 use std::process::ExitCode;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::{Mutex, OnceLock};
 
 /// The number of data sets for each program. DUCK of them also run on DuckDB
 const DATASETS: usize = 60;
@@ -367,7 +367,8 @@ fn describe(text: &str, p: &Program, db: &Db, r: RelId, n: usize) -> String {
 }
 
 fn parallel(f: impl Fn() + Sync) {
-    let n = std::thread::available_parallelism().map_or(4, |n| n.get().saturating_sub(2).max(1));
+    // Leaves two processors for other programs, but not on small machines such as those that run the tests on GitHub
+    let n = std::thread::available_parallelism().map_or(4, |n| if n.get() > 4 { n.get() - 2 } else { n.get() });
     std::thread::scope(|s| {
         for _ in 0..n {
             s.spawn(&f);
@@ -592,75 +593,82 @@ fn random(count: u64, seed: u64) -> bool {
     failures.is_empty()
 }
 
-fn faults() -> bool {
-    let mut all = true;
-    for &fault in Fault::ALL {
-        let next = AtomicU64::new(0);
-        let done = AtomicBool::new(false);
-        let found: Mutex<Option<(u64, String)>> = Mutex::new(None);
-        parallel(|| {
-            while !done.load(Relaxed) {
-                let i = next.fetch_add(1, Relaxed);
-                if i >= 100_000 {
-                    return;
-                }
-                let (text, p, mut rng) = case(i);
-                let rounding = (fault == Fault::IgnoresRounding).then(|| (ROUND_SCALE, *rng.pick(&MODES)));
-                let scale = rounding.map(|r| r.0);
-                let (good, bad) = (prove_for(&p, scale), prove_with(&p, scale, fault));
-                // Only look at contracts that the correct prover did not prove
-                let wrong: Vec<_> = proven(&bad.outcomes)
-                    .into_iter()
-                    .filter(|(r, n, _)| !matches!(good.outcomes[*r][*n], Outcome::Proven(_)))
-                    .collect();
-                let missing = |c: &&BadCast| !bad.casts.iter().any(|b| b.rel == c.rel && b.span == c.span);
-                let poisoned = if good.casts.iter().any(|c| missing(&c)) {
-                    poisoned(&p, &bad)
-                } else {
-                    vec![]
-                };
-                if wrong.is_empty() && poisoned.is_empty() {
-                    continue;
-                }
-                let pool = Pool::new(&p, &(0..p.rels.len()).collect::<Vec<_>>());
-                for _ in 0..DATASETS {
-                    let Some(db) = dataset(&p, &pool, &mut rng, rounding) else {
-                        continue;
-                    };
-                    if tested_hold(&p, &db)
-                        && let Some(r) = failed_cast(&poisoned, &db)
-                    {
-                        done.store(true, Relaxed);
-                        let what = format!("{}: a cast fails", p.rels[r].name);
-                        found.lock().unwrap().get_or_insert((i, what));
-                        return;
-                    }
-                    if let Some((r, n)) = violations(&p, &db, &wrong).first() {
-                        // Products in DuckDB are exact, so the rounding tests cannot be compared
-                        if rounding.is_none() {
-                            let mut duck = duck::Duck::new(true);
-                            if duck.setup(&p) {
-                                duck.compare(&p, &db, &good, 100, &mut rng)
-                                    .unwrap_or_else(|e| panic!("{e}\n{text}"));
-                            }
-                        }
-                        done.store(true, Relaxed);
-                        found
-                            .lock()
-                            .unwrap()
-                            .get_or_insert((i, format!("{}: {}", p.rels[*r].name, p.claim_text(*r, &p.rels[*r].claims[*n]))));
-                        return;
-                    }
+/// The first contract that this fault proves in the program although the data breaks it
+fn mistake(text: &str, p: &Program, mut rng: Rng, good: &Proof, fault: Fault) -> Option<String> {
+    let rounding = (fault == Fault::IgnoresRounding).then(|| (ROUND_SCALE, *rng.pick(&MODES)));
+    let bad = prove_with(p, rounding.map(|r| r.0), fault);
+    // Only look at contracts that the correct prover did not prove
+    let wrong: Vec<_> = proven(&bad.outcomes)
+        .into_iter()
+        .filter(|(r, n, _)| !matches!(good.outcomes[*r][*n], Outcome::Proven(_)))
+        .collect();
+    let missing = |c: &&BadCast| !bad.casts.iter().any(|b| b.rel == c.rel && b.span == c.span);
+    let poisoned = if good.casts.iter().any(|c| missing(&c)) {
+        poisoned(p, &bad)
+    } else {
+        vec![]
+    };
+    if wrong.is_empty() && poisoned.is_empty() {
+        return None;
+    }
+    let pool = Pool::new(p, &(0..p.rels.len()).collect::<Vec<_>>());
+    for _ in 0..DATASETS {
+        let Some(db) = dataset(p, &pool, &mut rng, rounding) else {
+            continue;
+        };
+        if tested_hold(p, &db)
+            && let Some(r) = failed_cast(&poisoned, &db)
+        {
+            return Some(format!("{}: a cast fails", p.rels[r].name));
+        }
+        if let Some((r, n)) = violations(p, &db, &wrong).first() {
+            // Products in DuckDB are exact, so the rounding tests cannot be compared
+            if rounding.is_none() {
+                let mut duck = duck::Duck::new(true);
+                if duck.setup(p) {
+                    duck.compare(p, &db, good, 100, &mut rng).unwrap_or_else(|e| panic!("{e}\n{text}"));
                 }
             }
-        });
-        match found.into_inner().unwrap() {
-            Some((i, claim)) => println!("found   {fault:?} (program {}, {claim})", i + 1),
-            None => {
-                all = false;
-                println!("missed  {fault:?}");
-            }
+            return Some(format!("{}: {}", p.rels[*r].name, p.claim_text(*r, &p.rels[*r].claims[*n])));
         }
     }
-    all
+    None
+}
+
+/// Tries all faults that are not found yet on one program after the other, so that the correct proof is needed only once
+fn faults() -> bool {
+    let next = AtomicU64::new(0);
+    let found: Vec<OnceLock<(u64, String)>> = Fault::ALL.iter().map(|_| OnceLock::new()).collect();
+    parallel(|| {
+        loop {
+            let i = next.fetch_add(1, Relaxed);
+            let left: Vec<_> = Fault::ALL.iter().zip(&found).filter(|(_, f)| f.get().is_none()).collect();
+            if i >= 100_000 || left.is_empty() {
+                return;
+            }
+            let (text, p, rng) = case(i);
+            let exact = prove(&p);
+            for (&fault, found) in left {
+                if found.get().is_some() {
+                    continue;
+                }
+                let what = if fault == Fault::IgnoresRounding {
+                    mistake(&text, &p, rng.clone(), &prove_for(&p, Some(ROUND_SCALE)), fault)
+                } else {
+                    mistake(&text, &p, rng.clone(), &exact, fault)
+                };
+                if let Some(what) = what {
+                    // Another thread may have found it at the same time
+                    let _ = found.set((i, what));
+                }
+            }
+        }
+    });
+    for (fault, found) in Fault::ALL.iter().zip(&found) {
+        match found.get() {
+            Some((i, claim)) => println!("found   {fault:?} (program {}, {claim})", i + 1),
+            None => println!("missed  {fault:?}"),
+        }
+    }
+    found.iter().all(|f| f.get().is_some())
 }

@@ -2,7 +2,7 @@ mod expr;
 
 use crate::ast::*;
 use crate::lexer::{Tok, Token, lex};
-use crate::time::{Unit, check_zone, parse_timestamp, parse_timestamptz};
+use crate::time::{Part, Unit, check_zone, parse_timestamp, parse_timestamptz};
 use crate::{Dec, Diagnostic, Result, Span};
 
 /// Words that cannot be used as names.
@@ -857,8 +857,7 @@ mod tests {
             ("select k from {{ name }}", "templates are not supported"),
             ("select \"k\" from a", "quoted"),
             ("select k from a where d = date '2025-02-29'", "date"),
-            ("select k || 'x' as k from a", "character"),
-            ("select k % 2 as k from a", "character"),
+            ("select extract(dow from d) as k from a", "does not support `dow`"),
             ("select 1e5 as k from a", "number"),
             ("select k::int as k from a", "character"),
             ("with recursive x as (select k from a) select k from x", "recursive"),

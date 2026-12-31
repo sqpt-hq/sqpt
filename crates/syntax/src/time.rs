@@ -25,6 +25,55 @@ fn civil(days: i64) -> (i64, i64, i64) {
     (year + era * 400 + (m <= 2) as i64, m, day - (153 * month + 2) / 5 + 1)
 }
 
+/// A part of a date or time that is a number
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Part {
+    Year,
+    Quarter,
+    Month,
+    Day,
+    /// The day of the week, from 1 for Monday to 7 for Sunday
+    Isodow,
+}
+
+impl Part {
+    pub const ALL: [Part; 5] = [Part::Year, Part::Quarter, Part::Month, Part::Day, Part::Isodow];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Part::Year => "year",
+            Part::Quarter => "quarter",
+            Part::Month => "month",
+            Part::Day => "day",
+            Part::Isodow => "isodow",
+        }
+    }
+
+    /// The smallest and the largest value
+    pub fn range(self) -> (i64, i64) {
+        match self {
+            Part::Year => (1, 9999),
+            Part::Quarter => (1, 4),
+            Part::Month => (1, 12),
+            Part::Day => (1, 31),
+            Part::Isodow => (1, 7),
+        }
+    }
+
+    pub fn of(self, t: i64) -> i64 {
+        let days = t.div_euclid(DAY);
+        let (y, m, d) = civil(days);
+        match self {
+            Part::Year => y,
+            Part::Quarter => (m - 1) / 3 + 1,
+            Part::Month => m,
+            Part::Day => d,
+            // 1970-01-01 was a Thursday
+            Part::Isodow => (days + 3).rem_euclid(7) + 1,
+        }
+    }
+}
+
 /// The start of a date in the form `YYYY-MM-DD`
 pub fn start_of_date(s: &str) -> Option<i64> {
     let part = |r: std::ops::Range<usize>| s[r].parse::<i64>().ok();

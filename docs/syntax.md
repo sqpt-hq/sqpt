@@ -617,6 +617,63 @@ These conversions are supported. The accepted texts are the same in every dialec
 - `'7'` and `'007'` become the same number, so the grain of a text column cannot be proven after converting it to a number. Use `tested`, as above. In the same way, all times of a day become the same date. The other conversions keep different values different, so their grain can be proven
 - `decimal` to `int` or `text`, and conversions to or from `bool`, are not supported. Databases do them in different ways
 
+### Functions and operators
+
+These work as in the database, and the proofs know something about each result:
+
+| | Result | What the proofs know |
+|---|---|---|
+| `a \|\| b` | The two texts, one after the other. NULL if either is NULL | Not NULL if neither is NULL |
+| `lower(a)`, `upper(a)` | The text in lower or upper case | The possible values, if those of `a` are known |
+| `trim(a)` | The text without spaces at both ends | The same |
+| `substring(a, 1, 3)` | A number of characters from a position. The first character is 1. Without the number, everything from there | The same |
+| `nullif(a, b)` | NULL if `a = b`, otherwise `a` | `x / nullif(y, 0)` never divides by 0 |
+| `greatest(a, b)`, `least(a, b)` | The largest or smallest value, leaving out NULL | At least, or at most, each argument that is not NULL |
+| `abs(a)` | The number without its sign | At least 0 |
+| `round(a, 2)` | The number rounded to 2 decimal places, or to a whole number without the 2. `-3` rounds to thousands. Exactly half is rounded away from 0 | The range |
+| `a % 10` | The remainder of an `int`. It has the sign of `a` | From 0 to 9, if `a` is not negative |
+| `extract(month from a)` | A part of a date or `timestamp`: `year`, `quarter`, `month`, `day`, or `isodow` (1 for Monday to 7 for Sunday) | From 1 to 12, and so on |
+| `shipped_on - ordered_on` | The number of days between two dates | At least 0, if `shipped_on >= ordered_on` |
+
+```sql
+source shipments from raw.shipments (
+  shipment_id int not null,
+  country     text not null check (country in ('jp', 'us')),
+  ordered_on  date not null,
+  shipped_on  date check (shipped_on >= ordered_on),
+  items       int not null check (items >= 0),
+  weight      decimal not null check (weight >= 0)
+)
+grain shipment_id;
+
+model shipping_times
+grain shipment_id
+ensures country in ('JP', 'US')
+ensures days is null or days >= 0
+ensures ordered_month between 1 and 12
+as
+select
+  shipment_id,
+  upper(country) as country,
+  shipped_on - ordered_on as days,
+  extract(month from ordered_on) as ordered_month,
+  round(weight, 1) as weight,
+  weight / nullif(items, 0) as weight_per_item
+from shipments;
+```
+
+Where databases give different results, sqpt reports an error instead:
+
+- `round` cannot be used for the result of a division or `avg`. These are floating-point values, and 2.5 becomes 2 in PostgreSQL but 3 in DuckDB
+- The start and length in `substring`, the places in `round` and the number after `%` must be written as constants. The start is 1 or more
+- `extract(dow from ...)` is not supported, because databases count the days of the week in different ways. For a `timestamptz`, add `at time zone` first
+- `a || b` needs two texts. Convert a number or a date with `cast(... as text)`
+
+Two things to keep in mind:
+
+- `trim` removes only the ordinary space, not tabs or the wide space of Japanese text. In DuckDB, `trim` in your own SQL also removes the wide space, so sqpt writes `trim(both ' ' from a)`
+- PostgreSQL may leave letters such as `É` unchanged in `lower` and `upper`, depending on the settings of the database
+
 ### Dates and times
 
 | Type | Meaning | Constant |
@@ -759,6 +816,7 @@ Example: `sqpt check examples/union`
 | `order by`, `limit` in a query | Nothing. The rows of a model have no order |
 | Window functions other than `row_number()`, `qualify` | For the latest row, [`row_number()`](#keeping-only-the-latest-row) |
 | `distinct on` | [`row_number()`](#keeping-only-the-latest-row) |
-| `intersect`, `except`, `like`, `filter`, `with recursive`, `\|\|`, `%` | No direct replacement |
+| `concat(a, b)` | `a \|\| b` |
+| `intersect`, `except`, `like`, `filter`, `with recursive` | No direct replacement |
 
-The available functions are `sum`, `count`, `min`, `max`, `avg`, `coalesce`, `cast`, `try_cast`, `date_trunc`, `today`, `start_of_day`, `row_number`, and your own.
+The available functions are `sum`, `count`, `min`, `max`, `avg`, `coalesce`, `cast`, `try_cast`, `date_trunc`, `today`, `start_of_day`, `row_number`, those in [Functions and operators](#functions-and-operators), and your own.

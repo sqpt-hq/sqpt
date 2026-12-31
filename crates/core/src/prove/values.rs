@@ -122,6 +122,7 @@ impl<'a> Prover<'a> {
                 });
                 (distinct, deps)
             }),
+            Expr::Func(f, l) => self.func_domain(f, l),
             Expr::Coalesce(l) => union(l.iter().map(|x| self.domain(x)).collect()),
             Expr::Agg(AggFunc::Min | AggFunc::Max, _, Some(a)) => self.domain(a),
             _ => None,

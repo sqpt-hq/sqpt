@@ -1,6 +1,6 @@
 //! The syntax tree. Every element has its position.
 
-use crate::time::Unit;
+use crate::time::{Part, Unit};
 use crate::{Dec, Span};
 
 #[derive(Debug, Clone)]
@@ -314,7 +314,8 @@ pub enum ExprKind {
         partition: Vec<Expr>,
         order: Vec<OrderKey>,
     },
-    /// A call of a user-defined function
+    /// A call of a user-defined function, or of a built-in one that has no form of its own.
+    /// The operators `||` and `%` are calls with that name
     Call {
         name: Ident,
         args: Vec<Expr>,
@@ -347,6 +348,11 @@ pub enum ExprKind {
     /// `date_trunc('unit', expr)`
     Trunc {
         unit: Unit,
+        expr: Box<Expr>,
+    },
+    /// `extract(part from expr)`
+    Extract {
+        part: Part,
         expr: Box<Expr>,
     },
     /// `interval '3 months'`, as a number of months
@@ -396,6 +402,7 @@ impl Expr {
             | ExprKind::IsNull { expr: a, .. }
             | ExprKind::Cast { expr: a, .. }
             | ExprKind::Trunc { expr: a, .. }
+            | ExprKind::Extract { expr: a, .. }
             | ExprKind::StartOfDay { expr: a, .. }
             | ExprKind::AtZone { expr: a, .. } => vec![a],
             ExprKind::Binary(_, a, b) => vec![a, b],

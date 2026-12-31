@@ -39,7 +39,7 @@ fn starts_a_month(e: &Expr) -> bool {
 /// The most days that can be added to a date
 const MAX_DAYS: i64 = 36_500;
 
-pub(super) const BUILT_IN: [&str; 11] = [
+pub(super) const BUILT_IN: [&str; 21] = [
     "today",
     "start_of_day",
     "sum",
@@ -51,6 +51,16 @@ pub(super) const BUILT_IN: [&str; 11] = [
     "cast",
     "try_cast",
     "date_trunc",
+    "nullif",
+    "lower",
+    "upper",
+    "trim",
+    "substring",
+    "round",
+    "abs",
+    "greatest",
+    "least",
+    "extract",
 ];
 
 pub(super) fn null_only(span: Span) -> Diagnostic {
@@ -67,6 +77,23 @@ pub(super) fn no_strict_cast(x: &Expr, span: Span, place: &str) -> Result<()> {
         ),
         None => Ok(()),
     }
+}
+
+/// Whether values of the types can be compared
+pub(super) fn same_kind(a: &ast::Expr, t: Type, b: &ast::Expr, u: Type) -> Result<()> {
+    if unify(Some(t), Some(u)).is_ok() {
+        return Ok(());
+    }
+    let d = Diagnostic::new(
+        a.span.to(b.span),
+        format!("cannot compare different types ({} and {})", t.name(), u.name()),
+    );
+    Err(match (t, u) {
+        (Type::TimestampTz, Type::Timestamp | Type::Date) | (Type::Timestamp | Type::Date, Type::TimestampTz) => d
+            .note("the result would depend on the time zone of the connection")
+            .note("convert the timestamptz first, such as `ordered_at at time zone 'Asia/Tokyo'`"),
+        _ => d,
+    })
 }
 
 pub(super) fn find_agg(e: &ast::Expr) -> Option<Span> {
@@ -290,18 +317,7 @@ impl<'a> Scope<'a> {
 
     pub(super) fn comparable(&self, a: &ast::Expr, b: &ast::Expr) -> Result<(Expr, Expr)> {
         let ((x, t), (y, u)) = (self.typed(a)?, self.typed(b)?);
-        if unify(Some(t), Some(u)).is_err() {
-            let d = Diagnostic::new(
-                a.span.to(b.span),
-                format!("cannot compare different types ({} and {})", t.name(), u.name()),
-            );
-            return Err(match (t, u) {
-                (Type::TimestampTz, Type::Timestamp | Type::Date) | (Type::Timestamp | Type::Date, Type::TimestampTz) => d
-                    .note("the result would depend on the time zone of the connection")
-                    .note("convert the timestamptz first, such as `ordered_at at time zone 'Asia/Tokyo'`"),
-                _ => d,
-            });
-        }
+        same_kind(a, t, b, u)?;
         Ok((x, y))
     }
 
@@ -365,8 +381,11 @@ impl<'a> Scope<'a> {
             let mut known: Vec<&str> = self.fns.defs.keys().map(String::as_str).collect();
             known.sort();
             let known = BUILT_IN.into_iter().chain(known);
-            return Err(Diagnostic::new(name.span, format!("there is no function `{}`", name.name))
-                .note(format!("available functions: {}", known.collect::<Vec<_>>().join(", "))));
+            let e = Diagnostic::new(name.span, format!("there is no function `{}`", name.name));
+            return Err(match scalar::instead(&name.name) {
+                Some(hint) => e.note(hint),
+                None => e.note(format!("available functions: {}", known.collect::<Vec<_>>().join(", "))),
+            });
         };
         if args.len() != f.params.len() {
             let params: Vec<_> = f.params.iter().map(|(n, t)| format!("{n} {}", t.name())).collect();
@@ -439,7 +458,10 @@ impl<'a> Scope<'a> {
         let b = Box::new;
         let bool_ = Some(Type::Bool);
         Ok(match &e.kind {
-            ExprKind::Call { name, args } => self.call(e.span, name, args)?,
+            ExprKind::Call { name, args } => match self.scalar(e.span, &name.name, args)? {
+                Some(x) => x,
+                None => self.call(e.span, name, args)?,
+            },
             ExprKind::Column { table: None, name } if self.args.is_some() => {
                 let args = self.args.as_ref().unwrap();
                 let (_, x, t) = args.iter().find(|(n, ..)| *n == name.name).expect("checked at the definition");
@@ -467,6 +489,7 @@ impl<'a> Scope<'a> {
             ExprKind::Today(zone) => (Expr::Today(zone.clone()), Some(Type::Date)),
             ExprKind::StartOfDay { expr, zone } => self.start_of_day(expr, zone, e.span)?,
             ExprKind::Trunc { unit, expr } => self.trunc(expr, *unit)?,
+            ExprKind::Extract { part, expr } => self.extract(*part, expr)?,
             ExprKind::Bool(v) => (Expr::Bool(*v), bool_),
             ExprKind::Null => (Expr::Null, None),
             ExprKind::Neg(a) => {
@@ -479,6 +502,12 @@ impl<'a> Scope<'a> {
                     return self.add_months(l, *op, n);
                 }
                 let (x, t) = self.typed(l)?;
+                if t == Type::Date && *op == BinOp::Sub && !matches!(r.kind, ExprKind::Number { .. }) {
+                    let (y, u) = self.typed(r)?;
+                    if u == Type::Date {
+                        return Ok(self.days_between(x, y));
+                    }
+                }
                 if t == Type::Date {
                     return self.add_days(x, *op, l, r);
                 }

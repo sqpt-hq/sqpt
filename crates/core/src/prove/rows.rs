@@ -435,6 +435,18 @@ impl<'a> Prover<'a> {
                 _ => Truth::unknown(),
             },
         };
+        if let Expr::Bin(BinOp::Or, a, b) = e
+            && !out.certain()
+            && let (Expr::IsNull(x, false), then) | (then, Expr::IsNull(x, false)) = (&**a, &**b)
+        {
+            // It is enough that the other part is true where this one is not NULL
+            let mut p = self.clone();
+            p.assume(&is_null(x, true), &Deps::new());
+            let truth = p.truth(then);
+            if truth.certain() {
+                out = truth;
+            }
+        }
         self.truth_by_values(e, &mut out);
         for (x, is_true, deps) in &self.truths {
             if x == e {

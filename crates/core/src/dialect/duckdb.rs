@@ -33,6 +33,12 @@ impl Dialect for DuckDb {
     fn float_type(&self) -> Option<&'static str> {
         None
     }
+    /// The result of `round` can have up to 38 digits before the decimal point. In a `union` or `coalesce` with a decimal that has
+    /// decimal places, the common type would then have no room for them, and DuckDB would drop them without an error
+    fn round(&self, x: &str, places: i64) -> String {
+        let scale = places.max(0);
+        format!("cast(round({x}, {places}) as decimal({}, {scale}))", 20 + scale)
+    }
     fn type_test(&self, _: &[String], from: &str, c: &str, ty: Type) -> String {
         let ok = match ty {
             Type::Int => format!(

@@ -111,6 +111,11 @@ pub trait Dialect: Sync {
     /// The type that makes divisions and avg floating point. None if they are floating point without a cast
     fn float_type(&self) -> Option<&'static str>;
 
+    /// Rounds a decimal half away from zero
+    fn round(&self, x: &str, places: i64) -> String {
+        format!("round({x}, {places})")
+    }
+
     /// Functions to use where min / max do not accept bool
     fn bool_min_max(&self) -> Option<(&'static str, &'static str)> {
         None

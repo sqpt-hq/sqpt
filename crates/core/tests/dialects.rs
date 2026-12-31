@@ -172,6 +172,19 @@ fn postgres_model_names_are_not_cut() {
     );
 }
 
+/// DuckDB drops decimal places if the common type of two decimals has no room for them
+#[test]
+fn round_leaves_room_for_decimal_places() {
+    let model = "model m grain id as select id, round(d, 1) as x, round(k, -2) as y from a;";
+    let duck = view("duckdb", model);
+    assert!(duck.contains("cast(round(a.d, 1) as decimal(21, 1))"), "{duck}");
+    assert!(
+        duck.contains("cast(round(cast(a.k as decimal(38, 9)), -2) as decimal(20, 0))"),
+        "{duck}"
+    );
+    assert!(view("postgres", model).contains("round(a.d, 1) as x"));
+}
+
 #[test]
 fn materialization_comes_right_after_the_name() {
     let once = "right after the model name";

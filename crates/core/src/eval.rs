@@ -229,20 +229,80 @@ fn convert(v: Value, to: Type) -> Value {
 
 /// The value of a `cast` of a constant. None if it cannot be converted
 pub fn convert_constant(e: &Expr, to: Type) -> Option<Expr> {
-    let env = Env {
-        rounding: None,
-        row: &[],
-        group: None,
-    };
-    match convert(eval(e, &env).ok()?, to) {
-        Value::Num(value) => Some(Expr::Num {
+    written(convert(fixed_value(e)?, to), to)
+}
+
+/// The value of an expression with constants only, as a constant of the type `ty`. None if it is NULL
+pub fn constant(e: &Expr, ty: Type) -> Option<Expr> {
+    written(fixed_value(e)?, ty)
+}
+
+fn written(v: Value, ty: Type) -> Option<Expr> {
+    Some(match v {
+        Value::Num(value) => Expr::Num {
             value,
-            decimal: to == Type::Decimal,
-        }),
-        Value::Text(s) => Some(Expr::Str(s)),
-        Value::Date(s) => Some(Expr::Date(s)),
-        Value::Bool(_) | Value::Timestamp(_) | Value::TimestampTz(_) | Value::Float(_) | Value::Null => None,
+            decimal: ty == Type::Decimal,
+        },
+        Value::Text(s) => Expr::Str(s),
+        Value::Date(s) => Expr::Date(s),
+        Value::Timestamp(t) => Expr::Timestamp(t),
+        Value::TimestampTz(t) => Expr::TimestampTz(t),
+        Value::Bool(b) => Expr::Bool(b),
+        Value::Float(_) | Value::Null => return None,
+    })
+}
+
+/// Only letters of ASCII are converted, because the databases have different rules for others
+fn change_case(s: &str, upper: bool) -> R<Value> {
+    if s.chars()
+        .any(|c| !c.is_ascii() && (c.is_lowercase() || c.is_uppercase() || !c.to_lowercase().eq([c]) || !c.to_uppercase().eq([c])))
+    {
+        return Err(GiveUp);
     }
+    Ok(Value::Text(if upper { s.to_ascii_uppercase() } else { s.to_ascii_lowercase() }))
+}
+
+fn call(f: &Func, v: Vec<Value>) -> R<Value> {
+    if let Func::Greatest | Func::Least = f {
+        let want = if *f == Func::Greatest { Ordering::Greater } else { Ordering::Less };
+        let set = v.into_iter().filter(|x| *x != Value::Null);
+        let best = set.reduce(|a, b| if compare(&b, &a) == Some(want) { b } else { a });
+        return Ok(best.unwrap_or(Value::Null));
+    }
+    if v.contains(&Value::Null) {
+        return Ok(Value::Null);
+    }
+    let days = |v: &Value| match v {
+        Value::Date(s) => start_of_date(s).ok_or(GiveUp),
+        Value::Timestamp(t) => Ok(*t),
+        _ => unreachable!("types are already checked"),
+    };
+    Ok(match (f, &v[..]) {
+        (Func::Lower, [Value::Text(s)]) => change_case(s, false)?,
+        (Func::Upper, [Value::Text(s)]) => change_case(s, true)?,
+        (Func::Trim, [Value::Text(s)]) => Value::Text(s.trim_matches(' ').into()),
+        (Func::Substring(start, len), [Value::Text(s)]) => {
+            let rest = s.chars().skip(*start as usize - 1);
+            Value::Text(rest.take(len.map_or(usize::MAX, |n| n as usize)).collect())
+        }
+        (Func::Concat, v) => {
+            let mut out = String::new();
+            for x in v {
+                let Value::Text(s) = x else {
+                    unreachable!("types are already checked")
+                };
+                out += s;
+            }
+            Value::Text(out)
+        }
+        (Func::Round(places), [Value::Num(d)]) => Value::Num(d.round_to(*places).ok_or(GiveUp)?),
+        (Func::Abs, [Value::Num(d)]) => Value::Num(if d.is_negative() { d.neg().ok_or(GiveUp)? } else { *d }),
+        (Func::Abs, [Value::Float(f)]) => Value::Float(Float(f.0.abs())),
+        (Func::Remainder(n), [Value::Num(d)]) => Value::Num(d.remainder(*n).ok_or(GiveUp)?),
+        (Func::Extract(part), [x]) => Value::Num(Dec::int(part.of(days(x)?))),
+        (Func::Days, [a, b]) => Value::Num(Dec::int((days(a)? - days(b)?) / DAY)),
+        _ => unreachable!("types are already checked"),
+    })
 }
 
 /// The scale and the mode for rounding products. None means exact
@@ -344,6 +404,7 @@ fn eval(e: &Expr, env: &Env) -> R<Value> {
             }
             els.as_ref().map_or(Ok(Value::Null), |x| ev(x))?
         }
+        Expr::Func(f, l) => call(f, l.iter().map(ev).collect::<R<_>>()?)?,
         Expr::RowNumber { .. } => unreachable!("only at the top of an output column, which `run` calculates"),
         Expr::Agg(f, distinct, arg) => {
             let rows = env.group.expect("aggregates appear only in aggregate queries");

@@ -56,10 +56,10 @@ impl Parser<'_> {
     }
 
     pub(super) fn comparison(&mut self) -> Result<Expr> {
-        let l = self.additive()?;
+        let l = self.concat()?;
         let e = if let Some(op) = self.cmp_op() {
             self.next();
-            bin(op, l, self.additive()?)
+            bin(op, l, self.concat()?)
         } else if self.eat("is") {
             let negated = self.eat("not");
             if self.at("distinct") || self.at("true") || self.at("false") {
@@ -95,9 +95,9 @@ impl Parser<'_> {
                     },
                 }
             } else if self.eat("between") {
-                let lo = self.additive()?;
+                let lo = self.concat()?;
                 self.expect("and")?;
-                let hi = self.additive()?;
+                let hi = self.concat()?;
                 Expr {
                     span: l.span.to(hi.span),
                     kind: ExprKind::Between {
@@ -117,6 +117,16 @@ impl Parser<'_> {
             return Err(Diagnostic::new(self.peek().span, "comparisons cannot be chained. Add parentheses"));
         }
         Ok(e)
+    }
+
+    fn concat(&mut self) -> Result<Expr> {
+        let mut l = self.additive()?;
+        while self.at_sym("||") {
+            let op = self.next().span;
+            let r = self.additive()?;
+            l = operator("||", op, l, r);
+        }
+        Ok(l)
     }
 
     pub(super) fn additive(&mut self) -> Result<Expr> {
@@ -140,6 +150,10 @@ impl Parser<'_> {
                 BinOp::Mul
             } else if self.eat_sym("/") {
                 BinOp::Div
+            } else if self.at_sym("%") {
+                let op = self.next().span;
+                l = operator("%", op, l, self.unary()?);
+                continue;
             } else {
                 return Ok(l);
             };
@@ -401,6 +415,25 @@ impl Parser<'_> {
         Ok(ExprKind::Trunc { unit, expr })
     }
 
+    /// The rest after `extract(`
+    fn extract(&mut self) -> Result<ExprKind> {
+        let name = self.ident("a part, such as `month`")?;
+        let Some(part) = Part::ALL.into_iter().find(|p| p.name() == name.name) else {
+            let parts = Part::ALL.map(|p| format!("`{}`", p.name())).join(", ");
+            let e =
+                Diagnostic::new(name.span, format!("`extract` does not support `{}`", name.name)).note(format!("the parts are {parts}"));
+            return Err(if ["dow", "dayofweek", "weekday"].contains(&name.name.as_str()) {
+                e.note("`isodow` is 1 for Monday and 7 for Sunday. Databases count `dow` in different ways")
+            } else {
+                e
+            });
+        };
+        self.expect("from")?;
+        let expr = Box::new(self.expr()?);
+        self.expect_sym(")")?;
+        Ok(ExprKind::Extract { part, expr })
+    }
+
     /// The rest after `row_number(`
     pub(super) fn row_number(&mut self) -> Result<ExprKind> {
         self.expect_sym(")")?;
@@ -478,6 +511,7 @@ impl Parser<'_> {
                 return Ok(ExprKind::Coalesce(v));
             }
             "date_trunc" => return self.trunc(),
+            "extract" => return self.extract(),
             "today" => {
                 let zone = self.zone()?;
                 self.expect_sym(")")?;
@@ -519,6 +553,21 @@ impl Parser<'_> {
             return self.unexpected("");
         }
         Ok(ExprKind::Agg { func, distinct, arg })
+    }
+}
+
+/// An operator that is a function to the rest of the program
+fn operator(name: &str, at: Span, l: Expr, r: Expr) -> Expr {
+    Expr {
+        span: l.span.to(r.span),
+        kind: ExprKind::Call {
+            name: Ident {
+                name: name.into(),
+                raw: name.into(),
+                span: at,
+            },
+            args: vec![l, r],
+        },
     }
 }
 

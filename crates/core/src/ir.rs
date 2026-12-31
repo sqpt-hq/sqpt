@@ -1,7 +1,7 @@
 //! The program after names and types are resolved. Only contracts keep their positions.
 
 use sqpt_syntax::ast::{AggFunc, BinOp, JoinKind, Type};
-use sqpt_syntax::time::Unit;
+use sqpt_syntax::time::{Part, Unit};
 use sqpt_syntax::{Dec, Span};
 
 /// An index into `Program::rels`. Using indexes instead of names keeps CTEs with the same name in different models apart.
@@ -292,12 +292,37 @@ pub enum Expr {
     /// The start of the month and so on. Has the type of its operand
     Trunc(Unit, Box<Expr>),
     Case(Vec<(Expr, Expr)>, Option<Box<Expr>>),
+    /// A function of values of the same row
+    Func(Func, Vec<Expr>),
     Agg(AggFunc, bool, Option<Box<Expr>>),
     /// Appears only at the top of an output column
     RowNumber {
         partition: Vec<Expr>,
         order: Vec<Order>,
     },
+}
+
+/// The result is NULL if any argument is, except for `greatest` and `least`
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Func {
+    Lower,
+    Upper,
+    /// Removes spaces at both ends, but not other white space
+    Trim,
+    Concat,
+    /// The start, from 1, and the number of characters
+    Substring(i64, Option<i64>),
+    /// Rounds a decimal half away from zero to a number of decimal places
+    Round(i64),
+    Abs,
+    /// They leave out NULL
+    Greatest,
+    Least,
+    /// The remainder of an int after dividing by this number, with the sign of the int
+    Remainder(i64),
+    Extract(Part),
+    /// The number of days from the second date to the first
+    Days,
 }
 
 /// For a `cast` that could fail, its position. sqpt must prove that it never fails.
@@ -406,6 +431,7 @@ impl Expr {
             Expr::In(e, l, n) => Expr::In(go(e), list(l), *n),
             Expr::Between(a, b, c, n) => Expr::Between(go(a), go(b), go(c), *n),
             Expr::Coalesce(l) => Expr::Coalesce(list(l)),
+            Expr::Func(g, l) => Expr::Func(*g, list(l)),
             Expr::Cast { x, from, to, strict } => Expr::Cast {
                 x: go(x),
                 from: *from,
@@ -440,7 +466,7 @@ impl Expr {
             Expr::Bin(_, a, b) => vec![a, b],
             Expr::In(e, l, _) => std::iter::once(&**e).chain(l).collect(),
             Expr::Between(a, b, c, _) => vec![a, b, c],
-            Expr::Coalesce(l) => l.iter().collect(),
+            Expr::Coalesce(l) | Expr::Func(_, l) => l.iter().collect(),
             Expr::Case(w, e) => w.iter().flat_map(|(a, b)| [a, b]).chain(e.as_deref()).collect(),
             Expr::Agg(_, _, a) => a.as_deref().into_iter().collect(),
             Expr::RowNumber { partition, order } => partition.iter().chain(order.iter().map(|o| &o.expr)).collect(),
@@ -495,7 +521,11 @@ impl Expr {
             Expr::Bin(BinOp::Div, ..) | Expr::Agg(AggFunc::Avg, ..) => Some(Type::Float),
             Expr::Bin(op, a, b) if op.is_arith() => unify(a.ty(col), b.ty(col)).ok().flatten(),
             Expr::Bool(_) | Expr::Not(_) | Expr::Bin(..) | Expr::IsNull(..) | Expr::In(..) | Expr::Between(..) => Some(Type::Bool),
-            Expr::Coalesce(l) => l.iter().fold(None, |t, e| unify(t, e.ty(col)).ok().flatten()),
+            Expr::Func(Func::Lower | Func::Upper | Func::Trim | Func::Concat | Func::Substring(..), _) => Some(Type::Text),
+            Expr::Func(Func::Remainder(_) | Func::Extract(_) | Func::Days, _) => Some(Type::Int),
+            Expr::Coalesce(l) | Expr::Func(Func::Round(_) | Func::Abs | Func::Greatest | Func::Least, l) => {
+                l.iter().fold(None, |t, e| unify(t, e.ty(col)).ok().flatten())
+            }
             Expr::Case(w, e) => w
                 .iter()
                 .map(|(_, e)| e)

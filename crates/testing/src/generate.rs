@@ -146,7 +146,7 @@ impl Gen<'_> {
         match ty {
             Type::Int => self.num(),
             Type::Decimal | Type::Float => self.rng.pick(&["-1.5", "-1", "0", "0.5", "1.0", "2"]).to_string(),
-            Type::Text => self.rng.pick(&["'a'", "'a'", "'b'", "'b'", "''", "'1'"]).to_string(),
+            Type::Text => self.rng.pick(&["'a'", "'a'", "'b'", "'b'", "''", "'1'", "'A'"]).to_string(),
             Type::Date => self
                 .rng
                 .pick(&["date '2024-01-01'", "date '2024-01-02'", "date '2024-02-01'"])
@@ -541,6 +541,11 @@ impl Gen<'_> {
             // A contract cannot use `cast`, and conditions are also used in contracts
             c = c.replace("try_cast(", "cast(").replace("cast(", "try_cast(");
         }
+        if self.rng.chance(8)
+            && let Some(x) = self.scalar(cols, &c, t)
+        {
+            (c, t) = x;
+        }
         match self.rng.below(12) {
             0 => format!("{c} is not null"),
             1 => format!("{c} is null"),
@@ -556,6 +561,46 @@ impl Gen<'_> {
         }
     }
 
+    /// A built-in function. None if there is none for the type
+    fn scalar(&mut self, cols: &[Column], c: &str, t: Type) -> Option<Column> {
+        let other = self.column(cols, Some(t)).filter(|_| self.rng.chance(60));
+        let other = other.map_or_else(|| self.constant(t), |x| x.0);
+        let any: &[&str] = &["greatest(C, D)", "least(C, D)", "nullif(C, D)", "greatest(C, D, C)"];
+        let (own, to): (&[&str], Type) = match (t, self.rng.below(3)) {
+            (Type::Int, 0) => (&["round(C, -1)", "round(C, -1)"], Type::Decimal),
+            (Type::Int, _) => (&["abs(C)", "abs(C - D)", "(C % 3)", "(C % 2)", "(C % -2)", "round(C)"], t),
+            (Type::Decimal, _) => (&["round(C)", "round(C, 1)", "round(C, -1)", "round(C * D, 1)", "abs(C)"], t),
+            (Type::Text, _) => (
+                &[
+                    "lower(C)",
+                    "upper(C)",
+                    "upper(C)",
+                    "trim(C)",
+                    "(C || D)",
+                    "(C || 'a' || D)",
+                    "substring(C, 1, 1)",
+                    "substring(C, 2)",
+                ],
+                t,
+            ),
+            (Type::Date, 0 | 1) => (&["(C - D)", "(C - D)", "(C + 1 - D)"], Type::Int),
+            (Type::Date | Type::Timestamp, _) => (
+                &[
+                    "extract(year from C)",
+                    "extract(quarter from C)",
+                    "extract(month from C)",
+                    "extract(day from C)",
+                    "extract(isodow from C)",
+                ],
+                Type::Int,
+            ),
+            (Type::TimestampTz, _) => (any, t),
+            _ => return None,
+        };
+        let (list, to) = if self.rng.chance(35) { (any, t) } else { (own, to) };
+        Some((self.rng.pick(list).replace('C', c).replace('D', &other), to))
+    }
+
     fn value(&mut self, cols: &[Column]) -> Column {
         if self.rng.chance(25)
             && let Some(x) = self.call(cols)
@@ -563,6 +608,11 @@ impl Gen<'_> {
             return x;
         }
         let (c, t) = self.column(cols, None).unwrap();
+        if self.rng.chance(20)
+            && let Some(x) = self.scalar(cols, &c, t)
+        {
+            return x;
+        }
         if self.rng.chance(cast_chance(t, 50, 5))
             && let Some((x, ty)) = self.cast(&c, t)
         {

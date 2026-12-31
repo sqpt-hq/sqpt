@@ -16,7 +16,9 @@ pub struct Token {
     pub span: Span,
 }
 
-const SYMBOLS: &[&str] = &["<=", ">=", "<>", "!=", "(", ")", ",", ".", ";", "=", "<", ">", "+", "-", "*", "/"];
+const SYMBOLS: &[&str] = &[
+    "<=", ">=", "<>", "!=", "(", ")", ",", ".", ";", "=", "<", ">", "+", "-", "*", "/", "||", "%",
+];
 
 pub fn lex(file: usize, src: &str) -> Result<Vec<Token>> {
     let mut out = vec![];

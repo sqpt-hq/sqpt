@@ -60,8 +60,9 @@ struct Known {
     deps: Deps,
 }
 
-fn has_case(e: &Expr) -> bool {
-    matches!(e, Expr::Case(..)) || e.children().into_iter().any(has_case)
+/// Whether finding its range, or whether it is NULL, needs a comparison: for the conditions of a `case`, and whether a divisor is 0
+fn needs_comparison(e: &Expr) -> bool {
+    matches!(e, Expr::Case(..) | Expr::Bin(BinOp::Div, ..)) || e.children().into_iter().any(needs_comparison)
 }
 
 /// Whether comparing a floating-point value with this number has no surprises from rounding
@@ -89,13 +90,11 @@ impl<'a> Prover<'a> {
         if a == b && !float && matches!(op, BinOp::Eq | BinOp::Le | BinOp::Ge) {
             return Some(Deps::new());
         }
-        let said = self.truths.iter().filter(|(e, is_true, _)| {
-            let Expr::Bin(known, x, y) = e else { return false };
-            *is_true
-                && known.is_comparison()
-                && ((**x == *a && **y == *b && follows(*known, op)) || (**x == *b && **y == *a && follows(known.flip(), op)))
-        });
-        if let Some(d) = said.map(|(.., d)| d.clone()).min_by_key(Deps::len) {
+        let said = self
+            .said(&[a, b])
+            .into_iter()
+            .filter(|(known, x, y, _)| (*x == a && *y == b && follows(*known, op)) || (*x == b && *y == a && follows(known.flip(), op)));
+        if let Some(d) = said.map(|(.., d)| d).min_by_key(Deps::len) {
             return Some(d);
         }
         match op {
@@ -104,10 +103,38 @@ impl<'a> Prover<'a> {
             BinOp::Ge | BinOp::Gt => self.always(op.flip(), b, a),
             BinOp::Le | BinOp::Lt if self.is_exact(a) && self.is_exact(b) => self
                 .at_least_zero(&[(Dec::ONE, b.clone()), (Dec::int(-1), a.clone())], op == BinOp::Lt)
-                .or_else(|| self.min_and_max(op, a, b)),
-            BinOp::Le | BinOp::Lt if !float => self.min_and_max(op, a, b),
+                .or_else(|| self.min_and_max(op, a, b))
+                .or_else(|| self.greatest_or_least(op, a, b)),
+            BinOp::Le | BinOp::Lt if !float => self.min_and_max(op, a, b).or_else(|| self.greatest_or_least(op, a, b)),
             _ => None,
         }
+    }
+
+    /// The comparisons that are known to be true in rows where the expressions in `set` are not NULL.
+    /// In such a row, `x is null or x >= y` says the same as `x >= y`
+    fn said(&self, set: &[&Expr]) -> Vec<(BinOp, &Expr, &Expr, Deps)> {
+        let mut out = vec![];
+        for (mut e, _, deps) in self.truths.iter().map(|(e, is, d)| (e, is, d)).filter(|(_, is, _)| **is) {
+            let mut deps = deps.clone();
+            while let Expr::Bin(BinOp::Or, l, r) = e {
+                let (column, rest) = match (&**l, &**r) {
+                    (Expr::IsNull(x, false), rest) | (rest, Expr::IsNull(x, false)) => (&**x, rest),
+                    _ => break,
+                };
+                if !set.iter().any(|x| strict(x).contains(column)) {
+                    let known = matches!(column, Expr::Col(..)).then(|| self.non_null(column)).flatten();
+                    let Some(d) = known else { break };
+                    deps.extend(d);
+                }
+                e = rest;
+            }
+            if let Expr::Bin(op, a, b) = e
+                && op.is_comparison()
+            {
+                out.push((*op, &**a, &**b, deps));
+            }
+        }
+        out
     }
 
     /// `min(x) <= max(y)` and so on, from what holds in each row
@@ -185,17 +212,17 @@ impl<'a> Prover<'a> {
         Some(())
     }
 
-    /// The comparisons that are known to be true. Not those with a `case`:
-    /// finding its range compares again, which would never end
-    fn comparisons(&self) -> Vec<Known> {
+    /// The comparisons that are known to be true when no part of `sum` is NULL. Not those with a `case` or a division:
+    /// finding the range would compare again, which would never end
+    fn comparisons(&self, sum: &Linear) -> Vec<Known> {
         let mut out: Vec<Known> = vec![];
-        for (e, is_true, deps) in &self.truths {
-            let Expr::Bin(op, a, b) = e else { continue };
+        let set: Vec<&Expr> = sum.atoms.iter().map(|(e, _)| e).collect();
+        for (op, a, b, deps) in self.said(&set) {
             // Already in the ranges
-            if matches!((&**a, &**b), (Expr::Col(..) | Expr::Agg(..), Expr::Num { .. })) {
+            if matches!((a, b), (Expr::Col(..) | Expr::Agg(..), Expr::Num { .. })) {
                 continue;
             }
-            if !*is_true || !op.is_comparison() || !self.is_exact(a) || !self.is_exact(b) || has_case(e) {
+            if !self.is_exact(a) || !self.is_exact(b) || needs_comparison(a) || needs_comparison(b) {
                 continue;
             }
             let mut push = |large: &Expr, small: &Expr, mut strict: bool| {
@@ -228,8 +255,8 @@ impl<'a> Prover<'a> {
                     push(a, b, false);
                     push(b, a, false);
                 }
-                BinOp::Le | BinOp::Lt => push(b, a, *op == BinOp::Lt),
-                BinOp::Ge | BinOp::Gt => push(a, b, *op == BinOp::Gt),
+                BinOp::Le | BinOp::Lt => push(b, a, op == BinOp::Lt),
+                BinOp::Ge | BinOp::Gt => push(a, b, op == BinOp::Gt),
                 _ => {}
             }
         }
@@ -251,7 +278,7 @@ impl<'a> Prover<'a> {
 
     fn at_least_zero_by_comparisons(&self, sum: &Linear, strict: bool) -> Option<Deps> {
         self.enough(sum, strict).or_else(|| {
-            let known = self.comparisons();
+            let known = self.comparisons(sum);
             // Short combinations first
             let mut tries = MAX_TRIES;
             (1..=MAX_STEPS).find_map(|steps| self.combine(sum, strict, &known, steps, &mut tries))
@@ -392,6 +419,13 @@ impl<'a> Prover<'a> {
     /// Rounding does not change the order of values. So if `a <= b`, this also holds after converting both to floating point,
     /// and as 1 is a floating-point value, `a / b` is rounded to at most 1. Other bounds could be exceeded by a rounding error
     pub(super) fn ratio(&self, a: &Expr, b: &Expr) -> Range {
+        // Always NULL, such as in the branch of `x / nullif(y, 0)` where `y` is 0
+        if let Some(null) = [a, b].map(|x| self.range(x)).into_iter().find(|r| r.empty) {
+            return Range {
+                deps: null.deps,
+                ..Range::empty()
+            };
+        }
         if !self.is_exact(a) || !self.is_exact(b) {
             return Range::any();
         }
