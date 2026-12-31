@@ -15,6 +15,43 @@ cargo install --locked --path crates/cli
 
 This installs the `sqpt` command in `~/.cargo/bin`. Run it again after you update the repository.
 
+## Quick start
+
+Write a query together with what must be true about its result:
+
+```
+source orders from orders (
+  order_id    int not null,
+  customer_id int not null,
+  amount      int not null check (amount >= 0)
+)
+grain order_id;
+
+model customer_sales
+grain customer_id                         -- one row per customer
+ensures sum(total) = sum(orders.amount)   -- no sales are lost or counted twice
+as
+select customer_id, sum(amount) as total
+from orders
+group by customer_id;
+```
+
+`sqpt run` proves it and creates the view in DuckDB:
+
+```
+  proven       grain customer_id
+  proven       ensures sum(total) = sum(orders.amount)
+```
+
+If you then join a table that has several payments per order, sales are counted more than once. sqpt refuses to run the query, and suggests a fix:
+
+```
+violated: contract `ensures sum(total) = sum(orders.amount)` is false (counterexample found)
+   = reason: one row of `orders` (alias o) can match several rows of `payments` (alias p), so its amount is counted more than once (the grain of `payments` is payment_id)
+```
+
+**[Try it yourself in 5 minutes](docs/quickstart.md)**, including the fix and what happens when the data itself is wrong.
+
 ## Usage
 
 ```sh

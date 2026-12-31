@@ -251,3 +251,41 @@ fn materialized_models_become_tables() {
     assert!(out.contains("table big already exists"), "{out}");
     assert_eq!((db.sql("from big").as_str(), tables().as_str()), ("mine", "big\nn"));
 }
+
+/// Runs the commands in docs/quickstart.md and checks that the output shown there is right
+#[cfg(unix)]
+#[test]
+fn quickstart_works_as_written() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("exec_quickstart");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let bin = Path::new(env!("CARGO_BIN_EXE_sqpt")).parent().unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let doc = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/quickstart.md")).unwrap();
+    let (mut output, mut checked) = (String::new(), 0);
+    // The text between the fences is in the odd positions
+    for block in doc.split("```").skip(1).step_by(2) {
+        let (kind, body) = block.split_once('\n').unwrap();
+        if kind == "sh" {
+            let o = Command::new("sh")
+                .args(["-c", body])
+                .current_dir(&dir)
+                .env("PATH", &path)
+                .env("DUCKDB_AGENT_MODE", "0")
+                .output()
+                .unwrap();
+            output = String::from_utf8(o.stdout).unwrap() + &String::from_utf8(o.stderr).unwrap();
+            // Only sqpt may fail, with the exit code for a violated contract or declaration
+            let code = o.status.code().unwrap();
+            assert!(code == 0 || (code == 1 && body.contains("sqpt run")), "{body}\n{output}");
+            continue;
+        }
+        assert_eq!(kind, "text");
+        // The order of rows is not fixed, so compare line by line
+        for line in body.lines().filter(|l| !l.is_empty() && *l != "...") {
+            assert!(output.lines().any(|l| l == line), "not in the output: {line}\n{output}");
+        }
+        checked += 1;
+    }
+    assert_eq!(checked, 5);
+}
