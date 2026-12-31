@@ -189,7 +189,7 @@ impl Parser<'_> {
         }
         self.unexpected(what)
     }
-    /// Whether a path such as `../sources/orders`, `./daily/orders` or `/sources/orders` starts here
+    /// Whether a path such as `../raw/orders`, `./daily/orders` or `/raw/orders` starts here
     fn at_path(&self) -> bool {
         let dots = (0..2).take_while(|i| *self.peek_at(*i) == Tok::Sym(".")).count();
         *self.peek_at(dots) == Tok::Sym("/")

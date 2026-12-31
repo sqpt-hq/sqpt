@@ -407,4 +407,23 @@ fn projects() {
         let (code, out) = db.sqpt(&["show", "--database", "t.db", name]);
         assert!(code == 0 && out.contains("| 20"), "{out}");
     }
+    db.sql("create schema dev");
+    fs::write(db.0.join("sqpt.toml"), "[env.dev]\nschema = \"dev\"").unwrap();
+    let (code, out) = db.sqpt(&["run", "--database", "t.db", "--env", "dev"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(db.views(), "dev.facts__orders\ndev.orders\nmain.orders");
+    // Sources read the tables of the environment, and their declarations are checked there
+    db.sql("create schema raw_dev; create table raw_dev.orders as select 7 as id, 70 as amount, 'x' as note");
+    let settings = "[env.dev]\nschema = \"dev\"\n[env.dev.source_schemas]\nraw = \"raw_dev\"";
+    fs::write(db.0.join("sqpt.toml"), settings).unwrap();
+    let (code, out) = db.sqpt(&["run", "--database", "t.db", "--env", "dev"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(db.sql("select id from dev.facts__orders"), "7");
+    for (args, want) in [(&["--env", "dev"][..], "| 70"), (&[], "| 20")] {
+        let (code, out) = db.sqpt(&[&["show", "--database", "t.db", "facts/orders"], args].concat());
+        assert!(code == 0 && out.contains(want), "{out}");
+    }
+    db.sql("insert into raw_dev.orders values (7, 1, 'y')");
+    let (code, out) = db.sqpt(&["run", "--database", "t.db", "--env", "dev"]);
+    assert!(code == 1 && out.contains("`grain id`"), "{out}");
 }

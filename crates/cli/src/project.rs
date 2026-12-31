@@ -1,6 +1,7 @@
 //! Reads the files to check. In a project, a directory with `sqpt.toml`, each directory is a namespace.
 
-use sqpt_core::ir::Program;
+use sqpt_core::dialect::{self, Dialect};
+use sqpt_core::ir::{Program, RelKind};
 use sqpt_core::{EXTENSION, NAME, resolve, resolve_project};
 use sqpt_syntax::{Diagnostic, SourceFile, Span, parse};
 use std::collections::{BTreeMap, BTreeSet};
@@ -13,10 +14,20 @@ pub const CONFIG: &str = "sqpt.toml";
 /// The directory with the .sqpt files, unless the settings give another one
 const SQLS: &str = "sqls";
 /// The directories below it that `init` creates
-const SKELETON: [&str; 3] = ["sources", "facts", "dimensions"];
+const SKELETON: [&str; 3] = ["raw", "facts", "dimensions"];
 
 const TEMPLATE: &str = r#"# The directory with the .sqpt files. Each directory below it is a namespace
 sqls = "sqls"
+
+# The SQL dialect, and the schema for the views and tables (a dataset on BigQuery)
+# dialect = "duckdb"
+# schema = "marts"
+
+# Other schemas, for `--env dev`. Nothing else can depend on the environment
+# [env.dev]
+# schema = "dev"
+# [env.dev.source_schemas]
+# "shop" = "shop_dev"
 
 # How to save the models in a directory and in all directories below it: "view" or "table".
 # If several lines apply to a model, the one for the deepest directory is used.
@@ -32,10 +43,64 @@ sqls = "sqls"
 pub struct Input {
     pub paths: Vec<PathBuf>,
     pub files: Vec<SourceFile>,
+    pub output: Output,
     /// None outside a project
     layout: Option<Layout>,
     /// Problems with the settings or directories. If there are any, `files` may contain only the settings
     errors: Vec<Diagnostic>,
+}
+
+/// What the project says about the generated SQL
+#[derive(Default)]
+pub struct Output {
+    pub dialect: Option<&'static dyn Dialect>,
+    pub schema: Option<String>,
+    pub envs: BTreeMap<String, Env>,
+}
+
+/// Only the places of tables can differ, so that the queries tested in one environment are those that run in another
+pub struct Env {
+    pub schema: String,
+    /// From the schema that the sources name, in lower case, to the one to read
+    pub sources: BTreeMap<String, String>,
+}
+
+impl Output {
+    /// The error for a source schema in the settings that no source has
+    pub fn unknown_source(&self, p: &Program) -> Option<String> {
+        let mut used = BTreeSet::new();
+        for rel in &p.rels {
+            if let RelKind::Source { table, .. } = &rel.kind
+                && let [parents @ .., _] = &table[..]
+                && !parents.is_empty()
+            {
+                used.insert(parents.join(".").to_ascii_lowercase());
+            }
+        }
+        let (env, schema) = self
+            .envs
+            .iter()
+            .flat_map(|(n, e)| e.sources.keys().map(move |k| (n, k)))
+            .find(|(_, k)| !used.contains(*k))?;
+        let used: Vec<_> = used.into_iter().collect();
+        Some(format!(
+            "`source_schemas` of the environment `{env}` in {CONFIG} has `{schema}`, but no source reads that schema. Schemas in use: {}",
+            if used.is_empty() { "none".into() } else { used.join(", ") }
+        ))
+    }
+}
+
+impl Env {
+    /// Makes the sources read the tables of this environment
+    pub fn apply(&self, p: &mut Program) {
+        for rel in &mut p.rels {
+            let RelKind::Source { table, .. } = &mut rel.kind else { continue };
+            let Some((name, parents)) = table.split_last() else { continue };
+            if let Some(to) = self.sources.get(&parents.join(".").to_ascii_lowercase()) {
+                *table = to.split('.').chain([name.as_str()]).map(Into::into).collect();
+            }
+        }
+    }
 }
 
 /// What the project says about each file
@@ -209,7 +274,10 @@ pub fn load(root: &Path, read: &dyn Fn(&Path) -> io::Result<String>, unsaved: &[
         return Ok(wrong(unknown.into_iter().map(error).collect()));
     }
 
-    let mut input = Input::default();
+    let mut input = Input {
+        output: s.output,
+        ..Input::default()
+    };
     let mut layout = Layout::default();
     let mut reported = BTreeSet::new();
     for (path, namespace) in found {
@@ -230,7 +298,7 @@ pub fn load(root: &Path, read: &dyn Fn(&Path) -> io::Result<String>, unsaved: &[
         layout
             .origins
             .push(origin.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>().join("/"));
-        layout.tables.push(s.is_table(&namespace));
+        layout.tables.push(is_table(&s.saved, &namespace));
         layout.dirs.push(namespace);
         input.files.push(SourceFile { name: show(&path), text });
         input.paths.push(path);
@@ -248,6 +316,7 @@ struct Settings {
     sqls: (String, Span),
     /// Whether the models of a namespace are saved as tables
     saved: BTreeMap<String, (bool, Span)>,
+    output: Output,
 }
 
 impl Settings {
@@ -265,6 +334,15 @@ impl Settings {
         let mut s = Settings {
             sqls: (SQLS.into(), Span::default()),
             saved: BTreeMap::new(),
+            output: Output::default(),
+        };
+        let schema = |v: &Spanned<DeValue>| {
+            let name = string(v, "the name of a schema in quotes")?;
+            if crate::valid_schema(&name) {
+                Ok(name)
+            } else {
+                Err(Diagnostic::new(at(v.span()), format!("`{name}` cannot be used as a schema name")))
+            }
         };
         for (key, value) in table.get_ref() {
             match key.get_ref().as_ref() {
@@ -279,6 +357,48 @@ impl Settings {
                         ));
                     }
                     s.sqls = (dir.into(), at(value.span()));
+                }
+                "dialect" => {
+                    let name = string(value, "the name of a dialect in quotes")?;
+                    s.output.dialect = Some(dialect::find(&name).ok_or_else(|| {
+                        Diagnostic::new(at(value.span()), format!("there is no dialect `{name}`"))
+                            .note(format!("available dialects: {}", crate::dialect_names()))
+                    })?);
+                }
+                "schema" => s.output.schema = Some(schema(value)?),
+                "env" => {
+                    let wrong =
+                        |r| Diagnostic::new(at(r), "write an environment as a section with its schema").note("[env.dev]\nschema = \"dev\"");
+                    for (name, env) in value.get_ref().as_table().ok_or_else(|| wrong(value.span()))? {
+                        let settings = env.get_ref().as_table().ok_or_else(|| wrong(env.span()))?;
+                        let (mut target, mut sources) = (None, BTreeMap::new());
+                        for (key, value) in settings {
+                            match key.get_ref().as_ref() {
+                                "schema" => target = Some(schema(value)?),
+                                "source_schemas" => {
+                                    let Some(pairs) = value.get_ref().as_table() else {
+                                        return Err(Diagnostic::new(at(value.span()), "write `source_schemas` as a section")
+                                            .note("[env.dev.source_schemas]\n\"shop\" = \"shop_dev\""));
+                                    };
+                                    for (from, to) in pairs {
+                                        if sources.insert(from.get_ref().to_ascii_lowercase(), schema(to)?).is_some() {
+                                            return Err(Diagnostic::new(at(from.span()), format!("`{}` is set twice", from.get_ref())));
+                                        }
+                                    }
+                                }
+                                other => {
+                                    return Err(Diagnostic::new(
+                                        at(key.span()),
+                                        format!("an environment can only set `schema` and `source_schemas`, not `{other}`"),
+                                    )
+                                    .note("everything else is the same in all environments, so that the queries you test are the queries you run"));
+                                }
+                            }
+                        }
+                        // Falling back to the shared schema could replace its tables with the data of this environment
+                        let schema = target.ok_or_else(|| wrong(name.span()))?;
+                        s.output.envs.insert(name.get_ref().to_string(), Env { schema, sources });
+                    }
                 }
                 "materialization" => {
                     let Some(dirs) = value.get_ref().as_table() else {
@@ -306,24 +426,24 @@ impl Settings {
                 }
                 o => {
                     return Err(Diagnostic::new(at(key.span()), format!("there is no setting `{o}`"))
-                        .note("the settings are `sqls` and `[materialization]`"));
+                        .note("the settings are `sqls`, `dialect`, `schema`, `[env.name]` and `[materialization]`"));
                 }
             }
         }
         Ok(s)
     }
+}
 
-    /// The setting of the deepest directory that has one
-    fn is_table(&self, namespace: &str) -> bool {
-        let mut dir = namespace;
-        loop {
-            if let Some((table, _)) = self.saved.get(dir) {
-                return *table;
-            }
-            match dir.rsplit_once('/') {
-                Some((parent, _)) => dir = parent,
-                None => return false,
-            }
+/// The setting of the deepest directory that has one
+fn is_table(saved: &BTreeMap<String, (bool, Span)>, namespace: &str) -> bool {
+    let mut dir = namespace;
+    loop {
+        if let Some((table, _)) = saved.get(dir) {
+            return *table;
+        }
+        match dir.rsplit_once('/') {
+            Some((parent, _)) => dir = parent,
+            None => return false,
         }
     }
 }

@@ -400,7 +400,7 @@ fn check(input: &Input, d: &'static dyn Dialect) -> (Vec<Finding>, Option<(Progr
             .map(|(r, c)| error(report::missing_grain(&program, *r, c)));
         return (missing.collect(), Some((program.clone(), exact)));
     }
-    let errors = dialect::check(&program, d, None);
+    let errors = dialect::check(&program, d, input.output.schema.as_deref());
     let proof = prove::prove_for(&program, d.product_scale());
     if !errors.is_empty() {
         return (errors.into_iter().map(error).collect(), Some((program, proof)));
@@ -435,6 +435,8 @@ fn refresh(state: &Shared) {
         if input.files.is_empty() {
             continue;
         }
+        // The settings of a project have priority over those of the editor
+        let dialect = input.output.dialect.unwrap_or(dialect);
         let (found, checked) = check(&input, dialect);
         let Input { paths, files, .. } = input;
         for f in &found {

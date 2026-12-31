@@ -4,7 +4,7 @@ use crate::{Dec, Span};
 
 #[derive(Debug, Clone)]
 pub struct Ident {
-    /// ASCII letters are in lower case. Where a table or function is used, it can be a path such as `../sources/orders`
+    /// ASCII letters are in lower case. Where a table or function is used, it can be a path such as `../raw/orders`
     pub name: String,
     /// The name as written
     pub raw: String,
