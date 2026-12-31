@@ -324,10 +324,25 @@ where ordered_at >= start_of_day(today('Asia/Tokyo') - 1, 'Asia/Tokyo')
   and ordered_at <  start_of_day(today('Asia/Tokyo'), 'Asia/Tokyo');
 ```
 
+For last month, compare the month:
+
+```sql
+model last_month_orders
+grain order_id
+ensures all shop_orders
+  where date_trunc('month', order_date(ordered_at)) = date_trunc('month', today('Asia/Tokyo')) - interval '1 month'
+as
+select order_id, ordered_at, amount
+from shop_orders
+where ordered_at >= start_of_day(date_trunc('month', today('Asia/Tokyo')) - interval '1 month', 'Asia/Tokyo')
+  and ordered_at <  start_of_day(date_trunc('month', today('Asia/Tokyo')), 'Asia/Tokyo');
+```
+
 The contract says what is wanted, and the query says how to get it. The two can be written differently, as above. These mistakes are reported:
 
 - `<=` instead of `<`, which also uses an order at exactly 0:00 today
 - `between` with `23:59:59` as the end, which misses an order at 23:59:59.5
+- `order_date(ordered_at) <= today('Asia/Tokyo')` as the end of this month, which misses orders with a later date
 - `'UTC'` instead of `'Asia/Tokyo'` in one of the places
 - One more condition such as `amount > 0`, or an inner join that can remove orders
 
@@ -563,9 +578,11 @@ These functions select days:
 |---|---|
 | `today('Asia/Tokyo')` | The date today in the time zone |
 | `today('Asia/Tokyo') - 1` | A number of days before or after a date. The number must be written as a constant |
+| `date_trunc('month', today('Asia/Tokyo')) - interval '1 month'` | A number of months or years before or after the start of a month |
 | `start_of_day(date, 'Asia/Tokyo')` | The point in time at which the date starts there, as a `timestamptz` |
 
 - `current_date` is an error, because it depends on the time zone of the connection
+- An `interval` can only be added to the first day of a month: a date from `date_trunc` with `'month'`, `'quarter'` or `'year'`, or a constant such as `date '2026-01-01'`. One month before March 31 does not exist, and databases would choose another day. For a quarter, write `interval '3 months'`. For days and weeks, write the number of days. The result is a `date`
 - In a view, `today` is the day on which the view is read. A table keeps the day on which it was created, so contracts with `today` on a table are not used to prove contracts of the models that read it
 - `start_of_day` also gives the right time on days when clocks change. In `'America/Havana'` and `'Atlantic/Azores'`, midnight happens twice on some days, so it is an error there
 

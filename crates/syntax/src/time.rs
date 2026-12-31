@@ -198,6 +198,18 @@ pub fn from_local_time(local: i64, zone: &str) -> Option<i64> {
     Some(local - offset).filter(|t| local_time(*t, zone) == Some(local))
 }
 
+/// The start of another month. `t` must be the start of a month
+pub fn add_months(t: i64, n: i64) -> i64 {
+    let (y, m, d) = civil(t.div_euclid(DAY));
+    debug_assert!(d == 1 && t % DAY == 0, "not the start of a month");
+    let months = y * 12 + m - 1 + n;
+    days(months.div_euclid(12), months.rem_euclid(12) + 1, 1) * DAY
+}
+
+pub fn is_month_start(t: i64) -> bool {
+    t % DAY == 0 && civil(t.div_euclid(DAY)).2 == 1
+}
+
 /// The start of the first period that does not start before this time
 pub fn round_up(t: i64, unit: Unit) -> i64 {
     let start = truncate(t, unit);
@@ -304,6 +316,16 @@ mod tests {
         ] {
             assert_eq!(date_of(round_up(t, unit)), want);
             assert_eq!(date_of(round_up(start_of_date(want).unwrap(), unit)), want);
+        }
+        let month = start_of_date("2024-03-01").unwrap();
+        for (n, want) in [
+            (-1, "2024-02-01"),
+            (-3, "2023-12-01"),
+            (0, "2024-03-01"),
+            (10, "2025-01-01"),
+            (-27, "2021-12-01"),
+        ] {
+            assert_eq!(date_of(add_months(month, n)), want);
         }
         for d in 0..1500 {
             let t = start_of_date("2023-01-01").unwrap() + d * DAY;

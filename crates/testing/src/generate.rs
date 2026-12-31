@@ -170,11 +170,14 @@ impl Gen<'_> {
         self.rng.pick(&["UTC", "Asia/Tokyo", "Asia/Tokyo"])
     }
 
-    /// It is January 1 in UTC and January 2 in Tokyo
+    /// It is February 29 in UTC and March 1 in Tokyo
     fn day(&mut self) -> String {
+        if self.rng.chance(25) {
+            return self.start().0;
+        }
         match self.rng.below(5) {
-            0 => "date '2024-01-01'".into(),
-            1 => "date '2024-01-02'".into(),
+            0 => "date '2024-02-29'".into(),
+            1 => "date '2024-03-01'".into(),
             2 => format!("today('{}')", self.zone()),
             _ => format!("today('{}') - 1", self.zone()),
         }
@@ -189,12 +192,12 @@ impl Gen<'_> {
                 return self
                     .rng
                     .pick(&[
-                        "cast(C as date) = date '2024-01-01'",
-                        "cast(C as date) < date '2024-01-02' and cast(C as date) >= date '2024-01-01'",
-                        "date_trunc('day', C) = timestamp '2024-01-01 00:00:00'",
-                        "C >= timestamp '2024-01-01 00:00:00' and C < timestamp '2024-01-02 00:00:00'",
-                        "C between timestamp '2024-01-01 00:00:00' and timestamp '2024-01-01 23:59:59'",
-                        "date_trunc('month', cast(C as date)) = date '2024-01-01'",
+                        "cast(C as date) = date '2024-02-29'",
+                        "cast(C as date) < date '2024-03-01' and cast(C as date) >= date '2024-02-29'",
+                        "date_trunc('day', C) = timestamp '2024-02-29 00:00:00'",
+                        "C >= timestamp '2024-02-29 00:00:00' and C < timestamp '2024-03-01 00:00:00'",
+                        "C between timestamp '2024-02-29 00:00:00' and timestamp '2024-02-29 23:59:59'",
+                        "date_trunc('month', cast(C as date)) = date '2024-02-01'",
                     ])
                     .replace('C', c);
             }
@@ -208,9 +211,47 @@ impl Gen<'_> {
             0 | 1 => format!("{date} = {day}"),
             2 => format!("{date} >= {day} and {date} < {day} + 1"),
             3 => format!("{date} > {day} - 1 and {date} <= {day}"),
-            4 if t != Type::Date => format!("{local} between timestamp '2024-01-01 00:00:00' and timestamp '2024-01-01 23:59:59'"),
+            4 if t != Type::Date => format!("{local} between timestamp '2024-02-29 00:00:00' and timestamp '2024-02-29 23:59:59'"),
             5 => format!("{c} >= {start} and {c} <= {end}"),
             _ => format!("{c} >= {start} and {c} < {end}"),
+        }
+    }
+
+    /// The start of a longer period, its unit, and what to add for the end
+    fn start(&mut self) -> (String, &'static str, &'static str) {
+        let (unit, length) = *self.rng.pick(&[
+            ("month", "interval '1 month'"),
+            ("month", "interval '1 month'"),
+            ("month", "interval '1 month'"),
+            ("quarter", "interval '3 months'"),
+            ("year", "interval '1 year'"),
+            ("week", "7"),
+        ]);
+        let start = match self.rng.below(5) {
+            0 if unit == "month" => self.rng.pick(&["date '2024-02-01'", "date '2024-03-01'"]).to_string(),
+            1 | 2 => format!("date_trunc('{unit}', today('{}'))", self.zone()),
+            _ => format!("date_trunc('{unit}', today('{}')) - {length}", self.zone()),
+        };
+        (start, unit, length)
+    }
+
+    /// One of many ways to say that a column is in a period
+    fn in_period(&mut self, c: &str, t: Type, zone: &str, (start, unit, length): &(String, &str, &str)) -> String {
+        let date = match t {
+            Type::Date => c.to_string(),
+            Type::Timestamp => format!("cast({c} as date)"),
+            _ => format!("cast({c} at time zone '{zone}' as date)"),
+        };
+        let point = |day: String| format!("start_of_day({day}, '{zone}')");
+        let next = format!("{start} + {length}");
+        match self.rng.below(9) {
+            0..3 => format!("date_trunc('{unit}', {date}) = {start}"),
+            3 if t == Type::TimestampTz => format!("{c} >= {} and {c} <= {}", point(start.clone()), point(next)),
+            4 | 5 if t == Type::TimestampTz => format!("{c} >= {} and {c} < {}", point(start.clone()), point(next)),
+            // Until today
+            6 => format!("{date} >= {start} and {date} <= today('{zone}')"),
+            7 => format!("date_trunc('{unit}', {date}) = {start} and {date} < {next} - 1"),
+            _ => format!("{date} >= {start} and {date} < {next}"),
         }
     }
 
@@ -225,6 +266,16 @@ impl Gen<'_> {
             return None;
         }
         let (c, t) = self.rng.pick(&times).clone();
+        if self.rng.chance(50) {
+            let (zone, start) = (self.zone(), self.start());
+            let one = self.in_period(&c, t, zone, &start);
+            let (zone, start) = if self.rng.chance(85) {
+                (zone, start)
+            } else {
+                (self.zone(), self.start())
+            };
+            return Some((one, self.in_period(&c, t, zone, &start)));
+        }
         let (zone, day) = (self.zone(), self.day());
         let one = self.on_day(&c, t, zone, &day);
         let (zone, day) = if self.rng.chance(85) {

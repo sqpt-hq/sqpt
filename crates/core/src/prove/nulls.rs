@@ -28,7 +28,7 @@ pub(super) fn non_null_if_true(e: &Expr) -> HashSet<Expr> {
 pub(super) fn strict(e: &Expr) -> HashSet<Expr> {
     let mut s = match e {
         Expr::Neg(x) | Expr::Cast { x, .. } | Expr::AtZone(x, _) | Expr::FromUtc(x) | Expr::Trunc(_, x) => strict(x),
-        Expr::AddDays(x, _) | Expr::StartOfDay(x, _) => strict(x),
+        Expr::AddDays(x, _) | Expr::AddMonths(x, _) | Expr::StartOfDay(x, _) => strict(x),
         Expr::Bin(op, a, b) if op.is_arith() => &strict(a) | &strict(b),
         _ => HashSet::new(),
     };
@@ -57,7 +57,7 @@ impl Prover<'_> {
             }
             Expr::IsNull(..) => Some(Deps::new()),
             Expr::Today(_) => Some(Deps::new()),
-            Expr::AddDays(x, _) | Expr::StartOfDay(x, _) => self.non_null(x),
+            Expr::AddDays(x, _) | Expr::AddMonths(x, _) | Expr::StartOfDay(x, _) => self.non_null(x),
             Expr::Null | Expr::Bin(BinOp::Div, ..) => None,
             Expr::Neg(_)
             | Expr::Not(_)

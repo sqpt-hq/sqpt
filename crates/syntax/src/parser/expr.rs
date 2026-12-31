@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// The most months in an `interval`
+const MAX_MONTHS: i64 = 1_200;
+
 impl Parser<'_> {
     pub(super) fn expr(&mut self) -> Result<Expr> {
         self.depth += 1;
@@ -187,6 +190,32 @@ impl Parser<'_> {
         Ok(e)
     }
 
+    /// The text after `interval`
+    fn months(&mut self) -> Result<i64> {
+        let span = self.peek().span;
+        let text = self.string("a number of months or years")?;
+        let mut words = text.split_whitespace();
+        let (n, unit) = (words.next().and_then(|n| n.parse::<i64>().ok()), words.next().unwrap_or(""));
+        let unit = unit.to_ascii_lowercase();
+        let size = match unit.trim_end_matches('s') {
+            "month" => 1,
+            "year" => 12,
+            "day" | "week" => {
+                return Err(Diagnostic::new(span, "an `interval` can only have months or years")
+                    .note("for days, write the number itself, such as `today('Asia/Tokyo') - 7`"));
+            }
+            _ => 0,
+        };
+        match n.filter(|n| (1..=MAX_MONTHS / size.max(1)).contains(n)) {
+            Some(n) if size > 0 && words.next().is_none() => Ok(n * size),
+            _ => Err(Diagnostic::new(
+                span,
+                "write a number of months or years, such as `interval '1 month'` or `interval '2 years'`",
+            )
+            .note(format!("at most {MAX_MONTHS} months"))),
+        }
+    }
+
     fn zone(&mut self) -> Result<String> {
         let start = self.peek().span;
         let zone = self.string("a time zone, such as 'Asia/Tokyo'")?;
@@ -274,6 +303,10 @@ impl Parser<'_> {
                         ));
                     }
                     ExprKind::Date(s)
+                }
+                "interval" if matches!(self.peek_at(1), Tok::Str(_)) => {
+                    self.next();
+                    ExprKind::Months(self.months()?)
                 }
                 "current_date" | "current_timestamp" => {
                     return Err(Diagnostic::new(start, format!("`{w}` is not supported"))

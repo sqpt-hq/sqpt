@@ -347,6 +347,8 @@ pub enum ExprKind {
         unit: Unit,
         expr: Box<Expr>,
     },
+    /// `interval '3 months'`, as a number of months
+    Months(i64),
     /// `today('zone')`
     Today(String),
     /// `start_of_day(expr, 'zone')`
@@ -380,6 +382,7 @@ impl Expr {
             | ExprKind::Str(_)
             | ExprKind::Date(_)
             | ExprKind::Today(_)
+            | ExprKind::Months(_)
             | ExprKind::Timestamp(_)
             | ExprKind::TimestampTz(_)
             | ExprKind::Bool(_)

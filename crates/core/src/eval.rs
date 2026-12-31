@@ -3,7 +3,7 @@
 
 use crate::ir::*;
 use sqpt_syntax::ast::{AggFunc, BinOp, JoinKind, Type};
-use sqpt_syntax::time::{DAY, date_of, format_timestamp, from_local_time, in_range, local_time, start_of_date, truncate};
+use sqpt_syntax::time::{DAY, add_months, date_of, format_timestamp, from_local_time, in_range, local_time, start_of_date, truncate};
 use sqpt_syntax::{Dec, Round, valid_date};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -96,8 +96,22 @@ pub type Db = Vec<Option<Vec<Row>>>;
 /// The limit on rows during joins. Many joins can multiply the rows and take too long
 const MAX_ROWS: usize = 2000;
 
-/// The point in time that `today` is calculated from here. It is on different dates in UTC and in Tokyo
-pub const NOW: i64 = 1_704_139_200_000_000;
+/// The point in time that `today` is calculated from here: 2024-02-29 20:00 in UTC. In Tokyo it is already March, so mistakes with time zones,
+/// and `today` in the place of the start of a month, give other results
+pub const NOW: i64 = 1_709_236_800_000_000;
+
+/// The value of an expression without columns
+pub fn fixed_value(e: &Expr) -> Option<Value> {
+    if !e.columns().is_empty() || e.has_agg() {
+        return None;
+    }
+    let env = Env {
+        rounding: None,
+        row: &[],
+        group: None,
+    };
+    eval(e, &env).ok()
+}
 
 /// Overflow, division by zero, a time zone with unknown rules or too many rows. Gives up on this data
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -285,6 +299,13 @@ fn eval(e: &Expr, env: &Env) -> R<Value> {
         Expr::AddDays(x, n) => match ev(x)? {
             Value::Date(s) => {
                 let t = start_of_date(&s).ok_or(GiveUp)? + n * DAY;
+                Value::Date(in_range(t).then(|| date_of(t)).ok_or(GiveUp)?)
+            }
+            v => v,
+        },
+        Expr::AddMonths(x, n) => match ev(x)? {
+            Value::Date(s) => {
+                let t = add_months(start_of_date(&s).ok_or(GiveUp)?, *n);
                 Value::Date(in_range(t).then(|| date_of(t)).ok_or(GiveUp)?)
             }
             v => v,

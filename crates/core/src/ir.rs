@@ -283,6 +283,8 @@ pub enum Expr {
     Today(String),
     /// A date, plus or minus a number of days
     AddDays(Box<Expr>, i64),
+    /// The start of a month, plus or minus a number of months
+    AddMonths(Box<Expr>, i64),
     /// The point in time at which a date starts in the time zone
     StartOfDay(Box<Expr>, String),
     /// The start of the month and so on. Has the type of its operand
@@ -391,6 +393,7 @@ impl Expr {
             Expr::AtZone(e, zone) => Expr::AtZone(go(e), zone.clone()),
             Expr::FromUtc(e) => Expr::FromUtc(go(e)),
             Expr::AddDays(e, n) => Expr::AddDays(go(e), *n),
+            Expr::AddMonths(e, n) => Expr::AddMonths(go(e), *n),
             Expr::StartOfDay(e, zone) => Expr::StartOfDay(go(e), zone.clone()),
             Expr::Trunc(unit, e) => Expr::Trunc(*unit, go(e)),
             Expr::Not(e) => Expr::Not(go(e)),
@@ -424,7 +427,12 @@ impl Expr {
             Expr::Col(..) | Expr::Null | Expr::Today(_) => vec![],
             Expr::Num { .. } | Expr::Str(_) | Expr::Date(_) | Expr::Timestamp(_) | Expr::TimestampTz(_) | Expr::Bool(_) => vec![],
             Expr::Neg(e) | Expr::Not(e) | Expr::IsNull(e, _) | Expr::Cast { x: e, .. } => vec![e],
-            Expr::AtZone(e, _) | Expr::FromUtc(e) | Expr::Trunc(_, e) | Expr::AddDays(e, _) | Expr::StartOfDay(e, _) => vec![e],
+            Expr::AtZone(e, _)
+            | Expr::FromUtc(e)
+            | Expr::Trunc(_, e)
+            | Expr::AddDays(e, _)
+            | Expr::AddMonths(e, _)
+            | Expr::StartOfDay(e, _) => vec![e],
             Expr::Bin(_, a, b) => vec![a, b],
             Expr::In(e, l, _) => std::iter::once(&**e).chain(l).collect(),
             Expr::Between(a, b, c, _) => vec![a, b, c],
@@ -474,7 +482,7 @@ impl Expr {
             Expr::Col(t, c) => Some(col(*t, *c)),
             Expr::Num { decimal, .. } => Some(if *decimal { Type::Decimal } else { Type::Int }),
             Expr::Str(_) => Some(Type::Text),
-            Expr::Date(_) | Expr::Today(_) | Expr::AddDays(..) => Some(Type::Date),
+            Expr::Date(_) | Expr::Today(_) | Expr::AddDays(..) | Expr::AddMonths(..) => Some(Type::Date),
             Expr::Timestamp(_) | Expr::AtZone(..) => Some(Type::Timestamp),
             Expr::TimestampTz(_) | Expr::FromUtc(_) | Expr::StartOfDay(..) => Some(Type::TimestampTz),
             Expr::Null => None,
