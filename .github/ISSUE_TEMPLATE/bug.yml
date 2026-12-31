@@ -1,0 +1,62 @@
+name: Bug
+description: sqpt gives a wrong result, an error that it should not, or a text that is hard to understand
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue may be public. Replace names, values and connections that you cannot publish.
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What is wrong?
+      options:
+        - A contract is reported as proven, but does not hold on the data
+        - A contract that holds cannot be proven
+        - The SQL fails, or gives a different result than expected
+        - An error message or a page of the documentation is wrong or hard to understand
+        - Something else
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The output of `sqpt --version`
+      placeholder: sqpt 0.1.0
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: Command and output
+      description: The command that you ran, and everything that it printed. For a page of the documentation, its name or link
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: source
+    attributes:
+      label: The smallest .sqpt file that shows the problem
+      description: Remove everything that is not needed. For a problem in the documentation, leave this empty
+      render: sql
+  - type: textarea
+    id: result
+    attributes:
+      label: What did you expect, and what happened?
+      description: In your own words. If the result depends on the data, add a few rows that show it
+    validations:
+      required: true
+  - type: input
+    id: database
+    attributes:
+      label: Database
+      description: If you ran the SQL, the database and its version
+      placeholder: DuckDB 2.0.1
+  - type: checkboxes
+    id: checked
+    attributes:
+      label: Before you send it
+      options:
+        - label: I ran this example myself and saw this result. If I used AI tools, I checked what they wrote
+          required: true

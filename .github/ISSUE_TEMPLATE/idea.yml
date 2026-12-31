@@ -1,0 +1,36 @@
+name: Rule or idea
+description: A rule about your data that you cannot write in sqpt, or something that is missing
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue may be public. Replace names and values that you cannot publish.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What do you want to do?
+      description: The rule about your data, or the task. Describe the problem first, not the solution
+      placeholder: Each order must have a shipping date on or after its order date
+    validations:
+      required: true
+  - type: textarea
+    id: today
+    attributes:
+      label: What do you do today?
+      description: How you check or solve this now, and why that is not enough
+    validations:
+      required: true
+  - type: textarea
+    id: syntax
+    attributes:
+      label: How could it look?
+      description: If you have an idea, show it as `.sqpt`. Code for sqpt itself is not needed
+      render: sql
+  - type: checkboxes
+    id: checked
+    attributes:
+      label: Before you send it
+      options:
+        - label: This is a real need of mine, described in my own words
+          required: true
