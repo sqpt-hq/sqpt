@@ -1,0 +1,65 @@
+-- Descriptions, for `sqpt docs`. A column that is passed on unchanged keeps the description of its source
+source src_customers from shop.customers (
+  customer_id int not null  description 'Number of the customer',
+  region      text not null check (region in ('east', 'west')) description 'Sales region of the main address'
+)
+description 'Everyone who has ordered at least once'
+grain customer_id;
+
+source src_orders from shop.orders (
+  order_id    int not null  description 'Number shown to the customer',
+  customer_id int not null references src_customers,
+  status      text not null check (status in ('new', 'paid', 'cancelled')) description 'Where the order is in the sales process',
+  amount      text not null check (try_cast(amount as int) is not null) description 'Yen including tax, sent by the shop as text',
+  coupon      text          description 'Code that the customer entered'
+)
+description 'Orders from the web shop'
+grain order_id;
+
+function net_sales(status text, amount int) returns int
+description 'The one definition of sales: a cancelled order counts as 0'
+description result 'Yen including tax'
+ensures status = 'cancelled' implies result = 0
+as
+case when status = 'cancelled' then 0 else amount end;
+
+model dim_customers
+description 'Customers with the attributes used in reports'
+grain customer_id
+as
+select customer_id, region
+from src_customers;
+
+model fact_orders
+description 'One row per order, including cancelled orders'
+description sales 'Yen including tax. 0 if the order was cancelled'
+grain order_id
+ensures customer_id references dim_customers
+ensures status = 'cancelled' implies sales = 0
+tested sales >= 0 because 'refunds are kept in another system'
+as
+select
+  order_id,
+  customer_id,
+  status,
+  net_sales(status, cast(amount as int)) as sales
+from src_orders;
+
+model region_sales
+description 'Sales of each region'
+description total 'Sales of all orders in the region'
+description orders 'Number of orders that were not cancelled'
+grain region
+ensures total >= 0
+as
+with active
+grain order_id
+as (
+  select f.order_id, c.region, f.sales
+  from fact_orders f
+  join dim_customers c on c.customer_id = f.customer_id
+  where f.status <> 'cancelled'
+)
+select region, sum(sales) as total, count(*) as orders
+from active
+group by region;

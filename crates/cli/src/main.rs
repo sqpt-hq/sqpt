@@ -1,3 +1,5 @@
+mod catalog;
+mod docs;
 mod duckdb;
 mod exec;
 mod lsp;
@@ -7,6 +9,7 @@ mod render;
 mod report;
 mod session;
 
+use catalog::Catalog;
 use project::{Env, Input, Output};
 use sqpt_core::dialect::{self, Dialect};
 use sqpt_core::emit::{self, Emitter, SourceTest};
@@ -28,6 +31,7 @@ const STACK: usize = 64 << 20;
 enum Mode {
     Check,
     Build,
+    Docs,
     Run,
     /// The name of the model to show
     Show(String),
@@ -46,6 +50,8 @@ struct Args {
     /// The name of an environment in `sqpt.toml`
     env: Option<String>,
     out: PathBuf,
+    /// The title of the documentation
+    title: Option<String>,
     /// The database for `run` and `show`: a file for DuckDB, or what to pass to `psql -d` for PostgreSQL
     database: OsString,
     /// The directory with `sqpt.toml`. If there is one, `paths` is not used
@@ -59,6 +65,8 @@ fn usage() -> String {
   {NAME} init [directory]             create the files of a new project
   {NAME} check [options] [path...]  prove the contracts
   {NAME} build [options] [path...]  write SQL if every contract is proven
+  {NAME} docs [options] [path...]   write a website about the tables and columns
+                                    if every contract is proven
   {NAME} run --database DB [options] [path...]
                                     if every contract is proven, check that the data matches
                                     the source declarations, and create the views and tables
@@ -77,12 +85,13 @@ anywhere inside it without a path, or give the directory of the project
   --verify        also check the proven contracts on the real data (run only, slower)
   --combine-checks
                   check `not null` and `check` of each source in one query, so that the table
-                  is read fewer times (not with check)
+                  is read fewer times (not with check or docs)
   --dialect NAME  SQL dialect: {} (default: {})
                   check also accepts `all`, which compares the dialects
   --schema NAME   schema for the views and tables (a dataset on BigQuery, where build requires it)
   --env NAME      environment in {}, which gives the schemas
-  --out DIR       output directory (build only, default: {NAME}-out)
+  --out DIR       output directory (default: {NAME}-out for build, {NAME}-out/docs for docs)
+  --title TEXT    title of the website (docs only, default: the name of the project directory)
 
 `run` and `show` support duckdb and postgres, and need the `duckdb` or `psql` command
 
@@ -108,7 +117,7 @@ fn valid_schema(s: &str) -> bool {
 fn parse_args() -> Result<Args, String> {
     let mut it = std::env::args_os().skip(1);
     let command = match it.next().as_ref().and_then(|s| s.to_str()) {
-        Some(c @ ("check" | "build" | "run" | "show")) => c.to_string(),
+        Some(c @ ("check" | "build" | "docs" | "run" | "show")) => c.to_string(),
         Some("--help" | "-h" | "help") => {
             println!("{}", usage());
             std::process::exit(0);
@@ -119,7 +128,10 @@ fn parse_args() -> Result<Args, String> {
         }
         _ => return Err(usage()),
     };
-    let (build, executes) = (command == "build", matches!(command.as_str(), "run" | "show"));
+    let (writes, executes) = (
+        matches!(command.as_str(), "build" | "docs"),
+        matches!(command.as_str(), "run" | "show"),
+    );
     let (mut database, mut out) = (None, None);
     let mut a = Args {
         mode: Mode::Check,
@@ -130,6 +142,7 @@ fn parse_args() -> Result<Args, String> {
         schema: None,
         env: None,
         out: PathBuf::new(),
+        title: None,
         database: OsString::new(),
         project: None,
         paths: vec![],
@@ -138,7 +151,7 @@ fn parse_args() -> Result<Args, String> {
         match s.to_str() {
             Some("--strict") => a.strict = true,
             Some("--verify") if command == "run" => a.verify = true,
-            Some("--combine-checks") if command != "check" => a.combine = true,
+            Some("--combine-checks") if !matches!(command.as_str(), "check" | "docs") => a.combine = true,
             Some("--dialect") => {
                 let name = it.next().and_then(|s| s.into_string().ok()).unwrap_or_default();
                 a.dialects = match dialect::find(&name) {
@@ -158,7 +171,10 @@ fn parse_args() -> Result<Args, String> {
             Some("--env") => {
                 a.env = Some(it.next().and_then(|s| s.into_string().ok()).ok_or("--env needs a name")?);
             }
-            Some("--out") if build => out = Some(it.next().ok_or("--out needs a directory")?),
+            Some("--out") if writes => out = Some(it.next().ok_or("--out needs a directory")?),
+            Some("--title") if command == "docs" => {
+                a.title = Some(it.next().and_then(|s| s.into_string().ok()).ok_or("--title needs a text")?);
+            }
             Some("--database") if executes => database = Some(it.next().ok_or("--database needs a file or a connection")?),
             Some(o) if o.starts_with('-') => return Err(format!("there is no option `{o}`\n\n{}", usage())),
             _ => a.paths.push(s.into()),
@@ -169,6 +185,7 @@ fn parse_args() -> Result<Args, String> {
     }
     a.mode = match command.as_str() {
         "build" => Mode::Build,
+        "docs" => Mode::Docs,
         "run" => Mode::Run,
         "show" if a.paths.is_empty() => return Err("show needs the name of a model".into()),
         "show" => Mode::Show(a.paths.remove(0).display().to_string()),
@@ -196,11 +213,14 @@ fn parse_args() -> Result<Args, String> {
     if a.env.is_some() && a.project.is_none() {
         return Err(format!("--env needs a project, with the environments in {}", project::CONFIG));
     }
-    let default = format!("{NAME}-out");
+    let mut default = PathBuf::from(format!("{NAME}-out"));
+    if a.mode == Mode::Docs {
+        default.push("docs");
+    }
     a.out = match (out, &a.project) {
         (Some(o), _) => o.into(),
         (None, Some(root)) if root != Path::new(".") => root.join(default),
-        _ => default.into(),
+        _ => default,
     };
     Ok(a)
 }
@@ -397,7 +417,8 @@ fn run(args: &Args) -> u8 {
             );
             return ERROR;
         }
-        let summary = report::print(&report::units(&program, d), d, files, !matches!(args.mode, Mode::Show(_)));
+        let units = report::units(&program, d);
+        let summary = report::print(&units, d, files, !matches!(args.mode, Mode::Show(_) | Mode::Docs));
         for w in dialect::warnings(&program, d) {
             eprintln!("{}", render::diagnostic("warning", files, &w));
         }
@@ -406,6 +427,11 @@ fn run(args: &Args) -> u8 {
         }
         if args.strict && summary.tested > 0 {
             return strict_failure(summary.tested);
+        }
+        if args.mode == Mode::Docs {
+            let sql = Emitter { p: &program, d, schema };
+            let proofs: Vec<_> = units.iter().map(|u| &u.proof).collect();
+            return write_docs(&Catalog::new(&sql, &proofs, files, title(args)), &args.out);
         }
     } else {
         // Show the result with exact arithmetic first, and then compare the dialects
@@ -428,7 +454,7 @@ fn run(args: &Args) -> u8 {
         schema,
     };
     match &args.mode {
-        Mode::Check => return 0,
+        Mode::Check | Mode::Docs => return 0,
         Mode::Run => return exec::run(&sql, &args.database, args.verify, args.combine, files),
         Mode::Show(name) => {
             let model = find_model(&program, name).expect("checked above");
@@ -456,6 +482,35 @@ fn run(args: &Args) -> u8 {
             sql.d.name()
         );
     }
+    0
+}
+
+fn title(args: &Args) -> String {
+    let directory = || {
+        let path = fs::canonicalize(args.project.as_ref()?).ok()?;
+        Some(path.file_name()?.to_string_lossy().into_owned())
+    };
+    args.title.clone().or_else(directory).unwrap_or("Tables".into())
+}
+
+fn write_docs(catalog: &Catalog, out: &Path) -> u8 {
+    let files = docs::files(catalog);
+    if let Err(e) = docs::write(out, &files) {
+        eprintln!("error: cannot write the documentation: {e}");
+        return ERROR;
+    }
+    let (described, all) = catalog.described();
+    println!(
+        "wrote the documentation to {} (tables: {}, functions: {}). Open {}",
+        out.display(),
+        catalog.tables.len(),
+        catalog.functions.len(),
+        out.join("index.html").display()
+    );
+    println!("columns with a description: {described} of {all}");
+    eprintln!(
+        "note: the pages contain the names of tables and columns, conditions and SQL. Check who can read them before you publish them"
+    );
     0
 }
 

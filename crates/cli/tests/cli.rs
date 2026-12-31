@@ -375,7 +375,7 @@ fn syntax_reference_examples_pass() {
         .step_by(2)
         .filter_map(|b| b.strip_prefix("sql\n"))
         .collect();
-    assert_eq!(blocks.len(), 13);
+    assert_eq!(blocks.len(), 14);
     let d = Dir::new("syntax_reference");
     d.write("a.sqpt", &blocks.concat());
     let (code, out) = d.run(&["check"]);

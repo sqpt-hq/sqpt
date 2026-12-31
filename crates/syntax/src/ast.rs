@@ -55,6 +55,14 @@ pub struct Source {
     /// None for `grain unknown`
     pub grain: Option<Vec<Ident>>,
     pub grain_span: Span,
+    pub descriptions: Descriptions,
+}
+
+/// `description 'text'` for the table itself, and `description column 'text'`
+#[derive(Debug, Clone, Default)]
+pub struct Descriptions {
+    pub table: Option<String>,
+    pub columns: Vec<(Ident, String)>,
 }
 
 #[derive(Debug, Clone)]
@@ -64,6 +72,7 @@ pub struct ColumnDef {
     pub not_null: Option<Span>,
     pub check: Option<Expr>,
     pub references: Option<Reference>,
+    pub description: Option<String>,
 }
 
 /// `references table` or `references table (column)`
@@ -100,6 +109,7 @@ pub struct Contract {
     /// None if it was forgotten. This is not a syntax error, so that grains that can be proven are suggested
     pub grain: Option<Grain>,
     pub claims: Vec<Claim>,
+    pub descriptions: Descriptions,
 }
 
 #[derive(Debug, Clone)]

@@ -122,6 +122,14 @@ Views read the current data each time, so run `sqpt run` again when the data cha
 - **Views of other people**: if a view that `run` did not create reads something that must be dropped, `run` stops with an error and changes nothing. The same happens with a view of a model that you have removed from your files
 - **Locks**: queries that read a dropped or replaced view or table wait until `run` finishes
 
+## Documentation for people who use the tables
+
+```sh
+sqpt docs examples/docs   # writes a website to sqpt-out/docs
+```
+
+The website shows descriptions, what is proven about each table and column, column-level lineage, and how often each table, column and function is used. It is plain HTML, CSS and JSON, so you can copy it to GitHub Pages or any web server. See [docs/documentation.md](docs/documentation.md).
+
 ## Syntax
 
 A `.sqpt` file is SQL with these additions. **[Syntax reference](docs/syntax.md)** describes each one, with examples.

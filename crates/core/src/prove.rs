@@ -121,10 +121,36 @@ pub enum Fault {
     UsesUnproven,
 }
 
+/// What is known about the values of a column. Each part holds only if the `tested` contracts next to it hold
+pub struct Known<'a> {
+    pub not_null: Option<&'a Deps>,
+    /// All possible values except NULL
+    pub values: Option<&'a (Vec<Expr>, Deps)>,
+    /// The bounds of the values except NULL. True means that the bound itself is excluded
+    pub lo: Option<(Dec, bool)>,
+    pub hi: Option<(Dec, bool)>,
+    pub range_deps: &'a Deps,
+    /// Columns that have all values except NULL
+    pub references: &'a [((RelId, usize), Deps)],
+}
+
 impl Proof {
     /// Whether it is certain, without any condition, that running it again on the same data gives the same result
     pub fn stable(&self, r: RelId) -> bool {
         self.facts[r].stable.as_ref().is_some_and(Deps::is_empty)
+    }
+
+    /// What is known about a column, with or without a contract. Unproven contracts add nothing
+    pub fn known(&self, r: RelId, c: usize) -> Known<'_> {
+        let f = &self.facts[r].cols[c];
+        Known {
+            not_null: f.not_null.as_ref(),
+            values: f.domain.as_ref(),
+            lo: f.range.lo,
+            hi: f.range.hi,
+            range_deps: &f.range.deps,
+            references: &f.refs,
+        }
     }
 }
 
@@ -835,9 +861,15 @@ impl<'a> Prover<'a> {
 
     /// 4.2: whether it cannot be NULL
     fn non_null(&self, e: &Expr) -> Option<Deps> {
-        if let Some(d) = self.not_null.get(e) {
-            return Some(d.clone());
+        match self.not_null.get(e) {
+            Some(d) if d.is_empty() => Some(d.clone()),
+            // A `tested` contract may say it, but a reason that needs no test is better
+            d => better(self.never_null(e), d.cloned()),
         }
+    }
+
+    /// The same, from how the value is calculated
+    fn never_null(&self, e: &Expr) -> Option<Deps> {
         let all = |es: Vec<&Expr>| es.into_iter().try_fold(Deps::new(), |d, x| Some(&d | &self.non_null(x)?));
         match e {
             Expr::Col(t, _) if self.is_left(*t) && self.fault != Fault::LeftKeepsNotNull => None,
