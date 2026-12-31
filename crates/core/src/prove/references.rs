@@ -69,6 +69,46 @@ impl<'a> Prover<'a> {
         v
     }
 
+    /// Whether the column `i` has every value of the column `from` except NULL
+    pub(super) fn covers_all(&self, i: usize, from: Column) -> Option<Deps> {
+        let refs = &self.all[from.0].cols[from.1].refs;
+        let through = |x: Column, d: Deps| {
+            if x == from {
+                return Some(d);
+            }
+            // The values of `from` are all in `x`
+            refs.iter().find(|(y, _)| *y == x).map(|(_, e)| &d | e)
+        };
+        let all = self.covers(i).into_iter().filter_map(|(x, d)| through(x, d));
+        all.min_by_key(Deps::len)
+    }
+
+    /// Why `covers_all` is not known
+    pub(super) fn covers_reasons(&self, i: usize) -> Vec<String> {
+        let (q, head) = (self.q, self.label(0));
+        let mut why = vec![];
+        if !matches!(q.items[i], Expr::Col(0, _)) {
+            why.push(format!(
+                "`{}` is not a column of {head}, the first table in FROM",
+                self.p.show(q, &q.items[i])
+            ));
+        }
+        if q.where_.is_some() {
+            why.push(format!("WHERE can remove rows of {head}"));
+        }
+        if q.having.is_some() {
+            why.push("HAVING can remove groups".into());
+        }
+        for t in (1..q.tables.len()).filter(|t| !self.is_left(*t) && self.always_matched(*t).is_none()) {
+            why.push(format!("the INNER / CROSS JOIN with {} can remove rows of {head}", self.label(t)));
+            why.extend(self.reference_hint(t));
+        }
+        if why.is_empty() {
+            why.push(format!("{head} is not known to have all the values"));
+        }
+        why
+    }
+
     /// If the ON of table `t` only compares one of its columns with a column of an earlier table: (that table and column, column of `t`)
     fn link(&self, t: usize) -> Option<((usize, usize), usize)> {
         let on = self.q.tables[t].on.as_ref()?.conjuncts();

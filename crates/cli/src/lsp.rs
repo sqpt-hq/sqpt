@@ -584,7 +584,7 @@ fn target<'a>(s: &'a State, params: &Value) -> Option<(&'a Analysis, usize, Targ
         let Some(n) = rel.claims.iter().position(|c| contains(c.span, file, at)) else {
             continue;
         };
-        // The orders in `sum(orders.amount)`, and the table after `references`
+        // The orders in `sum(orders.amount)`, and the table after `references` or `covers`
         let w = word(text, at);
         if let Some(t) = rel.claims[n].kind.other()
             && text[w.start..w.end].eq_ignore_ascii_case(p.rels[t].short_name())

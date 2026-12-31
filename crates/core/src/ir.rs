@@ -238,10 +238,12 @@ pub enum ClaimKind {
     SumEq(usize, RelId, usize),
     /// Every value of the column except NULL is in the column of the other table
     References(usize, RelId, usize),
+    /// Every value of the column of the other table except NULL is in the column
+    Covers(usize, RelId, usize),
     /// The rows of the first table in FROM that the result is calculated from are all its rows where the condition is true, each once, and no
     /// others. In the condition, a column is `Col(0, column index)` of that table
     All(RelId, Option<Expr>),
-    /// Any condition on single rows (`tested`, or about dates and times). A column is `Col(0, column index)`
+    /// Any other condition on single rows. A column is `Col(0, column index)`
     Row(Expr),
 }
 
@@ -339,7 +341,9 @@ impl ClaimKind {
             Expr::Bin(*op, col(c), Box::new(v))
         };
         Some(match self {
-            ClaimKind::Grain(_) | ClaimKind::SumEq(..) | ClaimKind::References(..) | ClaimKind::All(..) => return None,
+            ClaimKind::Grain(_) | ClaimKind::SumEq(..) | ClaimKind::References(..) | ClaimKind::Covers(..) | ClaimKind::All(..) => {
+                return None;
+            }
             ClaimKind::NotNull(c) => Expr::IsNull(col(c), true),
             ClaimKind::IsNull(c) => Expr::IsNull(col(c), false),
             ClaimKind::Cmp(c, op, v) => cmp(c, op, v),
@@ -361,7 +365,7 @@ impl ClaimKind {
     /// The other table that the contract compares with
     pub fn other(&self) -> Option<RelId> {
         match self {
-            ClaimKind::SumEq(_, t, _) | ClaimKind::References(_, t, _) | ClaimKind::All(t, _) => Some(*t),
+            ClaimKind::SumEq(_, t, _) | ClaimKind::References(_, t, _) | ClaimKind::Covers(_, t, _) | ClaimKind::All(t, _) => Some(*t),
             _ => None,
         }
     }

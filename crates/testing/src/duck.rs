@@ -66,7 +66,8 @@ impl Duck {
         Duck { c }
     }
 
-    pub fn setup(&mut self, p: &Program) {
+    /// False if DuckDB refuses a product with too many decimal places, which is an error and not a silently wrong value
+    pub fn setup(&mut self, p: &Program) -> bool {
         // Drop the models of the previous program. Even with the same name, a view cannot replace a table or the other way round
         let old = "select 'drop view \"' || view_name || '\"' from duckdb_views() where not internal and schema_name = 'main'
             union all select 'drop table \"' || table_name || '\"' from duckdb_tables() where not internal and schema_name = 'main'";
@@ -77,9 +78,11 @@ impl Duck {
             .map(|r| format!("{};\n", r[0].as_ref().unwrap()))
             .collect();
         sql += &create_tables(&emitter(p));
-        self.c
-            .execute_batch(&at_fixed_time(&sql))
-            .unwrap_or_else(|e| panic!("DuckDB cannot run this SQL: {e}\n{sql}"));
+        match self.c.execute_batch(&at_fixed_time(&sql)) {
+            Ok(()) => true,
+            Err(e) if e.to_string().contains("Out of Range Error: Needed scale") => false,
+            Err(e) => panic!("DuckDB cannot run this SQL: {e}\n{sql}"),
+        }
     }
 
     fn rows(&self, sql: &str) -> Result<Vec<Vec<Option<String>>>, String> {

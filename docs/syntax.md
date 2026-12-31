@@ -11,6 +11,7 @@ A `.sqpt` file is SQL with a few additions. This page describes the additions. T
 | [`ensures`](#ensures) | A contract that must be proven |
 | [`implies`](#implies) | A contract for some of the rows |
 | [`references`](#references) | Every value of a column is also in another table |
+| [`covers`](#covers) | A column has every value of a column in another table |
 | [`ensures all`](#ensures-all) | The query uses exactly the rows that it should, such as all orders of yesterday |
 | [`tested ... because`](#tested) | A contract that is checked on the real data instead of proven |
 | [Contracts in `with`](#contracts-in-with) | Contracts on intermediate results |
@@ -137,20 +138,23 @@ ensures condition
 ensures condition implies condition
 ```
 
-A contract that sqpt must prove. These forms can be proven:
+A contract that sqpt must prove. The condition can be any condition on the columns of one row, or one of the forms for whole tables below. These are examples of what can be proven:
 
 | Form | Example |
 |---|---|
 | Not NULL | `total is not null` |
 | Always NULL, usually after [`implies`](#implies) | `discount is null` |
-| Compare a column with a number, using `=` `<` `<=` `>` `>=` | `total >= 0` |
+| Compare a column with a number | `total >= 0`, `amount between 1 and 10`, `quantity <> 0` |
+| Compare columns with each other | `paid <= total`. See [Comparing columns](#comparing-columns) |
+| Parts add up to the whole | `paid + unpaid = total` |
 | One of a list of values | `label in ('active', 'cancelled')` |
-| Equal to a text, date or bool value | `label = 'active'` |
-| Any of the three forms above, or NULL | `total is null or total >= 0` |
+| Equal to a text, date or bool value, or not | `label = 'active'`, `label <> 'cancelled'` |
+| A comparison or list above, or NULL | `total is null or total >= 0` |
 | The total is the same as in another table | `sum(total) = sum(orders.amount)` |
 | Compare a date or time with a fixed one | `day = today('Asia/Tokyo') - 1` |
 | All rows of a table that match a condition are used | `all orders where status = 'active'`. See [`ensures all`](#ensures-all) |
 | Every value is also in another table | `customer_id references dim_customers`. See [`references`](#references) |
+| No value of another table is missing | `customer_id covers dim_customers`. See [`covers`](#covers) |
 
 ```sql
 model order_labels
@@ -168,9 +172,49 @@ from orders;
 ```
 
 - You can join forms with `and`. This is the same as writing separate contracts
-- For a range, write two comparisons. `between`, `<>`, and comparisons between two columns cannot be proven. Use [`tested`](#tested) for them
+- If a contract is true but sqpt cannot prove it, use [`tested`](#tested)
 - For totals, the left side is a column of the result, and the right side is `table.column`, where `table` is a source, a model, or a query in the same `with`. No other aggregate can be used in a contract
 - Possible values for `in` come from `check (column in (...))` in a `source`, integer ranges, and the contracts of upstream models
+
+### Comparing columns
+
+sqpt follows how each column is calculated, and uses the `check` conditions of the sources, the conditions of the query, and the contracts of upstream models.
+
+```sql
+source card_payments from raw.card_payments (
+  payment_id  int not null,
+  customer_id int not null,
+  status      text not null,
+  amount      decimal not null check (amount >= 0),
+  paid_on     date not null
+)
+grain payment_id;
+
+model payment_totals
+grain customer_id
+ensures paid <= total
+ensures paid + unpaid = total
+ensures paid_count <= payment_count
+ensures paid_rate between 0 and 1
+ensures first_day <= last_day
+as
+select
+  customer_id,
+  sum(amount) as total,
+  sum(case when status = 'paid' then amount else 0 end) as paid,
+  sum(case when status = 'paid' then 0 else amount end) as unpaid,
+  count(*) as payment_count,
+  sum(case when status = 'paid' then 1 else 0 end) as paid_count,
+  sum(case when status = 'paid' then 1 else 0 end) / count(*) as paid_rate,
+  min(paid_on) as first_day,
+  max(paid_on) as last_day
+from card_payments
+group by customer_id;
+```
+
+- `paid <= total` needs `check (amount >= 0)`. If an amount could be negative, the part could be larger than the whole
+- `paid + unpaid = total` shows that no row is left out or counted twice. If the two `case` expressions compared `status` with `'paid'` and `'open'`, a third status would break it
+- The result of a division or `avg` is a floating-point value. Because of rounding errors, sqpt proves only the bounds 0, 1 and -1 for it. The divisor must be known not to be 0, for example `having sum(amount) > 0`
 
 ### NULL in contracts
 
@@ -229,7 +273,7 @@ select
 from orders;
 ```
 
-- A can be any condition on the columns of the result. B must be one of the forms in [`ensures`](#ensures), except totals
+- A can be any condition on the columns of the result. B can be any condition on single rows
 - `implies` cannot be chained. Write separate contracts
 - It is proven by following the branches of `case` and `coalesce`
 
@@ -293,6 +337,44 @@ It is used in proofs when the `on` of a join only compares the two columns with 
 | `left join` | Every row has a match, so columns that are `not null` in the other table are not NULL in the result |
 
 Example: `sqpt check examples/star`
+
+## `covers`
+
+```text
+ensures column covers table [(column)]
+```
+
+Says that every value of a column in another table is also in this column. It is the opposite direction of [`references`](#references), and finds customers, days or products that are missing from the result.
+
+```sql
+source shoppers from raw.shoppers (
+  shopper_id int not null
+)
+grain shopper_id;
+
+source shop_visits from raw.shop_visits (
+  visit_id   int not null,
+  shopper_id int not null references shoppers
+)
+grain visit_id;
+
+model shopper_visits
+grain shopper_id
+ensures shopper_id covers shoppers
+as
+select s.shopper_id, count(v.visit_id) as visits
+from shoppers s
+left join shop_visits v on v.shopper_id = s.shopper_id
+group by s.shopper_id;
+```
+
+With `join` instead of `left join`, shoppers without a visit would be missing, and sqpt would not accept the contract.
+
+- If you leave out the column, it is the `grain` of the other table, which must then be a single column
+- NULL in the other table is not checked
+- It can be proven for a column of the first table in FROM, if no row of that table is removed. In a `union`, one of the SELECTs must have all values
+- Unlike [`ensures all`](#ensures-all), it allows a row to be used more than once
+- `implies` with `covers` is not supported
 
 ## `ensures all`
 
@@ -374,7 +456,7 @@ where discount is not null;
 ```
 
 - The reason is required
-- The condition can be any condition on the columns of one row, including comparisons between columns. It can also be the form for totals
+- The condition can be any condition on the columns of one row, including comparisons between columns. It can also be one of the forms for whole tables, such as totals
 - It holds only for the data at the time of the check, while a proven contract holds for any data that matches the `source` declarations
 - A contract that is proven using a `tested` contract is shown as `conditional`
 - `--strict` makes sqpt fail if there is any `tested` contract

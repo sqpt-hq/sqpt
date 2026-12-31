@@ -51,7 +51,7 @@ pub(super) fn better(a: Option<Deps>, b: Option<Deps>) -> Option<Deps> {
 /// Adds proven and `tested` contracts to the assumptions of later proofs
 pub(super) fn assume(rel: &Rel, all: &[Facts], f: &mut Facts, kind: &ClaimKind, deps: Deps) {
     let mut range = |i: usize, op: BinOp, v: Dec| {
-        if rel.cols[i].ty != Type::Float {
+        if rel.cols[i].ty != Type::Float || linear::safe_in_float(v) {
             let r = Range {
                 deps: deps.clone(),
                 ..Range::from_cmp(op, v, rel.cols[i].ty == Type::Int)
@@ -71,6 +71,12 @@ pub(super) fn assume(rel: &Rel, all: &[Facts], f: &mut Facts, kind: &ClaimKind, 
             // If the other table changes on each run, a check of one run says nothing about the next
             if let Some(s) = &all[*t].stable {
                 f.cols[*i].refs.push(((*t, *j), &deps | s));
+            }
+            return;
+        }
+        ClaimKind::Covers(i, t, j) => {
+            if let Some(s) = &all[*t].stable {
+                f.cols[*i].covers.push(((*t, *j), &deps | s));
             }
             return;
         }
@@ -141,11 +147,12 @@ pub(super) fn source_facts(rel: &Rel, fault: Fault) -> Facts {
             _ => {}
         }
     }
-    // A condition on a conversion says something about the texts, so keep it as it is
+    // A condition on a conversion says something about the texts, so keep it as it is.
+    // The same for a comparison between columns, and for `<>`, which are not in the ranges and values above
     for e in checks
         .iter()
         .flat_map(|c| c.conjuncts())
-        .filter(|e| has_cast(e) || is_about_time(rel, e))
+        .filter(|e| has_cast(e) || is_about_time(rel, e) || is_between_columns(e))
     {
         if let Some(e) = true_if_not_false(e, &f, fault) {
             f.rows.push((None, e, Deps::new()));
@@ -162,6 +169,10 @@ pub(super) fn source_facts(rel: &Rel, fault: Fault) -> Facts {
         }
     }
     f
+}
+
+fn is_between_columns(e: &Expr) -> bool {
+    matches!(e, Expr::Bin(op, a, b) if op.is_comparison() && (*op == BinOp::Ne || (!a.is_const() && !b.is_const())))
 }
 
 fn is_about_time(rel: &Rel, e: &Expr) -> bool {
@@ -188,6 +199,12 @@ pub(super) fn true_if_not_false(e: &Expr, f: &Facts, fault: Fault) -> Option<Exp
         return Some(e.clone());
     }
     match e {
+        // One of the columns is NULL, or the comparison is true
+        Expr::Bin(op, x, y) if op.is_comparison() && matches!((&**x, &**y), (Expr::Col(..), Expr::Col(..))) => {
+            let or_null = |x: &Expr, e: Expr| Expr::Bin(BinOp::Or, Box::new(Expr::IsNull(Box::new(x.clone()), false)), Box::new(e));
+            let columns = [x, y].into_iter().filter(|x| !never_null(x, f));
+            Some(columns.fold(e.clone(), |e, x| or_null(x, e)))
+        }
         // The column is NULL, or the comparison is true
         Expr::Bin(op, x, v) if op.is_comparison() && matches!(**x, Expr::Col(..) | Expr::Cast { .. }) && never_null(v, f) => {
             Some(Expr::Bin(BinOp::Or, Box::new(Expr::IsNull(x.clone(), false)), Box::new(e.clone())))

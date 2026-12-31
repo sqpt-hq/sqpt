@@ -187,6 +187,13 @@ impl Range {
         self.hi = self.hi.map(|b| widen(b, Round::Ceil));
         self
     }
+    /// The range after conversion to floating point, which can round a value onto a bound
+    pub(super) fn in_float(mut self) -> Range {
+        let keep = |b: Option<(Dec, bool)>| b.filter(|(v, _)| linear::safe_in_float(*v)).map(|(v, _)| (v, false));
+        self.lo = keep(self.lo);
+        self.hi = keep(self.hi);
+        self
+    }
     /// Lists all integers in the range. None if there are more than `max` or no limit
     pub(super) fn integers(&self, max: usize) -> Option<Vec<Expr>> {
         let ((lo, a), (hi, b)) = (self.lo?, self.hi?);

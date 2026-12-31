@@ -166,8 +166,9 @@ impl Builder<'_> {
         }
         let mut cols = vec![Col { name: "result".into(), ty }];
         cols.extend(params.iter().cloned());
-        if let Some(x) = f.contract.claims.iter().find_map(|c| c.references.as_ref()) {
-            return Err(Some(Diagnostic::new(x.span, "a function contract cannot use `references`")));
+        if let Some((c, x)) = f.contract.claims.iter().find_map(|c| Some((c, c.references.as_ref()?))) {
+            let word = if c.covers { "covers" } else { "references" };
+            return Err(Some(Diagnostic::new(x.span, format!("a function contract cannot use `{word}`"))));
         }
         let claims = self.contract(&f.contract, &cols, &[]).map_err(|e| {
             e.map(|mut d| {

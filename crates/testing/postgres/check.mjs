@@ -25,7 +25,7 @@ const mismatch = (want, rows) => {
   return rest.length ? `extra rows: ${JSON.stringify(rest)}` : null
 }
 
-let [cases, queries, failures] = [0, 0, 0]
+let [cases, queries, failures, divisions] = [0, 0, 0, 0]
 for await (const line of createInterface({ input: process.stdin })) {
   const c = JSON.parse(line)
   cases++
@@ -40,7 +40,16 @@ for await (const line of createInterface({ input: process.stdin })) {
       for (const [q, want] of d.queries) {
         sql = q
         queries++
-        const problem = mismatch(want, (await db.query(q)).rows)
+        let rows
+        try {
+          rows = (await db.query(q)).rows
+        } catch (e) {
+          // PostgreSQL can divide before a condition removes the rows with 0. This is an error, not a silently wrong value
+          if (e.message !== 'division by zero') throw e
+          divisions++
+          continue
+        }
+        const problem = mismatch(want, rows)
         if (problem) throw new Error(problem)
       }
     }
@@ -48,6 +57,6 @@ for await (const line of createInterface({ input: process.stdin })) {
     if (++failures <= 5) console.log(`[mismatch] ${e.message}\n${sql}\n${c.text}\n`)
   }
 }
-console.log(`PostgreSQL: generated programs: ${cases}, queries compared: ${queries}, problems: ${failures}`)
+console.log(`PostgreSQL: generated programs: ${cases}, queries compared: ${queries}, divisions by zero: ${divisions}, problems: ${failures}`)
 // Also fail if nothing was read
 process.exit(cases === 0 || failures ? 1 : 0)

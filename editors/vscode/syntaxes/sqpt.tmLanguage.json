@@ -21,7 +21,7 @@
       }
     },
     { "name": "keyword.control.contract.sqpt", "match": "(?i)\\bdescription\\b(?=\\s+([\\p{L}_][\\p{L}\\p{N}_]*\\s+)?')" },
-    { "name": "keyword.control.contract.sqpt", "match": "(?i)\\b(grain|materialization|ensures|tested|because|implies|check|references|unknown|returns)\\b" },
+    { "name": "keyword.control.contract.sqpt", "match": "(?i)\\b(grain|materialization|ensures|tested|because|implies|check|references|covers|unknown|returns)\\b" },
     { "name": "storage.type.sqpt", "match": "(?i)\\b(int|decimal|text|date|timestamp|timestamptz|bool|float)\\b" },
     { "name": "constant.language.sqpt", "match": "(?i)\\b(null|true|false)\\b" },
     { "name": "support.function.sqpt", "match": "(?i)\\b(sum|count|min|max|avg|coalesce|cast|try_cast|date_trunc|today|start_of_day|row_number)\\b(?=\\s*\\()" },

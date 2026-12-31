@@ -140,7 +140,9 @@ impl Pool {
             .collect();
         // The numbers in the queries and contracts can be written as text too
         let written = nums.iter().filter(|_| numeric).map(Dec::to_string);
-        let texts = converted.into_iter().map(String::from).chain(texts).chain(written).collect();
+        // The last one is a text that the query does not mention
+        let texts = converted.into_iter().map(String::from).chain(texts).chain(written);
+        let texts = texts.chain(["c".to_string()]).collect();
         Pool {
             ints: nums.iter().filter(|d| d.is_int()).map(|d| Value::Num(*d)).collect(),
             decimals: nums.iter().map(|d| Value::Num(*d)).collect(),

@@ -251,11 +251,6 @@ fn name_errors() {
         ("model m grain id as select id from a where sum(v) > 1;", "aggregate functions"),
         ("model m grain id as select id, v + 1 from a;", "needs a name"),
         ("model m grain q as select id from a;", "`q`"),
-        (
-            "model m grain id ensures id in (1, id) as select id from a;",
-            "contracts of this form",
-        ),
-        ("model m grain id ensures id <> 3 as select id from a;", "contracts of this form"),
         ("model m grain id as select id from zz;", "`zz`"),
         (
             "model t grain id as select id from raw; source raw from t (id int) grain id;",
@@ -1137,6 +1132,148 @@ fn reference_errors() {
     }
     // Sources can refer to each other
     resolve("source a from a (id int not null references b) grain id; source b from b (id int not null references a) grain id;").unwrap();
+}
+
+#[test]
+fn covers() {
+    let ids = |contract: &str, rest: &str| {
+        star(&format!(
+            "model m grain id ensures id covers {contract} as select c.id from customers c {rest};"
+        ))
+    };
+    let keys = "left join orders o on o.cust = c.id group by c.id";
+    assert!(ids("customers", ""));
+    assert!(ids("customers (id)", keys));
+    assert!(ids("orders (cust)", keys));
+    assert!(!ids("orders (amount)", ""));
+    assert!(!ids("customers", "where c.region = 'a'"));
+    assert!(!ids("customers", "join orders o on o.cust = c.id group by c.id"));
+    // One of the SELECTs in a union is enough
+    let union = |filter: &str| {
+        star(&format!(
+            "model m grain id tested because 'x' ensures id covers customers as select id from customers where id > 1 union all select id from customers {filter};"
+        ))
+    };
+    assert!(union(""));
+    assert!(!union("where id > 2"));
+    // A later join relies on it
+    assert!(star(
+        "model dim grain id tested id covers customers because 'x' as select id from customers where id > 1;
+         model fact grain id ensures cust references dim as select id, cust from orders;"
+    ));
+}
+
+const AMOUNTS: &str = "
+source s (id int not null, g int not null, x decimal not null check (x >= 0), y decimal check (y >= 0), n int not null, f text not null,
+  low decimal not null, high decimal not null, d date not null, check (low <= high)) grain id;
+";
+
+/// Each unproven contract must have a counterexample
+fn amounts(contract: &str, query: &str) -> bool {
+    let sources = AMOUNTS.replace(", check (low <= high))", ")").replace("s (id", "s from raw.s (id");
+    let sources = sources.replace("high decimal not null", "high decimal not null check (low <= high)");
+    let src = format!("{sources} model m grain k tested because 'x' ensures {contract} as {query};");
+    let p = resolve(&src).unwrap_or_else(|e| panic!("{src}: {e}"));
+    let proven = matches!(prove(&p).outcomes.last().unwrap().last().unwrap(), Outcome::Proven(_));
+    let found = counterexample(&p, 1, &p.rels[1].claims.last().unwrap().kind).is_some();
+    assert_ne!(proven, found, "{contract} / {query}");
+    proven
+}
+
+#[test]
+fn comparisons_between_columns_of_a_row() {
+    let row = |contract: &str, items: &str, rest: &str| amounts(contract, &format!("select id as k, {items} from s {rest}"));
+    assert!(row("net <= x", "x, x - coalesce(y, 0) as net", ""));
+    assert!(!row("net < x", "x, x - coalesce(y, 0) as net", ""));
+    assert!(!row("net <= x", "x, x - y as net", "")); // NULL
+    assert!(row("net <= x", "x, x - y as net", "where y is not null"));
+    assert!(!row("net <= x", "x, x - n as net", ""));
+    assert!(row("net < x", "x, x - n as net", "where n > 0"));
+    // From a check, also through a sum
+    assert!(row("low <= high", "low, high", ""));
+    assert!(row("high >= low", "low, high", ""));
+    assert!(!row("low < high", "low, high", ""));
+    assert!(row("low <> high", "low, high", "where low < high"));
+    assert!(row("gap >= 0", "high - low as gap", ""));
+    assert!(row("low + gap = high", "low, high, high - low as gap", ""));
+    assert!(row("a < c", "low - 1 as a, high + x as c", ""));
+    assert!(row("a = c", "2 * (n + 1) as a, n + n + 2 as c", ""));
+    // Whole numbers: more than n is at least n + 1
+    assert!(row("n + 1 <= id", "id, n", "where n < id"));
+    assert!(row("x between 1 and 10", "x", "where x >= 1 and x < 5"));
+    assert!(!row("x between 1 and 10", "x", "where x >= 1"));
+    assert!(row("f <> 'a'", "f", "where f <> 'a'"));
+    assert!(row("f <> 'a'", "f", "where f in ('b', 'c')"));
+    assert!(!row("f <> 'a'", "f", "where f <> 'b'"));
+    assert!(row(
+        "f = 'a' implies a <= x",
+        "f, x, case when f = 'a' then 0 else x + 1 end as a",
+        ""
+    ));
+}
+
+#[test]
+fn comparisons_between_aggregates() {
+    let group = |contract: &str, items: &str, rest: &str| amounts(contract, &format!("select g as k, {items} from s {rest} group by g"));
+    let paid = "sum(x) as total, sum(case when f = 'a' then x else 0 end) as paid";
+    let other = "sum(case when f = 'a' then 0 else x end) as other";
+    assert!(group("paid <= total", paid, ""));
+    assert!(!group("paid < total", paid, ""));
+    assert!(!group("a <= b", "sum(n) as b, sum(case when f = 'a' then n else 0 end) as a", ""));
+    assert!(group("paid + other = total", &format!("{paid}, {other}"), ""));
+    let gap = "sum(case when f = 'b' then x else 0 end) as other";
+    assert!(!group("paid + other = total", &format!("{paid}, {gap}"), ""));
+    assert!(group("paid + other = total", &format!("{paid}, {gap}"), "where f in ('a', 'b')"));
+    // `sum` leaves out NULL, so x is missing where y is NULL
+    assert!(!group("a + b = c", "sum(x) as a, coalesce(sum(y), 0) as b, sum(x + y) as c", ""));
+    assert!(!group("c = a + b", "sum(x) as a, sum(y) as b, sum(x + y) as c", ""));
+    assert!(group(
+        "c = a + b",
+        "sum(x) as a, sum(y) as b, sum(x + y) as c",
+        "where y is not null"
+    ));
+
+    let counts = "count(*) as n, count(y) as a, count(distinct y) as b";
+    assert!(group("a <= n and b <= n", counts, ""));
+    assert!(group("b <= a", counts, ""));
+    assert!(!group("a <= b", counts, "where y is not null"));
+    assert!(!group("n <= a", counts, ""));
+    assert!(group(
+        "a + b = n",
+        "count(*) as n, count(case when y > 1 then 1 end) as a, count(case when y > 1 then null else 1 end) as b",
+        ""
+    ));
+
+    let ends = "min(d) as first, max(d) as last, min(low) as l, max(low) as lm, min(high) as h, max(high) as hm";
+    assert!(group("first <= last", ends, ""));
+    assert!(!group("first < last", ends, ""));
+    assert!(group("l <= h", ends, ""));
+    assert!(group("lm <= hm", ends, ""));
+    assert!(group("l <= hm", ends, ""));
+    assert!(!group("lm <= h", ends, ""));
+    // Without GROUP BY, there can be no row
+    assert!(!amounts("n >= 1", "select count(*) as n, 1 as k from s"));
+    assert!(amounts("n >= a", "select count(*) as n, count(y) as a, 1 as k from s"));
+}
+
+#[test]
+fn ratios_and_averages() {
+    let group = |contract: &str, items: &str, rest: &str| amounts(contract, &format!("select g as k, {items} from s group by g {rest}"));
+    let row = |contract: &str, items: &str, rest: &str| amounts(contract, &format!("select id as k, {items} from s {rest}"));
+    let rate = "count(y) / count(*) as r";
+    assert!(group("r between 0 and 1", rate, ""));
+    assert!(!group("r > 0", rate, ""));
+    let share = "sum(case when f = 'a' then x else 0 end) / sum(x) as r";
+    assert!(group("r >= 0 and r <= 1", share, "having sum(x) > 0"));
+    assert!(group("a >= 0", "avg(x) as a", ""));
+    assert!(!group("a > 0", "avg(x) as a", ""));
+    assert!(!group("a >= 0", "avg(y) as a", "")); // NULL
+    assert!(!group("a >= 0", "avg(n) as a", ""));
+    assert!(row("r <= 1", "low / high as r", "where high > 0"));
+    // Negative numbers turn the comparison around
+    assert!(!row("r <= 1", "low / high as r", "where high < 0 and low > -3"));
+    assert!(row("r >= 1", "low / high as r", "where high < 0"));
+    assert!(row("r is not null", "x / n as r", "where n <> 0"));
 }
 
 /// The columns of `t` are texts: `n` and `m` are ints (`m` can be NULL), `d` is a date, `x` can be anything, and `y` is one of three values

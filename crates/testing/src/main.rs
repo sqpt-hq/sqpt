@@ -381,6 +381,7 @@ fn random(count: u64, seed: u64) -> bool {
     let conditional = AtomicU64::new(0);
     let (executed, skipped, compared) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
     let (rounded, overflowed, crashed) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
+    let refused = AtomicU64::new(0);
     // case expressions reported complete, those warned about, and how many of those really had a gap
     let (complete, warned, leaked) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
     let (fixes, functions) = (AtomicU64::new(0), AtomicU64::new(0));
@@ -422,7 +423,7 @@ fn random(count: u64, seed: u64) -> bool {
                     ClaimKind::Implies(..) => 4,
                     ClaimKind::OneOf { .. } => 5,
                     ClaimKind::IsNull(_) => 6,
-                    ClaimKind::References(..) => 7,
+                    ClaimKind::References(..) | ClaimKind::Covers(..) => 7,
                     ClaimKind::All(..) => 8,
                     ClaimKind::Row(_) => 9,
                     _ => 3,
@@ -494,8 +495,10 @@ fn random(count: u64, seed: u64) -> bool {
                     });
                 }
                 if in_duck < DUCK {
-                    if in_duck == 0 {
-                        duck.setup(&p);
+                    if in_duck == 0 && !duck.setup(&p) {
+                        refused.fetch_add(1, Relaxed);
+                        in_duck = DUCK;
+                        continue;
                     }
                     in_duck += 1;
                     let mut result = duck.compare(&p, &db, &exact, 5, &mut rng);
@@ -544,11 +547,11 @@ fn random(count: u64, seed: u64) -> bool {
     });
     let failures = failures.into_inner().unwrap();
     failures.iter().for_each(|f| println!("{f}\n"));
-    let [g, nn, c, s, i, v, null, refs, all, time] = kinds.map(|k| k.into_inner());
+    let [g, nn, c, s, i, v, null, refs, all, other] = kinds.map(|k| k.into_inner());
     println!("generated programs: {count} (seed {seed})");
     println!(
-        "proven contracts: {} (grain {g} / NOT NULL {nn} / NULL {null} / range {c} / total {s} / implies {i} / values {v} / references {refs} / all rows {all} / dates and times {time}; conditional: {})",
-        g + nn + c + s + i + v + null + refs + all + time,
+        "proven contracts: {} (grain {g} / NOT NULL {nn} / NULL {null} / range {c} / total {s} / implies {i} / values {v} / references {refs} / all rows {all} / other conditions {other}; conditional: {})",
+        g + nn + c + s + i + v + null + refs + all + other,
         conditional.into_inner()
     );
     println!("data sets run: {}, given up: {}", executed.into_inner(), skipped.into_inner());
@@ -580,6 +583,10 @@ fn random(count: u64, seed: u64) -> bool {
     println!(
         "data sets compared again without optimizers after an internal error in DuckDB: {}",
         crashed.into_inner()
+    );
+    println!(
+        "programs refused by DuckDB, with too many decimal places in a product: {}",
+        refused.into_inner()
     );
     println!("problems: {}", failures.len());
     failures.is_empty()
@@ -632,9 +639,10 @@ fn faults() -> bool {
                         // Products in DuckDB are exact, so the rounding tests cannot be compared
                         if rounding.is_none() {
                             let mut duck = duck::Duck::new(true);
-                            duck.setup(&p);
-                            duck.compare(&p, &db, &good, 100, &mut rng)
-                                .unwrap_or_else(|e| panic!("{e}\n{text}"));
+                            if duck.setup(&p) {
+                                duck.compare(&p, &db, &good, 100, &mut rng)
+                                    .unwrap_or_else(|e| panic!("{e}\n{text}"));
+                            }
                         }
                         done.store(true, Relaxed);
                         found

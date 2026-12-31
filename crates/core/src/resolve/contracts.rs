@@ -37,24 +37,29 @@ impl Builder<'_> {
                 continue;
             }
             if let Some(x) = &cl.references {
+                let word = if cl.covers { "covers" } else { "references" };
                 let ExprKind::Column { table: None, name } = &cl.expr.kind else {
                     return Err(Some(Diagnostic::new(
                         cl.expr.span,
-                        "write a column of the result before `references`",
+                        format!("write a column of the result before `{word}`"),
                     )));
                 };
                 let i = column(name, cols)?;
                 let t = self.lookup(&x.table, ctes)?;
-                let (t, j) = self.referenced(x, t, cols[i].ty)?;
+                let (t, j) = self.referenced(x, t, cols[i].ty, word)?;
                 out.push(Claim {
-                    kind: ClaimKind::References(i, t, j),
+                    kind: if cl.covers {
+                        ClaimKind::Covers(i, t, j)
+                    } else {
+                        ClaimKind::References(i, t, j)
+                    },
                     tested: cl.tested.clone(),
                     span: cl.span,
                 });
                 continue;
             }
             for e in ast_conjuncts(&cl.expr) {
-                let mut kind = self.claim(e, cols, ctes, cl.tested.is_some())?;
+                let mut kind = self.claim(e, cols, ctes)?;
                 if let Some(a) = &cl.when {
                     if matches!(kind, ClaimKind::SumEq(..)) {
                         return Err(Some(Diagnostic::new(
@@ -109,13 +114,7 @@ impl Builder<'_> {
         Ok(())
     }
 
-    pub(super) fn claim(
-        &mut self,
-        e: &ast::Expr,
-        cols: &[Col],
-        ctes: &[RelId],
-        tested: bool,
-    ) -> std::result::Result<ClaimKind, Option<Diagnostic>> {
+    pub(super) fn claim(&mut self, e: &ast::Expr, cols: &[Col], ctes: &[RelId]) -> std::result::Result<ClaimKind, Option<Diagnostic>> {
         if let ExprKind::Binary(BinOp::Eq, a, b) = &e.kind
             && let (Some(l), Some(r)) = (sum_of(a), sum_of(b))
         {
@@ -157,31 +156,11 @@ impl Builder<'_> {
         };
         let (x, _) = scope.boolean(e, "a contract")?;
         no_strict_cast(&x, e.span, "a contract")?;
-        Ok(match classify(&x, cols) {
-            Some(k) => k,
-            None if tested || about_time(&x, cols) => ClaimKind::Row(x),
-            None => {
-                return Err(Some(
-                    Diagnostic::new(e.span, "sqpt cannot prove contracts of this form")
-                        .note("forms that can be proven: `column is not null`, `column is null`, `column (= < <= > >=) number`, `column in (value, ...)`, `column is null or column >= number`, `sum(output_column) = sum(source_table.column)`, `column references table`, these joined with `and`, and these after `condition implies`")
-                        .note("to check it on the real data instead, write `tested condition because 'reason'`"),
-                ));
-            }
-        })
+        Ok(classify(&x, cols).unwrap_or(ClaimKind::Row(x)))
     }
 }
 
-/// Whether it compares dates or times
-fn about_time(x: &Expr, cols: &[Col]) -> bool {
-    let time = |e: &Expr| matches!(e.ty(&|_, c| cols[c].ty), Some(Type::Date | Type::Timestamp | Type::TimestampTz));
-    match x {
-        Expr::Bin(op, a, _) if op.is_comparison() && *op != BinOp::Ne => time(a),
-        Expr::Between(a, _, _, false) => time(a),
-        _ => false,
-    }
-}
-
-/// Classifies a contract into the forms that can be proven
+/// The simple forms, which say something about one column
 fn classify(x: &Expr, cols: &[Col]) -> Option<ClaimKind> {
     match x {
         Expr::IsNull(e, negated) => match &**e {

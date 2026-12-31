@@ -97,6 +97,16 @@ pub enum Fault {
     AllIgnoresMissing,
     /// Does not notice that a query uses other rows than `all table where ...`
     AllIgnoresExtra,
+    /// Takes `x < y` as proven when only `x <= y` is known
+    LessMeansAtMost,
+    /// Adds up the values of a row although some of them can be NULL, which `sum` leaves out
+    SumsForgetNull,
+    /// Assumes that `count(distinct x)` is as large as `count(x)`
+    DistinctCountsAll,
+    /// Assumes that the maximum is below the minimum of a larger value
+    MaxBelowMin,
+    /// Assumes that `x / y` is at most 1 when `x <= y`, although `y` can be negative
+    RatioIgnoresSign,
     /// Uses unproven contracts as assumptions in later proofs
     UsesUnproven,
 }
@@ -149,6 +159,11 @@ impl Fault {
         Fault::TruncKeepsToday,
         Fault::AllIgnoresMissing,
         Fault::AllIgnoresExtra,
+        Fault::LessMeansAtMost,
+        Fault::SumsForgetNull,
+        Fault::DistinctCountsAll,
+        Fault::MaxBelowMin,
+        Fault::RatioIgnoresSign,
         Fault::UsesUnproven,
     ];
 }

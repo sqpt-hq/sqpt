@@ -58,7 +58,19 @@ impl Prover<'_> {
             Expr::IsNull(..) => Some(Deps::new()),
             Expr::Today(_) => Some(Deps::new()),
             Expr::AddDays(x, _) | Expr::AddMonths(x, _) | Expr::StartOfDay(x, _) => self.non_null(x),
-            Expr::Null | Expr::Bin(BinOp::Div, ..) => None,
+            Expr::Null => None,
+            // Dividing by 0 gives NULL or an error
+            Expr::Bin(BinOp::Div, a, b) => {
+                let zero = Expr::Num {
+                    value: Dec::ZERO,
+                    decimal: false,
+                };
+                if !self.is_exact(b) {
+                    return None;
+                }
+                let not_zero = self.truth(&Expr::Bin(BinOp::Ne, b.clone(), Box::new(zero)));
+                (!not_zero.f).then_some(not_zero.deps).and_then(|d| Some(&d | &all(vec![a, b])?))
+            }
             Expr::Neg(_)
             | Expr::Not(_)
             | Expr::AtZone(..)
@@ -94,7 +106,7 @@ impl Prover<'_> {
         match e {
             Expr::Col(t, _) if self.is_left(*t) => format!(" (when the LEFT JOIN finds no row in {})", self.label(*t)),
             Expr::Agg(..) if self.q.group_by.is_empty() => " (when there are 0 rows, because there is no GROUP BY)".into(),
-            Expr::Bin(BinOp::Div, ..) => " (sqpt does not treat a division as NOT NULL)".into(),
+            Expr::Bin(BinOp::Div, ..) => " (when the divisor is 0)".into(),
             Expr::Cast { x, from: Type::Text, .. } if self.non_null(x).is_some() => " (when the text cannot be converted)".into(),
             Expr::Case(_, None) => " (when no condition matches, because there is no else)".into(),
             _ => String::new(),

@@ -299,7 +299,7 @@ impl Builder<'_> {
                     }
                 };
                 let target = match self.names.get(&key).map(|i| (&self.items[*i], &self.state[*i])) {
-                    Some((Item::Source(_), State::Done(t))) => self.referenced(x, *t, col.ty),
+                    Some((Item::Source(_), State::Done(t))) => self.referenced(x, *t, col.ty, "references"),
                     Some(_) => Err(Diagnostic::new(x.table.span, "a source can only reference another source")
                         .note("to compare with a model, write `ensures column references model` in a model that reads this source")),
                     None => {
@@ -321,7 +321,7 @@ impl Builder<'_> {
     }
 
     /// The column that `references` means
-    fn referenced(&self, x: &ast::Reference, t: RelId, ty: Type) -> std::result::Result<(RelId, usize), Diagnostic> {
+    fn referenced(&self, x: &ast::Reference, t: RelId, ty: Type, word: &str) -> std::result::Result<(RelId, usize), Diagnostic> {
         let rel = &self.program.rels[t];
         let grain = match &rel.kind {
             RelKind::Source { grain, .. } => grain.as_ref(),
@@ -336,7 +336,7 @@ impl Builder<'_> {
                 return Err(Diagnostic::new(
                     x.span,
                     format!(
-                        "the grain of `{}` is not a single column, so write the column: `references {} (column)`",
+                        "the grain of `{}` is not a single column, so write the column: `{word} {} (column)`",
                         rel.name, rel.name
                     ),
                 ));
@@ -347,7 +347,7 @@ impl Builder<'_> {
             return Err(Diagnostic::new(
                 x.span,
                 format!(
-                    "`references` needs columns of the same type, and not float, but these are {} and {}",
+                    "`{word}` needs columns of the same type, and not float, but these are {} and {}",
                     ty.name(),
                     other.name()
                 ),

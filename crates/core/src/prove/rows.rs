@@ -77,11 +77,62 @@ fn negate(op: BinOp) -> BinOp {
     }
 }
 
+/// Whether it compares something with a fixed date or time, including today
+fn about_fixed_time(e: &Expr) -> bool {
+    matches!(e, Expr::Date(_) | Expr::Timestamp(_) | Expr::TimestampTz(_) | Expr::Today(_))
+        || e.children().into_iter().any(about_fixed_time)
+}
+
 /// Puts the constant of a comparison on the right
 fn canonical(e: &Expr) -> Expr {
     match e {
         Expr::Bin(op, a, b) if op.is_comparison() && a.is_const() && !b.is_const() => compare(op.flip(), b, a),
         e => e.clone(),
+    }
+}
+
+/// One branch of `case` or `coalesce`
+pub(super) struct Case {
+    /// The conditions before it, which are not true
+    not_true: Vec<Expr>,
+    is_true: Option<Expr>,
+    pub result: Expr,
+}
+
+pub(super) fn cases(branch: &Expr) -> Vec<Case> {
+    match branch {
+        Expr::Case(whens, els) => {
+            let before = |n: usize| whens[..n].iter().map(|w| w.0.clone()).collect();
+            let mut v: Vec<_> = whens
+                .iter()
+                .enumerate()
+                .map(|(n, (c, v))| Case {
+                    not_true: before(n),
+                    is_true: Some(c.clone()),
+                    result: v.clone(),
+                })
+                .collect();
+            v.push(Case {
+                not_true: before(whens.len()),
+                is_true: None,
+                result: els.as_deref().cloned().unwrap_or(Expr::Null),
+            });
+            v
+        }
+        Expr::Coalesce(l) => {
+            let rest = match &l[1..] {
+                [] => Expr::Null,
+                [one] => one.clone(),
+                more => Expr::Coalesce(more.to_vec()),
+            };
+            let when = |negated, result| Case {
+                not_true: vec![],
+                is_true: Some(is_null(&l[0], negated)),
+                result,
+            };
+            vec![when(true, l[0].clone()), when(false, rest)]
+        }
+        _ => unreachable!("only expressions with branches"),
     }
 }
 
@@ -93,7 +144,7 @@ impl<'a> Prover<'a> {
 
     fn know_range(&mut self, x: &Expr, op: BinOp, v: Dec, deps: &Deps) {
         let ty = self.ty(x);
-        if matches!(ty, Some(Type::Int | Type::Decimal)) {
+        if matches!(ty, Some(Type::Int | Type::Decimal)) || (ty == Some(Type::Float) && linear::safe_in_float(v)) {
             let r = Range {
                 deps: deps.clone(),
                 ..Range::from_cmp(op, v, ty == Some(Type::Int))
@@ -306,7 +357,7 @@ impl<'a> Prover<'a> {
         }
         let mut out = Truth::unknown();
         if let Expr::Num { value, .. } = b
-            && matches!(self.ty(a), Some(Type::Int | Type::Decimal))
+            && (self.is_exact(a) || (self.ty(a) == Some(Type::Float) && linear::safe_in_float(*value)))
         {
             let r = self.range(a);
             let implied = |op: BinOp| match op {
@@ -322,14 +373,21 @@ impl<'a> Prover<'a> {
                 out.deps.extend(r.deps.iter().copied());
             }
         }
-        let (always, never) = self.compare_times(op, a, b);
-        if let Some(d) = always {
-            out.f = false;
-            out.deps.extend(d);
-        }
-        if let Some(d) = never {
-            out.t = false;
-            out.deps.extend(d);
+        for (always, never) in [
+            (
+                out.f.then(|| self.always(op, a, b)).flatten(),
+                out.t.then(|| self.always(negate(op), a, b)).flatten(),
+            ),
+            self.compare_times(op, a, b),
+        ] {
+            if let Some(d) = always {
+                out.f = false;
+                out.deps.extend(d);
+            }
+            if let Some(d) = never {
+                out.t = false;
+                out.deps.extend(d);
+            }
         }
         out
     }
@@ -443,25 +501,48 @@ impl<'a> Prover<'a> {
 
     /// Whether `target` (not NULL / the comparison holds) holds for every row where `when` is true
     pub(super) fn row_claim(&self, when: Option<&Expr>, target: &ClaimKind) -> Result<Deps, Vec<String>> {
-        let (ClaimKind::NotNull(i)
-        | ClaimKind::IsNull(i)
-        | ClaimKind::Cmp(i, ..)
-        | ClaimKind::NullOr(i, ..)
-        | ClaimKind::OneOf { col: i, .. }) = target
-        else {
-            return Err(vec!["sqpt cannot prove contracts of this form".into()]);
-        };
-        let when = when.map(|a| {
-            a.replace(&|x| {
+        let item = |e: &Expr| {
+            e.replace(&|x| {
                 if let Expr::Col(_, c) = x {
                     Some(self.q.items[*c].clone())
                 } else {
                     None
                 }
             })
-        });
+        };
+        let value = match target {
+            ClaimKind::NotNull(i)
+            | ClaimKind::IsNull(i)
+            | ClaimKind::Cmp(i, ..)
+            | ClaimKind::NullOr(i, ..)
+            | ClaimKind::OneOf { col: i, .. } => self.q.items[*i].clone(),
+            ClaimKind::Row(e) => item(e),
+            _ => unreachable!("not a contract on single rows"),
+        };
         let mut budget = MAX_CASES;
-        self.split(when, self.q.items[*i].clone(), target, &mut vec![], &mut budget)
+        self.split(when.map(item), value, target, &mut vec![], &mut budget)
+    }
+
+    /// What is known in one branch, or why it is never reached
+    pub(super) fn enter(&self, case: &Case) -> Result<Prover<'a>, Deps> {
+        let mut p = self.clone();
+        for c in &case.not_true {
+            let truth = p.truth(c);
+            if truth.certain() {
+                // If an earlier condition is always true, this branch is never reached
+                return Err(truth.deps);
+            }
+            p.assume_not_true(c, &Deps::new());
+        }
+        if let Some(c) = &case.is_true {
+            let truth = p.truth(c);
+            if !truth.t {
+                return Err(truth.deps);
+            }
+            p.assume(c, &Deps::new());
+        }
+        p.settle();
+        Ok(p)
     }
 
     fn split(
@@ -481,61 +562,21 @@ impl<'a> Prover<'a> {
             *budget -= 1;
             return self.leaf(when, &value, target, path);
         };
-        // (conditions that are not true in this branch, condition that is true, result)
-        let cases: Vec<(Vec<Expr>, Option<Expr>, Expr)> = match &branch {
-            Expr::Case(whens, els) => {
-                let before = |n: usize| whens[..n].iter().map(|w| w.0.clone()).collect();
-                let mut v: Vec<_> = whens
-                    .iter()
-                    .enumerate()
-                    .map(|(n, (c, v))| (before(n), Some(c.clone()), v.clone()))
-                    .collect();
-                v.push((before(whens.len()), None, els.as_deref().cloned().unwrap_or(Expr::Null)));
-                v
-            }
-            Expr::Coalesce(l) => {
-                let rest = match &l[1..] {
-                    [] => Expr::Null,
-                    [one] => one.clone(),
-                    more => Expr::Coalesce(more.to_vec()),
-                };
-                vec![
-                    (vec![], Some(is_null(&l[0], true)), l[0].clone()),
-                    (vec![], Some(is_null(&l[0], false)), rest),
-                ]
-            }
-            _ => unreachable!("only expressions with branches"),
-        };
         let mut deps = Deps::new();
-        for (n, (not_true, is_true, result)) in cases.into_iter().enumerate() {
+        for (n, case) in cases(&branch).into_iter().enumerate() {
             if n > 0 && self.fault == Fault::FirstBranchOnly {
                 break;
             }
-            let mut p = self.clone();
-            let mut skip = false;
-            for c in &not_true {
-                let truth = p.truth(c);
-                if truth.certain() {
-                    // If an earlier condition is always true, this branch is never reached
-                    deps.extend(truth.deps);
-                    skip = true;
-                    break;
+            let p = match self.enter(&case) {
+                Ok(p) => p,
+                Err(d) => {
+                    deps.extend(d);
+                    continue;
                 }
-                p.assume_not_true(c, &Deps::new());
-            }
-            if skip {
-                continue;
-            }
+            };
+            let Case { not_true, is_true, result } = case;
             let label = match &is_true {
-                Some(c) => {
-                    let truth = p.truth(c);
-                    if !truth.t {
-                        deps.extend(truth.deps); // This branch is never reached
-                        continue;
-                    }
-                    p.assume(c, &Deps::new());
-                    format!("when `{}`", self.p.show(self.q, c))
-                }
+                Some(c) => format!("when `{}`", self.p.show(self.q, c)),
                 None => match &not_true[..] {
                     [one] => format!("when `{}` is not true", self.p.show(self.q, one)),
                     all => {
@@ -544,7 +585,6 @@ impl<'a> Prover<'a> {
                     }
                 },
             };
-            p.settle();
             let put = |e: &Expr| e.replace(&|x| (*x == branch).then(|| result.clone()));
             // Do not repeat the explanation when several case expressions have the same condition
             let repeated = path.contains(&label);
@@ -592,13 +632,30 @@ impl<'a> Prover<'a> {
         };
         let range = |i: usize, op: BinOp, v: Dec| {
             let r = p.range(value);
-            if r.implies(op, v) {
+            let float = p.ty(&p.q.items[i]) == Some(Type::Float);
+            // An exact number in a branch is converted to floating point
+            let r = if float && p.ty(value) != Some(Type::Float) {
+                r.in_float()
+            } else {
+                r
+            };
+            if r.implies(op, v) && (!float || linear::safe_in_float(v)) {
                 return Ok(r.deps);
             }
-            let column = &p.p.query_col_ty(p.q);
-            let out = p.q.items[i].ty(column);
-            Err(vec![if out == Some(Type::Float) {
-                "sqpt does not prove ranges of floating-point values (results of division and avg), because of rounding errors".to_string()
+            let bound = Expr::Num {
+                value: v,
+                decimal: !v.is_int(),
+            };
+            if let Some(d) = p.is_exact(value).then(|| p.always(op, value, &bound)).flatten()
+                && !float
+            {
+                return Ok(d);
+            }
+            Err(vec![if float {
+                format!(
+                    "{place}`{show}` is not known to be {} {v}. For the results of division and avg, sqpt proves only the bounds 0, 1 and -1, because of rounding errors",
+                    op.sql()
+                )
             } else {
                 format!("{place}the known range of `{show}` is {}", range_text(&r))
             }])
@@ -646,6 +703,25 @@ impl<'a> Prover<'a> {
                     why
                 })?;
                 Ok(&d | &n)
+            }
+            ClaimKind::Row(_) => {
+                p.settle();
+                p.settle();
+                let truth = p.truth(value);
+                if truth.certain() {
+                    return Ok(truth.deps);
+                }
+                let compared = match value {
+                    Expr::Bin(op, ..) => op.is_comparison(),
+                    Expr::Between(..) | Expr::In(..) => true,
+                    _ => false,
+                };
+                let null = value.children().into_iter().find(|x| compared && p.non_null(x).is_none());
+                Err(vec![match null {
+                    Some(x) if !truth.f => format!("{place}`{}` can be NULL{}", p.p.show(p.q, x), p.null_hint(x)),
+                    _ if about_fixed_time(value) => format!("{place}the conditions of the query do not limit it to `{show}`"),
+                    _ => format!("{place}`{show}` is not known to be true in every row"),
+                }])
             }
             _ => unreachable!("checked in row_claim"),
         }

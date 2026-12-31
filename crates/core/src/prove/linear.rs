@@ -1,0 +1,447 @@
+//! Proofs that compare columns with each other, such as `paid <= total` and `paid + other = total`.
+//!
+//! The difference of the two sides is a sum of terms, and the comparison holds if that sum is at least 0.
+//! In an aggregate query, sums and counts of the same rows are one sum of what each row adds to them,
+//! so it is enough that no single row adds something negative.
+
+use super::*;
+
+/// Numbers times expressions, to be added up
+type Terms = Vec<(Dec, Expr)>;
+
+/// The limit on the number of cases for one row
+const MAX_ROW_CASES: usize = 64;
+
+/// How many known comparisons can be combined
+const MAX_STEPS: usize = 3;
+
+/// The limit on the number of combinations to try for one comparison
+const MAX_TRIES: usize = 100;
+
+/// The largest integer below which every integer is a floating-point value
+const MAX_FLOAT_INT: i64 = 1 << 53;
+
+/// Terms in which no expression appears twice, plus a constant
+#[derive(Debug, Clone)]
+struct Linear {
+    atoms: Vec<(Expr, Dec)>,
+    constant: Dec,
+}
+
+impl Linear {
+    fn add(&mut self, times: Dec, e: &Expr) -> Option<()> {
+        match self.atoms.iter().position(|(x, _)| x == e) {
+            Some(i) => {
+                self.atoms[i].1 = self.atoms[i].1.add(times)?;
+                if self.atoms[i].1 == Dec::ZERO {
+                    self.atoms.remove(i);
+                }
+            }
+            None if times == Dec::ZERO => {}
+            None => self.atoms.push((e.clone(), times)),
+        }
+        Some(())
+    }
+
+    fn plus(&self, times: Dec, o: &Linear) -> Option<Linear> {
+        let mut out = self.clone();
+        out.constant = out.constant.add(times.mul(o.constant)?)?;
+        for (e, n) in &o.atoms {
+            out.add(times.mul(*n)?, e)?;
+        }
+        Some(out)
+    }
+}
+
+/// A sum that is known to be at least 0, or more than 0
+struct Known {
+    sum: Linear,
+    strict: bool,
+    deps: Deps,
+}
+
+fn has_case(e: &Expr) -> bool {
+    matches!(e, Expr::Case(..)) || e.children().into_iter().any(has_case)
+}
+
+/// Whether comparing a floating-point value with this number has no surprises from rounding
+pub(super) fn safe_in_float(v: Dec) -> bool {
+    v.is_int() && v <= Dec::int(MAX_FLOAT_INT) && v >= Dec::int(-MAX_FLOAT_INT)
+}
+
+/// Whether `x known y` being true means that `x op y` is true
+fn follows(known: BinOp, op: BinOp) -> bool {
+    known == op
+        || matches!(
+            (known, op),
+            (BinOp::Eq, BinOp::Le | BinOp::Ge) | (BinOp::Lt, BinOp::Le | BinOp::Ne) | (BinOp::Gt, BinOp::Ge | BinOp::Ne)
+        )
+}
+
+impl<'a> Prover<'a> {
+    pub(super) fn is_exact(&self, e: &Expr) -> bool {
+        matches!(self.ty(e), Some(Type::Int | Type::Decimal))
+    }
+
+    /// Whether `a op b` is always true when neither side is NULL
+    pub(super) fn always(&self, op: BinOp, a: &Expr, b: &Expr) -> Option<Deps> {
+        let float = [a, b].iter().any(|x| self.ty(x) == Some(Type::Float));
+        if a == b && !float && matches!(op, BinOp::Eq | BinOp::Le | BinOp::Ge) {
+            return Some(Deps::new());
+        }
+        let said = self.truths.iter().filter(|(e, is_true, _)| {
+            let Expr::Bin(known, x, y) = e else { return false };
+            *is_true
+                && known.is_comparison()
+                && ((**x == *a && **y == *b && follows(*known, op)) || (**x == *b && **y == *a && follows(known.flip(), op)))
+        });
+        if let Some(d) = said.map(|(.., d)| d.clone()).min_by_key(Deps::len) {
+            return Some(d);
+        }
+        match op {
+            BinOp::Eq => Some(&self.always(BinOp::Le, a, b)? | &self.always(BinOp::Le, b, a)?),
+            BinOp::Ne => better(self.always(BinOp::Lt, a, b), self.always(BinOp::Lt, b, a)),
+            BinOp::Ge | BinOp::Gt => self.always(op.flip(), b, a),
+            BinOp::Le | BinOp::Lt if self.is_exact(a) && self.is_exact(b) => self
+                .at_least_zero(&[(Dec::ONE, b.clone()), (Dec::int(-1), a.clone())], op == BinOp::Lt)
+                .or_else(|| self.min_and_max(op, a, b)),
+            BinOp::Le | BinOp::Lt if !float => self.min_and_max(op, a, b),
+            _ => None,
+        }
+    }
+
+    /// `min(x) <= max(y)` and so on, from what holds in each row
+    fn min_and_max(&self, op: BinOp, a: &Expr, b: &Expr) -> Option<Deps> {
+        let (Expr::Agg(f, _, Some(x)), Expr::Agg(g, _, Some(y))) = (a, b) else {
+            return None;
+        };
+        let ordered = match (f, g) {
+            (AggFunc::Max, AggFunc::Min) => self.fault == Fault::MaxBelowMin,
+            (AggFunc::Min | AggFunc::Max, AggFunc::Min | AggFunc::Max) => true,
+            _ => false,
+        };
+        if !ordered || self.one_row {
+            return None;
+        }
+        if x == y {
+            return (op == BinOp::Le).then(Deps::new);
+        }
+        // Must be true and not NULL in every row, so the row with the smallest `y`, or the largest `x`, has the other value too
+        let truth = self.for_one_row().truth(&Expr::Bin(op, x.clone(), y.clone()));
+        truth.certain().then_some(truth.deps)
+    }
+
+    /// In an aggregate query, what is known about each row of the group
+    fn for_one_row(&self) -> Prover<'a> {
+        Prover {
+            one_row: true,
+            ..self.clone()
+        }
+    }
+
+    /// Whether the sum is always at least 0 (`strict`: more than 0) when no part of it is NULL
+    fn at_least_zero(&self, terms: &[(Dec, Expr)], strict: bool) -> Option<Deps> {
+        let strict = strict && self.fault != Fault::LessMeansAtMost;
+        let sum = self.linear(terms)?;
+        self.at_least_zero_by_comparisons(&sum, strict)
+            .or_else(|| self.by_row(&sum, strict))
+    }
+
+    fn linear(&self, terms: &[(Dec, Expr)]) -> Option<Linear> {
+        let mut out = Linear {
+            atoms: vec![],
+            constant: Dec::ZERO,
+        };
+        for (n, e) in terms {
+            self.collect(*n, e, &mut out)?;
+        }
+        Some(out)
+    }
+
+    fn collect(&self, times: Dec, e: &Expr, out: &mut Linear) -> Option<()> {
+        match e {
+            Expr::Num { value, .. } => out.constant = out.constant.add(times.mul(*value)?)?,
+            Expr::Neg(x) => self.collect(times.neg()?, x, out)?,
+            Expr::Bin(BinOp::Add, a, b) => {
+                self.collect(times, a, out)?;
+                self.collect(times, b, out)?;
+            }
+            Expr::Bin(BinOp::Sub, a, b) => {
+                self.collect(times, a, out)?;
+                self.collect(times.neg()?, b, out)?;
+            }
+            // The database may round the product of two decimals
+            Expr::Bin(BinOp::Mul, a, b)
+                if self.product_scale.is_none() || self.ty(a) != Some(Type::Decimal) || self.ty(b) != Some(Type::Decimal) =>
+            {
+                match (&**a, &**b) {
+                    (Expr::Num { value, .. }, x) | (x, Expr::Num { value, .. }) => self.collect(times.mul(*value)?, x, out)?,
+                    _ => out.add(times, e)?,
+                }
+            }
+            Expr::Cast { x, from: Type::Int, .. } if self.is_exact(e) => self.collect(times, x, out)?,
+            e => out.add(times, e)?,
+        }
+        Some(())
+    }
+
+    /// The comparisons that are known to be true. Not those with a `case`:
+    /// finding its range compares again, which would never end
+    fn comparisons(&self) -> Vec<Known> {
+        let mut out: Vec<Known> = vec![];
+        for (e, is_true, deps) in &self.truths {
+            let Expr::Bin(op, a, b) = e else { continue };
+            // Already in the ranges
+            if matches!((&**a, &**b), (Expr::Col(..) | Expr::Agg(..), Expr::Num { .. })) {
+                continue;
+            }
+            if !*is_true || !op.is_comparison() || !self.is_exact(a) || !self.is_exact(b) || has_case(e) {
+                continue;
+            }
+            let mut push = |large: &Expr, small: &Expr, mut strict: bool| {
+                let Some(mut sum) = self.linear(&[(Dec::ONE, large.clone()), (Dec::int(-1), small.clone())]) else {
+                    return;
+                };
+                // For integers, more than 0 is at least 1
+                let whole = sum.constant.is_int() && sum.atoms.iter().all(|(x, n)| n.is_int() && self.ty(x) == Some(Type::Int));
+                if strict
+                    && whole
+                    && let Some(less) = sum.constant.sub(Dec::ONE)
+                {
+                    sum.constant = less;
+                    strict = false;
+                }
+                if out
+                    .iter()
+                    .any(|k| k.sum.atoms == sum.atoms && k.sum.constant == sum.constant && k.strict == strict)
+                {
+                    return;
+                }
+                out.push(Known {
+                    sum,
+                    strict,
+                    deps: deps.clone(),
+                });
+            };
+            match op {
+                BinOp::Eq => {
+                    push(a, b, false);
+                    push(b, a, false);
+                }
+                BinOp::Le | BinOp::Lt => push(b, a, *op == BinOp::Lt),
+                BinOp::Ge | BinOp::Gt => push(a, b, *op == BinOp::Gt),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// The smallest possible value of the sum, from the range of each part. True means that it is not reached
+    fn least(&self, sum: &Linear) -> Option<(Dec, bool, Deps)> {
+        let (mut least, mut open, mut deps) = (sum.constant, false, Deps::new());
+        for (e, n) in &sum.atoms {
+            let r = self.range(e);
+            let (v, excluded) = if *n > Dec::ZERO { r.lo } else { r.hi }?;
+            least = least.add(v.mul(*n)?)?;
+            open |= excluded;
+            deps.extend(r.deps);
+        }
+        Some((least, open, deps))
+    }
+
+    fn at_least_zero_by_comparisons(&self, sum: &Linear, strict: bool) -> Option<Deps> {
+        self.enough(sum, strict).or_else(|| {
+            let known = self.comparisons();
+            // Short combinations first
+            let mut tries = MAX_TRIES;
+            (1..=MAX_STEPS).find_map(|steps| self.combine(sum, strict, &known, steps, &mut tries))
+        })
+    }
+
+    /// Whether the ranges of the parts are enough
+    fn enough(&self, sum: &Linear, strict: bool) -> Option<Deps> {
+        let (least, open, deps) = self.least(sum)?;
+        (least > Dec::ZERO || (least == Dec::ZERO && (open || !strict))).then_some(deps)
+    }
+
+    /// Subtracts sums that are known to be at least 0, until the rest is at least 0 by its range
+    fn combine(&self, sum: &Linear, strict: bool, known: &[Known], steps: usize, tries: &mut usize) -> Option<Deps> {
+        *tries = tries.checked_sub(1)?;
+        if steps == 0 {
+            return self.enough(sum, strict);
+        }
+        // A part without a limit has to disappear, so start with the first of them
+        let endless = sum.atoms.iter().find(|(e, n)| {
+            let r = self.range(e);
+            if *n > Dec::ZERO { r.lo } else { r.hi }.is_none()
+        });
+        for k in known {
+            // How often to subtract it, so that one part disappears
+            let mut times: Vec<Dec> = vec![];
+            for (e, n) in &k.sum.atoms {
+                if endless.is_some_and(|(x, _)| x != e) {
+                    continue;
+                }
+                let Some((_, m)) = sum.atoms.iter().find(|(x, _)| x == e) else {
+                    continue;
+                };
+                if (*m > Dec::ZERO) != (*n > Dec::ZERO) {
+                    continue;
+                }
+                let t = if m == n {
+                    Some(Dec::ONE)
+                } else if *n == Dec::ONE {
+                    Some(*m)
+                } else if *n == Dec::int(-1) {
+                    m.neg()
+                } else {
+                    None
+                };
+                times.extend(t.filter(|t| !times.contains(t)));
+            }
+            for t in times {
+                if let Some(rest) = t.neg().and_then(|t| sum.plus(t, &k.sum))
+                    && let Some(d) = self.combine(&rest, strict && !k.strict, known, steps - 1, tries)
+                {
+                    return Some(&d | &k.deps);
+                }
+            }
+        }
+        None
+    }
+
+    /// Sums and counts of a group: what each row adds to the sum must be at least 0
+    fn by_row(&self, sum: &Linear, strict: bool) -> Option<Deps> {
+        if self.one_row || !self.q.is_aggregate() {
+            return None;
+        }
+        let num = |v| Expr::Num { value: v, decimal: false };
+        // Counts the rows where the value is not NULL
+        let set = |x: &Expr| {
+            let is_set = Expr::IsNull(Box::new(x.clone()), true);
+            Expr::Case(vec![(is_set, num(Dec::ONE))], Some(Box::new(num(Dec::ZERO))))
+        };
+        let mut row: Terms = vec![];
+        let mut rest = Linear {
+            atoms: vec![],
+            constant: sum.constant,
+        };
+        for (e, n) in &sum.atoms {
+            match e {
+                Expr::Agg(AggFunc::Sum, false, Some(x)) if self.fault == Fault::SumsForgetNull => row.push((*n, (**x).clone())),
+                // `sum` leaves out NULL
+                Expr::Agg(AggFunc::Sum, false, Some(x)) => row.push((*n, Expr::Coalesce(vec![(**x).clone(), num(Dec::ZERO)]))),
+                Expr::Agg(AggFunc::Count, _, None) => row.push((*n, num(Dec::ONE))),
+                Expr::Agg(AggFunc::Count, false, Some(x)) => row.push((*n, set(x))),
+                // At most as many as without `distinct`
+                Expr::Agg(AggFunc::Count, true, Some(x)) if *n < Dec::ZERO || self.fault == Fault::DistinctCountsAll => {
+                    row.push((*n, set(x)))
+                }
+                _ => rest.atoms.push((e.clone(), *n)),
+            }
+        }
+        if row.is_empty() {
+            return None;
+        }
+        let (least, open, deps) = self.least(&rest)?;
+        if least < Dec::ZERO {
+            return None;
+        }
+        let strict = strict && least == Dec::ZERO && !open;
+        // Without GROUP BY, there may be no row
+        if strict && self.q.group_by.is_empty() {
+            return None;
+        }
+        let d = self.for_one_row().each_case(&row, strict, &mut MAX_ROW_CASES.clone())?;
+        Some(&d | &deps)
+    }
+
+    /// Follows the branches of `case` and `coalesce` in one row
+    fn each_case(&self, terms: &[(Dec, Expr)], strict: bool, budget: &mut usize) -> Option<Deps> {
+        let Some(branch) = terms.iter().find_map(|(_, e)| self.innermost(e)) else {
+            *budget = budget.checked_sub(1)?;
+            return self.at_least_zero_by_comparisons(&self.linear(terms)?, strict);
+        };
+        let mut deps = Deps::new();
+        for case in rows::cases(&branch) {
+            match self.enter(&case) {
+                Err(d) => deps.extend(d),
+                Ok(p) => {
+                    let put = |e: &Expr| e.replace(&|x| (*x == branch).then(|| case.result.clone()));
+                    let terms: Terms = terms.iter().map(|(n, e)| (*n, put(e))).collect();
+                    deps.extend(p.each_case(&terms, strict, budget)?);
+                }
+            }
+        }
+        Some(deps)
+    }
+
+    /// A branching expression to split first. Its conditions have no branches themselves
+    fn innermost(&self, e: &Expr) -> Option<Expr> {
+        let itself = || (self.ty(e) != Some(Type::Float)).then(|| e.clone());
+        match e {
+            Expr::Agg(..) | Expr::RowNumber { .. } => None,
+            Expr::Case(whens, _) => whens.iter().find_map(|(c, _)| self.innermost(c)).or_else(itself),
+            Expr::Coalesce(l) => l.iter().find_map(|x| self.innermost(x)).or_else(itself),
+            e => e.children().into_iter().find_map(|x| self.innermost(x)),
+        }
+    }
+
+    /// The range of a floating-point value that is calculated from exact numbers: only 0, 1 and -1 as bounds.
+    ///
+    /// Rounding does not change the order of values. So if `a <= b`, this also holds after converting both to floating point,
+    /// and as 1 is a floating-point value, `a / b` is rounded to at most 1. Other bounds could be exceeded by a rounding error
+    pub(super) fn ratio(&self, a: &Expr, b: &Expr) -> Range {
+        if !self.is_exact(a) || !self.is_exact(b) {
+            return Range::any();
+        }
+        let one = Dec::ONE;
+        let minus = Dec::int(-1);
+        let positive = |s: Dec| self.at_least_zero(&[(s, b.clone())], true).map(|d| (s, d));
+        let sign = positive(one).or_else(|| positive(minus));
+        let sign = sign.or_else(|| (self.fault == Fault::RatioIgnoresSign).then(|| (one, Deps::new())));
+        let Some((s, sign)) = sign else { return Range::any() };
+        let opposite = if s == one { minus } else { one };
+        let holds = |x: Dec, y: Dec, strict| self.at_least_zero(&[(x, a.clone()), (y, b.clone())], strict);
+        let mut r = Range::any();
+        let mut found = |low: bool, v: Dec, open: bool, d: Option<Deps>| {
+            let Some(d) = d else { return };
+            let bound = Some((v, open));
+            let (lo, hi) = if low { (bound, None) } else { (None, bound) };
+            let deps = &d | &sign;
+            r.meet(&Range {
+                lo,
+                hi,
+                deps,
+                ..Range::any()
+            });
+        };
+        // Each bound is only used if it is narrower than the ones before
+        found(true, one, false, holds(s, opposite, false));
+        found(true, Dec::ZERO, true, holds(s, Dec::ZERO, true));
+        found(true, Dec::ZERO, false, holds(s, Dec::ZERO, false));
+        found(true, minus, false, holds(s, s, false));
+        found(false, Dec::ZERO, true, holds(opposite, Dec::ZERO, true));
+        found(false, Dec::ZERO, false, holds(opposite, Dec::ZERO, false));
+        found(false, one, false, holds(opposite, s, false));
+        r
+    }
+
+    /// The range of `avg(x)`, which is a sum divided by a count
+    pub(super) fn average(&self, x: &Expr) -> Range {
+        if !self.is_exact(x) {
+            return Range::any();
+        }
+        let r = self.range(x);
+        let bounds = [Dec::int(-1), Dec::ZERO, Dec::ONE];
+        let open = |v: Dec, op| v == Dec::ZERO && r.implies(op, v);
+        let lo = bounds.iter().rev().find(|v| r.implies(BinOp::Ge, **v));
+        let hi = bounds.iter().find(|v| r.implies(BinOp::Le, **v));
+        Range {
+            lo: lo.map(|v| (*v, open(*v, BinOp::Gt))),
+            hi: hi.map(|v| (*v, open(*v, BinOp::Lt))),
+            empty: r.empty,
+            deps: r.deps.clone(),
+        }
+    }
+}
