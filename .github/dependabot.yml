@@ -1,0 +1,40 @@
+# Updates of dependencies, once a month. Small updates come together in one pull request for each kind, and large ones separately.
+# Not covered: RUST_VERSION and DUCKDB_VERSION in the workflows
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: monthly
+    # Broken or malicious versions are often found within a few days. Security updates do not wait
+    cooldown:
+      default-days: 7
+    groups:
+      rust:
+        update-types: [minor, patch]
+        # Comes separately. Also update DUCKDB_VERSION in ci.yml, and check the bugs in docs/duckdb-bugs.md again
+        exclude-patterns: [duckdb]
+
+  - package-ecosystem: npm
+    directories:
+      - /editors/vscode
+      - /crates/testing/postgres
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      npm:
+        update-types: [minor, patch]
+        # Comes separately, because it can bring a new version of PostgreSQL. Also update docs/dialects.md
+        exclude-patterns: ["@electric-sql/pglite"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
