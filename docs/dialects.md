@@ -1,0 +1,25 @@
+# SQL dialects
+
+Choose the output dialect with `--dialect`, or in the settings of a [project](projects.md#settings). The default is `duckdb`.
+
+```sh
+sqpt build --dialect postgres --schema marts examples/ok
+sqpt check --dialect all examples/tax   # compare what changes between dialects
+```
+
+| Dialect | Tested on a real engine | Notes |
+|---|---|---|
+| `duckdb` | Yes (2.0.1) | |
+| `postgres` | Yes (PGlite, PostgreSQL 19) | Converting a text to a date needs PostgreSQL 16 or later. If you change the columns of a view or their types, drop the view by hand first. `create or replace view` cannot replace it: it fails and the old view remains. A table cannot be rebuilt while a view reads from it, so drop that view first. `sqpt run` does both for the models in your files |
+| `bigquery` | **Not yet** | `--schema dataset` is required. Products of two decimals may be rounded |
+| `snowflake` | **Not yet** | Products of two decimals may be rounded |
+
+sqpt handles each difference between dialects in one of these ways, so that the meaning does not change without you noticing.
+
+- **Convert it**: when it can be rewritten with the same meaning, such as integer division in PostgreSQL
+- **Include it in the proof**: for example, rounding in products of two decimals. Only contracts that hold even with rounding are reported as proven, and sqpt warns about columns whose values may change
+- **Report an error**: for example, a constant with more digits than the dialect can represent
+
+To add a dialect, implement `Dialect` in `crates/core/src/dialect.rs` and add it to `ALL`.
+An adapter does more than change the syntax. It must reproduce the meaning that the prover assumes, for example that division does not truncate.
+Differences that cannot be reproduced must be included in the proof or reported as errors.
