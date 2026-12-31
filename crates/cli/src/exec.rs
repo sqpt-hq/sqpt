@@ -8,9 +8,10 @@ use crate::{ERROR, UNPROVEN};
 use serde_json::Value;
 use sqpt_core::NAME;
 use sqpt_core::dialect::Dialect;
-use sqpt_core::emit::Emitter;
+use sqpt_core::emit::{Emitter, SourceTest};
 use sqpt_core::ir::*;
 use sqpt_syntax::{Diagnostic, SourceFile, Span};
+use std::collections::HashSet;
 use std::ffi::OsStr;
 
 /// The number of rows shown as examples of a violation
@@ -64,28 +65,28 @@ pub fn supports(d: &dyn Dialect) -> bool {
 }
 
 /// Creates the views and tables. If anything fails, nothing changes
-/// `verify` also checks the proven contracts on the real data
-pub fn run(sql: &Emitter, database: &OsStr, verify: bool, files: &[SourceFile]) -> u8 {
-    exit_code(create(sql, database, verify, files), "the database was not changed")
+/// `verify` also checks the proven contracts on the real data. `combine` checks single rows of a source in one query
+pub fn run(sql: &Emitter, database: &OsStr, verify: bool, combine: bool, files: &[SourceFile]) -> u8 {
+    exit_code(create(sql, database, verify, combine, files), "the database was not changed")
 }
 
 /// Shows the result of a model. Opens the database read-only
-pub fn show(p: &Program, d: &dyn Dialect, model: RelId, database: &OsStr, files: &[SourceFile]) -> u8 {
+pub fn show(p: &Program, d: &dyn Dialect, model: RelId, database: &OsStr, combine: bool, files: &[SourceFile]) -> u8 {
     let sql = Emitter { p, d, schema: None };
-    exit_code(show_rows(&sql, model, database, files), "no result is shown")
+    exit_code(show_rows(&sql, model, database, combine, files), "no result is shown")
 }
 
 pub fn models(p: &Program) -> impl Iterator<Item = RelId> {
     (0..p.rels.len()).filter(|r| matches!(p.rels[*r].kind, RelKind::Model { .. }))
 }
 
-fn create(sql: &Emitter, database: &OsStr, verify: bool, files: &[SourceFile]) -> Result<(), Failure> {
+fn create(sql: &Emitter, database: &OsStr, verify: bool, combine: bool, files: &[SourceFile]) -> Result<(), Failure> {
     let p = sql.p;
     let mut db = open(sql.d, database, false)?;
     db.begin()?;
     same_name(p, sql.schema.unwrap_or(&db.default_schema()?))?;
     let sources: Vec<RelId> = (0..p.rels.len()).filter(|r| p.rels[*r].is_source()).collect();
-    check_sources(&mut *db, sql, &sources, files)?;
+    check_sources(&mut *db, sql, &sources, combine, files)?;
     let old = existing(&mut *db, sql)?;
     db.drop_outdated(sql, &old)?;
     for r in models(p) {
@@ -150,13 +151,13 @@ fn label(kind: &str) -> &'static str {
     }
 }
 
-fn show_rows(sql: &Emitter, model: RelId, database: &OsStr, files: &[SourceFile]) -> Result<(), Failure> {
+fn show_rows(sql: &Emitter, model: RelId, database: &OsStr, combine: bool, files: &[SourceFile]) -> Result<(), Failure> {
     let p = sql.p;
     let mut db = open(sql.d, database, true)?;
     db.begin()?;
     let upstream = p.upstream(model);
     let sources: Vec<RelId> = upstream.iter().copied().filter(|r| p.rels[*r].is_source()).collect();
-    check_sources(&mut *db, sql, &sources, files)?;
+    check_sources(&mut *db, sql, &sources, combine, files)?;
     let name = &p.rels[model].name;
     let mut rows = db
         .select(&sql.calculation_sql(model), ROWS + 1)
@@ -172,17 +173,35 @@ fn show_rows(sql: &Emitter, model: RelId, database: &OsStr, files: &[SourceFile]
 }
 
 /// Compares the declarations of the sources, which the proofs assume, with the real data
-fn check_sources(db: &mut dyn Database, sql: &Emitter, sources: &[RelId], files: &[SourceFile]) -> Result<(), Failure> {
+fn check_sources(db: &mut dyn Database, sql: &Emitter, sources: &[RelId], combine: bool, files: &[SourceFile]) -> Result<(), Failure> {
     let (mut violated, mut n) = (false, 0);
     for &r in sources {
         let rel = &sql.p.rels[r];
         let mut types_ok = true;
         // The type checks come first. If a type is wrong, the other checks may not even run
-        for t in sql.source_tests(r) {
+        let tests = sql.source_tests(r);
+        let combined = sql.combined_source_test(r, &tests).filter(|_| combine);
+        // The names of the tests that the combined query found to pass
+        let mut passed: Option<HashSet<&str>> = None;
+        for t in &tests {
             if !t.is_type && !types_ok {
                 break;
             }
             n += 1;
+            if let Some(all) = &combined
+                && t.violated.is_some()
+            {
+                if passed.is_none() {
+                    passed = Some(
+                        passing(db, all, &tests)
+                            .map_err(|e| format!("source {}: cannot check the `not null` and `check` declarations\n{e}", rel.name))?,
+                    );
+                }
+                if passed.as_ref().is_some_and(|p| p.contains(t.name.as_str())) {
+                    continue;
+                }
+                // Read the table again only to show the rows
+            }
             let rows =
                 violations(db, &t.sql).map_err(|e| format!("source {}: cannot check the declaration `{}`\n{e}", rel.name, t.text))?;
             if !rows.is_empty() {
@@ -207,6 +226,20 @@ fn check_sources(db: &mut dyn Database, sql: &Emitter, sources: &[RelId], files:
     }
     println!("`source` declarations that match the real data: {n}");
     Ok(())
+}
+
+/// Runs the combined query and returns the names of the tests that pass
+fn passing<'a>(db: &mut dyn Database, combined: &str, tests: &'a [SourceTest]) -> Result<HashSet<&'a str>, String> {
+    let rows = db.select(combined, 1)?;
+    let names = tests.iter().filter(|t| t.violated.is_some()).map(|t| t.name.as_str());
+    Ok(match rows.first() {
+        None => names.collect(),
+        Some(counts) => names
+            .zip(counts.values())
+            .filter(|(_, n)| n.as_str() == Some("0"))
+            .map(|(name, _)| name)
+            .collect(),
+    })
 }
 
 /// Examples of a violation, and one more row to know whether there are others

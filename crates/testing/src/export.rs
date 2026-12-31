@@ -51,7 +51,9 @@ pub fn postgres(count: u64, seed: u64) -> bool {
             // [SQL, expected rows]. For the test of a contract, an empty array if it passes, and true (at least one row) if it fails
             let mut queries = vec![];
             for (r, rel) in p.rels.iter().enumerate() {
-                for sql in e.source_tests(r).into_iter().map(|t| t.sql) {
+                let tests = e.source_tests(r);
+                let combined = e.combined_source_test(r, &tests);
+                for sql in tests.into_iter().map(|t| t.sql).chain(combined) {
                     if rng.chance(20) {
                         queries.push(format!("[{},[]]", json(&sql)));
                     }

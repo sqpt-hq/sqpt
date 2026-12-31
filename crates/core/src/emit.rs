@@ -420,6 +420,7 @@ impl Emitter<'_> {
                 text: format!("{} {}", c.name, c.ty.name()),
                 sql,
                 is_type: true,
+                violated: None,
             });
         }
         if let Some(g) = grain {
@@ -437,15 +438,19 @@ impl Emitter<'_> {
                 text,
                 sql: self.claim_test_sql(r, r, &k),
                 is_type: false,
+                violated: None,
             });
         }
         for (i, c) in rel.cols.iter().enumerate() {
             if not_null[i] {
+                let is_set = Expr::IsNull(Box::new(Expr::Col(0, i)), true);
+                let violated = format!("not ({})", self.row_expr(r, &is_set));
                 out.push(SourceTest {
                     name: format!("{}_not_null", c.name),
                     text: format!("{} not null", c.name),
-                    sql: self.claim_test_sql(r, r, &ClaimKind::NotNull(i)),
+                    sql: format!("select * from {from} where {violated}"),
                     is_type: false,
+                    violated: Some(violated),
                 });
             }
         }
@@ -456,20 +461,49 @@ impl Emitter<'_> {
                     text: self.p.reference_text(&rel.cols[i].name, *t, *j),
                     sql: self.claim_test_sql(r, r, &ClaimKind::References(i, *t, *j)),
                     is_type: false,
+                    violated: None,
                 });
             }
         }
         for (i, e) in checks.iter().enumerate() {
             let text = display(e, &|_, c| rel.cols[c].name.clone(), &|_, c| rel.cols[c].ty).replace(['\n', '\r'], " ");
+            // Like a CHECK constraint, check is violated only when it is false (NULL passes)
+            let violated = format!("not ({})", self.row_expr(r, e));
             out.push(SourceTest {
                 name: format!("check_{}", i + 1),
                 text: format!("check ({text})"),
-                // Like a CHECK constraint, check is violated only when it is false (NULL passes)
-                sql: format!("select * from {from} where not ({})", self.row_expr(r, e)),
+                sql: format!("select * from {from} where {violated}"),
                 is_type: false,
+                violated: Some(violated),
             });
         }
         out
+    }
+
+    /// SQL that does all tests of a source that look at single rows, reading the table only once. None if there are fewer than two.
+    /// It returns 0 rows if all pass. Otherwise it returns one row with the number of violations of each, in the same order as the tests
+    pub fn combined_source_test(&self, r: RelId, tests: &[SourceTest]) -> Option<String> {
+        let tests: Vec<_> = tests.iter().filter_map(|t| Some((&t.name, t.violated.as_ref()?))).collect();
+        if tests.len() < 2 {
+            return None;
+        }
+        // A name that is too long would be cut, and could then be the same as another
+        let fits = tests.iter().all(|(n, _)| n.len() <= self.d.max_name());
+        let names: Vec<_> = (1..)
+            .zip(&tests)
+            .map(|(i, (n, _))| self.ident(&if fits { n.to_string() } else { format!("test_{i}") }))
+            .collect();
+        let counts: Vec<_> = names
+            .iter()
+            .zip(&tests)
+            .map(|(n, (_, violated))| format!("    count(case when {violated} then 1 end) as {n}"))
+            .collect();
+        Some(format!(
+            "select * from (\n  select\n{}\n  from {}\n) as t\nwhere {} > 0",
+            counts.join(",\n"),
+            self.physical(r),
+            names.join(" + ")
+        ))
     }
 }
 
@@ -480,6 +514,8 @@ pub struct SourceTest {
     pub text: String,
     pub sql: String,
     pub is_type: bool,
+    /// For a test that looks at single rows, the condition that is true for a violation
+    pub violated: Option<String>,
 }
 
 /// SQL that checks one contract (0 rows means it passes)

@@ -95,7 +95,7 @@ const N: &str =
 fn run_creates_and_replaces_models() {
     let Some(db) = Db::new("run") else { return };
     db.write(&format!("{BIG}{N}"));
-    let (code, out) = db.sqpt(&["run", "--verify"]);
+    let (code, out) = db.sqpt(&["run", "--verify", "--combine-checks"]);
     assert_eq!(code, 0, "{out}");
     assert!(out.contains("proven contracts that also hold on the real data: 4"), "{out}");
     let out = db.run(0);

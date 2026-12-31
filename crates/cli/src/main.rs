@@ -7,7 +7,7 @@ mod report;
 mod session;
 
 use sqpt_core::dialect::{self, Dialect};
-use sqpt_core::emit::{self, Emitter};
+use sqpt_core::emit::{self, Emitter, SourceTest};
 use sqpt_core::{EXTENSION, NAME, ir::*, prove, resolve};
 use sqpt_syntax::{Diagnostic, SourceFile, parse};
 use std::ffi::OsString;
@@ -36,6 +36,8 @@ struct Args {
     strict: bool,
     /// Also check proven contracts on the real data
     verify: bool,
+    /// Do the checks of a source that look at single rows in one query
+    combine: bool,
     /// All dialects for `--dialect all`. Only one for build
     dialects: Vec<&'static dyn Dialect>,
     schema: Option<String>,
@@ -64,6 +66,9 @@ Each path is a .{EXTENSION} file or a directory (default: the current directory)
                   duckdb: a file. postgres: a database name or a connection, as in `psql -d`
   --strict        fail if there is any `tested` contract
   --verify        also check the proven contracts on the real data (run only, slower)
+  --combine-checks
+                  check `not null` and `check` of each source in one query, so that the table
+                  is read fewer times (not with check)
   --dialect NAME  SQL dialect: {} (default: {})
                   check also accepts `all`, which compares the dialects
   --schema NAME   schema for the views and tables (a dataset on BigQuery, where build requires it)
@@ -108,6 +113,7 @@ fn parse_args() -> Result<Args, String> {
         mode: Mode::Check,
         strict: false,
         verify: false,
+        combine: false,
         dialects: vec![dialect::ALL[0]],
         schema: None,
         out: format!("{NAME}-out").into(),
@@ -118,6 +124,7 @@ fn parse_args() -> Result<Args, String> {
         match s.to_str() {
             Some("--strict") => a.strict = true,
             Some("--verify") if command == "run" => a.verify = true,
+            Some("--combine-checks") if command != "check" => a.combine = true,
             Some("--dialect") => {
                 let name = it.next().and_then(|s| s.into_string().ok()).unwrap_or_default();
                 a.dialects = match dialect::find(&name) {
@@ -281,14 +288,14 @@ fn run(args: &Args) -> u8 {
     };
     match &args.mode {
         Mode::Check => return 0,
-        Mode::Run => return exec::run(&sql, &args.database, args.verify, &files),
+        Mode::Run => return exec::run(&sql, &args.database, args.verify, args.combine, &files),
         Mode::Show(name) => {
             let model = find_model(&program, name).expect("checked above");
-            return exec::show(&program, sql.d, model, &args.database, &files);
+            return exec::show(&program, sql.d, model, &args.database, args.combine, &files);
         }
         Mode::Build => {}
     }
-    let (models, tests) = match write_sql(&sql, &args.out) {
+    let (models, tests) = match write_sql(&sql, &args.out, args.combine) {
         Ok(n) => n,
         Err(e) => {
             eprintln!("error: cannot write the SQL: {e}");
@@ -403,7 +410,7 @@ fn clean(out: &Path) -> std::io::Result<usize> {
     Ok(n)
 }
 
-fn write_sql(sql: &Emitter, out: &Path) -> std::io::Result<(usize, usize)> {
+fn write_sql(sql: &Emitter, out: &Path, combine: bool) -> std::io::Result<(usize, usize)> {
     let p = sql.p;
     clean(out)?;
     for sub in SUBDIRS {
@@ -419,7 +426,22 @@ fn write_sql(sql: &Emitter, out: &Path) -> std::io::Result<(usize, usize)> {
     for (r, rel) in p.rels.iter().enumerate() {
         match &rel.kind {
             RelKind::Source { .. } => {
-                for t in sql.source_tests(r) {
+                let mut source_tests = sql.source_tests(r);
+                if combine && let Some(combined) = sql.combined_source_test(r, &source_tests) {
+                    let (rows, others) = source_tests.into_iter().partition(|t| t.violated.is_some());
+                    source_tests = others;
+                    tests += 1;
+                    let list: String = rows.iter().map(|t: &SourceTest| format!("--   {}: {}\n", t.name, t.text)).collect();
+                    write(
+                        "tests",
+                        format!("source_{}__rows.sql", rel.name),
+                        format!(
+                            "-- assumed by the proofs: source {}:\n{list}-- passes if it returns 0 rows. Otherwise it returns the number of violations of each\n{combined};\n",
+                            rel.name
+                        ),
+                    )?;
+                }
+                for t in source_tests {
                     tests += 1;
                     write(
                         "tests",
