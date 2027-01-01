@@ -798,7 +798,8 @@ fn init_creates_a_project() {
     let (code, missing) = d.run(&["check", "p"]);
     assert!(code == 2 && missing.contains("no .sqpt files yet"), "{missing}");
     for text in [out, missing] {
-        let (_, example) = text.split_once("in p/sqls/raw/orders.sqpt:\n").expect(&text);
+        let file = Path::new("p").join("sqls").join("raw").join("orders.sqpt");
+        let (_, example) = text.split_once(&format!("in {}:\n", file.display())).expect(&text);
         d.write("p/sqls/raw/orders.sqpt", example.split("The quick start").next().unwrap());
         let (code, out) = d.run(&["check", "p"]);
         assert!(code == 0 && out.contains("1 proven"), "{out}");
