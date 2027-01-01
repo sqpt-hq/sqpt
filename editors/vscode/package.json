@@ -58,5 +58,5 @@
     "test": "node test/server.js && node test/run.js",
     "package": "npx --yes @vscode/vsce@4.1.1 package --allow-missing-repository --out sqpt.vsix"
   },
-  "dependencies": { "vscode-languageclient": "^9.0.1" }
+  "dependencies": { "vscode-languageclient": "^12.0.0" }
 }
