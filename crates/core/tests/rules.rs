@@ -340,16 +340,10 @@ fn implications() {
         (
             "select a.id, b.w, b.id as b_id from a left join b on a.k = b.id",
             "ensures b_id = 1 implies w is not null",
-            false,
+            true,
         ),
     ] {
-        // The last example is correct (w is not NULL in rows with a match), but cannot be proven yet
-        if q.contains("b_id") {
-            let (_, o) = last(&format!("model m grain id {c} as {q};"));
-            assert!(matches!(o, Outcome::Unproven(_)));
-        } else {
-            check(q, c, want);
-        }
+        check(q, c, want);
     }
 }
 
@@ -2547,4 +2541,136 @@ fn string_agg() {
         let e = resolve(&format!("{source} model m grain x as select {select} as x from p;")).expect_err(select);
         assert!(e.contains(want), "{select}: {e}");
     }
+}
+
+/// Where a column of the other table is not NULL, a LEFT JOIN found a match, so its ON is true
+#[test]
+fn matches_of_left_joins() {
+    let query = "select a.id as id, a.v, b.id as y, b.w from a left join b on a.id = b.id and a.v > 2";
+    for (contract, proven) in [
+        ("ensures y is not null implies y = id", true),
+        ("ensures y is null or y = id", true),
+        ("ensures y = id or y is null", true),
+        ("ensures y is not null implies w is not null", true),
+        ("ensures w is not null implies v > 2", true),
+        ("ensures w is null or v > 2", true),
+        ("ensures v is not null implies w is not null", false),
+        ("ensures id > 3 implies y = id", false),
+        ("ensures v is null or v > 2", false),
+    ] {
+        check(query, contract, proven);
+    }
+    let group = "select b.id, min(a.id) as first, max(a.v) as most from a left join b on a.id = b.id and a.v > 2 group by b.id";
+    check(group, "ensures id is not null implies most > 2", true);
+    check(group, "ensures most > 2", false);
+}
+
+/// The total contains what the `case` gives in the current row
+#[test]
+fn totals_of_a_case() {
+    let paid = "case when k = 1 then v else 0 end";
+    let query = format!("select id, v, k, {paid} as p, sum({paid}) over () as t from a where v is not null");
+    check(&query, "ensures t >= p", true);
+    check(&query, "ensures k = 1 implies t >= v", true);
+    check(&query, "ensures t >= v", false);
+}
+
+#[test]
+fn names_in_group_by_and_having() {
+    check("select k + 1 as n, sum(v) as s from a group by n", "grain n", true);
+    check(
+        "select sum(v) as s, k + 1 as n from a group by n having s > 3",
+        "ensures s > 3",
+        true,
+    );
+    // The column of the table comes first
+    check("select k % 2 as k, sum(v) as s from a group by k", "grain k", false);
+    let source = "source a from raw.a (id int not null, k int, v int) grain id; ";
+    for (query, want) in [
+        (
+            "select k, count(*) as n from a group by k, n",
+            "GROUP BY cannot use the result of an aggregate",
+        ),
+        ("select id, v + 1 as n from a where n > 1", "`n` is a name given in this SELECT"),
+        ("select id, v + 1 as n, n + 1 as m from a", "`n` is a name given in this SELECT"),
+    ] {
+        let e = resolve(&format!("{source}model m grain id as {query};")).expect_err(query);
+        assert!(e.contains(want), "{query}: {e}");
+    }
+}
+
+/// Errors say what to write instead
+#[test]
+fn hints() {
+    let source = "source orders from raw.a (id int not null, status text not null, amount decimal not null, day date not null) grain id; ";
+    let hints = |model: &str| {
+        let src = format!("{source}{model}");
+        let found = match sqpt_syntax::parse(0, &src) {
+            Err(e) => vec![e],
+            Ok(items) => sqpt_core::resolve(items).expect_err(model),
+        };
+        found
+            .iter()
+            .map(|d| format!("{} / {}", d.message, d.notes.join(" / ")))
+            .collect::<String>()
+    };
+    for (x, want) in [
+        ("countif(amount > 1)", "count(*) filter (where condition)"),
+        ("bool_or(amount > 1)", "max(condition)"),
+        ("to_char(day, 'YYYY')", "date_trunc('month', day)"),
+        ("amont", "did you mean `amount`?"),
+        ("roud(amount)", "did you mean `round`?"),
+        ("o.amount", "the tables here are `orders`"),
+        ("right(status, 1)", "there is no function `right`"),
+        ("cast(amount as varchar)", "write `text`"),
+        ("cast(status as integer)", "write `int`"),
+        ("day::text", "write `cast(value as date)`"),
+        ("status ~ 'a'", "write `like`"),
+        ("amount == 1", "Write `=`"),
+        ("\"status\"", "without quotes"),
+        ("day + interval '1 hour'", "can only have months or years"),
+        ("sum(amount)", "sum(amount) over ()"),
+    ] {
+        let found = hints(&format!("model m grain id as select id, {x} as x from orders;"));
+        assert!(found.contains(want), "{x}: {found}");
+    }
+    for (query, want) in [
+        ("select id from orders order by id limit 10", "qualify row_number()"),
+        ("select id from orders limit 10", "qualify row_number()"),
+        ("select id from ordres", "did you mean `orders`?"),
+        ("select id, from orders", "comma after the last column"),
+        ("select id as order from orders", "`order` is a reserved word"),
+        ("select id, count(*) as n from orders group by 1", "column 1 is `id`"),
+        ("select id from orders where sum(amount) > 1", "HAVING"),
+        ("select id, amount from orders group by id", "add it to GROUP BY"),
+        ("select id from (select id from orders) as x", "write `with totals"),
+    ] {
+        let found = hints(&format!("model m grain id as {query};"));
+        assert!(found.contains(want), "{query}: {found}");
+    }
+    for (contract, want) in [
+        ("unique", "write `grain order_id`"),
+        ("not null", "write the column first"),
+        ("id not null", "write `is not null`"),
+        ("references orders", "write the column first"),
+        ("id > 0, id < 9", "write `ensures` before each one"),
+        ("orders.id > 0", "without a table name: `id`"),
+        ("avg(id) > 0", "calculate them in a model"),
+    ] {
+        let found = hints(&format!("model m grain id ensures {contract} as select id from orders;"));
+        assert!(found.contains(want), "{contract}: {found}");
+    }
+}
+
+#[test]
+fn counting_with_case_is_no_gap() {
+    let gaps = |x: &str| {
+        prove(&compile(&format!("model m grain k as select k, {x} as x from a group by k;")))
+            .gaps
+            .len()
+    };
+    assert_eq!(gaps("count(case when v > 1 then 1 end)"), 0);
+    assert_eq!(gaps("sum(case when v > 1 then v end)"), 0);
+    assert_eq!(gaps("sum(case when v > 1 then v when v < 0 then 0 end)"), 1);
+    assert_eq!(gaps("sum(case when v > 1 then case when v > 2 then 1 end end)"), 1);
 }

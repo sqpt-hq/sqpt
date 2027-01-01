@@ -47,13 +47,35 @@ impl Paths<'_> {
 /// A note for a name that is not found, if it exists in other directories
 pub(super) fn elsewhere<'k>(name: &str, known: impl Iterator<Item = &'k String>, d: Diagnostic) -> Diagnostic {
     let last = |s: &str| s.rsplit('/').next().unwrap_or(s).to_string();
+    let known: Vec<_> = known.collect();
     let mut found: Vec<_> = known
-        .filter(|k| *k != name && last(k) == last(name))
+        .iter()
+        .filter(|k| **k != name && last(k) == last(name))
         .map(|k| format!("`{k}`"))
         .collect();
     found.sort();
     if found.is_empty() {
-        return d;
+        let (dir, _) = name.rsplit_once('/').unwrap_or_default();
+        let near = names_in(dir, known.iter().map(|k| k.as_str()));
+        return did_you_mean(&last(name), near, d);
     }
     d.note(format!("the same name exists in another directory: {}", found.join(", ")))
+}
+
+/// The last part of the names in this directory
+fn names_in<'k>(dir: &str, known: impl Iterator<Item = &'k str>) -> Vec<&'k str> {
+    known
+        .filter_map(|k| {
+            let (d, last) = k.rsplit_once('/').unwrap_or(("", k));
+            (d == dir).then_some(last)
+        })
+        .collect()
+}
+
+/// Suggests the most similar name
+pub(super) fn did_you_mean<'k>(name: &str, known: impl IntoIterator<Item = &'k str>, d: Diagnostic) -> Diagnostic {
+    match sqpt_syntax::nearest(name, known) {
+        Some(near) => d.note(format!("did you mean `{near}`?")),
+        None => d,
+    }
 }

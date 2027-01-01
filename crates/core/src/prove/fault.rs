@@ -61,6 +61,8 @@ pub enum Fault {
     ShiftFindsRow,
     /// Treats `rank()` like `row_number()`
     RankIsUnique,
+    /// Assumes that the ON of a LEFT JOIN is true in every row, also in those without a match
+    LeftAlwaysMatches,
     /// Assumes that a total is at least the value of each row, even with negative values
     TotalIgnoresSign,
     /// Assumes that `exists`, `in` and their negations keep all rows
@@ -192,6 +194,7 @@ impl Fault {
         Fault::FrameHasCurrentRow,
         Fault::ShiftFindsRow,
         Fault::RankIsUnique,
+        Fault::LeftAlwaysMatches,
         Fault::TotalIgnoresSign,
         Fault::ExistsKeepsRows,
         Fault::NotExistsMeansMatch,

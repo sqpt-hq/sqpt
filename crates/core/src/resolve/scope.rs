@@ -128,7 +128,13 @@ pub(super) fn has_agg(e: &ast::Expr) -> bool {
 
 pub(super) fn no_agg(e: &ast::Expr, place: &str) -> Result<()> {
     match find_agg(e) {
-        Some(s) => Err(Diagnostic::new(s, format!("aggregate functions cannot be used in {place}"))),
+        Some(s) => {
+            let d = Diagnostic::new(s, format!("aggregate functions cannot be used in {place}"));
+            Err(match place {
+                "WHERE" => d.note("to keep only some of the groups, write the condition in HAVING"),
+                _ => d,
+            })
+        }
         None => Ok(()),
     }
 }
@@ -146,6 +152,22 @@ pub(super) struct Scope<'a> {
     pub(super) unnamed: Option<usize>,
     /// Whether functions with `over` can be used
     pub(super) windows: bool,
+    /// The names that the SELECT gives its columns
+    pub(super) given: Given<'a>,
+}
+
+/// Names after `as` in a SELECT
+pub(super) enum Given<'a> {
+    /// They cannot be used here, which is worth an explanation
+    Later(Vec<&'a str>),
+    /// They stand for their calculation, unless a table has a column with the same name
+    Known(&'a [(String, Expr, Type)]),
+}
+
+impl Given<'_> {
+    pub(super) fn none() -> Self {
+        Given::Later(vec![])
+    }
 }
 
 /// An `exists` or `in` in a WHERE
@@ -423,6 +445,7 @@ impl<'a> Scope<'a> {
             either: vec![],
             unnamed: Some(own),
             windows: false,
+            given: Given::none(),
         };
         let place = |e: &Expr| {
             e.replace(&|x| {
@@ -722,11 +745,11 @@ impl<'a> Scope<'a> {
         let Some(f) = self.fns.defs.get(&key) else {
             let mut known: Vec<&str> = self.fns.defs.keys().map(String::as_str).collect();
             known.sort();
-            let known = BUILT_IN.into_iter().chain(known);
+            let known: Vec<_> = BUILT_IN.into_iter().chain(WINDOWS).chain(["string_agg"]).chain(known).collect();
             let e = Diagnostic::new(name.span, format!("there is no function `{}`", name.name));
             return Err(match scalar::instead(&name.name) {
                 Some(hint) => e.note(hint),
-                None => e.note(format!("available functions: {}", known.collect::<Vec<_>>().join(", "))),
+                None => did_you_mean(&name.name, known.iter().copied(), e).note(format!("available functions: {}", known.join(", "))),
             });
         };
         if args.len() != f.params.len() {
@@ -758,6 +781,7 @@ impl<'a> Scope<'a> {
             either: vec![],
             unnamed: None,
             windows: false,
+            given: Given::none(),
         };
         let (x, t) = inner.typed(&f.body)?;
         check_size(&x, span)?;
@@ -781,10 +805,36 @@ impl<'a> Scope<'a> {
             }
             [(i, j)] => (Expr::Col(i, j), Some(self.tables[i].1[j].ty)),
             [] => {
+                if table.is_none()
+                    && let Given::Known(all) = self.given
+                    && let Some((_, x, t)) = all.iter().find(|(n, ..)| *n == name.name)
+                {
+                    return Ok((x.clone(), Some(*t)));
+                }
                 if let Some(t) = table
                     && !self.tables.iter().any(|(a, _)| *a == t.name)
                 {
-                    return Err(Diagnostic::new(t.span, format!("table `{}` cannot be used here", t.name)));
+                    let d = Diagnostic::new(t.span, format!("table `{}` cannot be used here", t.name));
+                    let tables: Vec<_> = self.tables.iter().map(|(a, _)| format!("`{a}`")).collect();
+                    return Err(match &self.tables[..] {
+                        [] => d,
+                        // The columns of a result
+                        [(none, _)] if none.is_empty() => d.note(format!(
+                            "a contract is about the columns of the result, so write them without a table name: `{}`",
+                            name.name
+                        )),
+                        _ => d.note(format!("the tables here are {}", tables.join(", "))),
+                    });
+                }
+                if table.is_none()
+                    && let Given::Later(all) = &self.given
+                    && all.contains(&name.name.as_str())
+                {
+                    return Err(Diagnostic::new(
+                        name.span,
+                        format!("`{}` is a name given in this SELECT, so it cannot be used here", name.name),
+                    )
+                    .note("repeat its calculation here, or calculate it in a WITH and use it in the next SELECT"));
                 }
                 let known: Vec<_> = self
                     .tables
@@ -793,8 +843,8 @@ impl<'a> Scope<'a> {
                     .filter(|(i, (a, _))| table.map_or(self.unnamed.is_none_or(|t| t == *i), |t| t.name == *a))
                     .flat_map(|(_, (_, c))| c.iter().map(|c| c.name.as_str()))
                     .collect();
-                let mut d = Diagnostic::new(name.span, format!("there is no column `{}`", name.name))
-                    .note(format!("available columns: {}", known.join(", ")));
+                let d = Diagnostic::new(name.span, format!("there is no column `{}`", name.name));
+                let mut d = did_you_mean(&name.name, known.iter().copied(), d).note(format!("available columns: {}", known.join(", ")));
                 if table.is_none()
                     && self.unnamed.is_some()
                     && let Some((t, _)) = self.tables.iter().find(|(_, c)| c.iter().any(|c| c.name == name.name))

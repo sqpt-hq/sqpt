@@ -155,6 +155,7 @@ impl Builder<'_> {
             either: vec![],
             unnamed: None,
             windows: false,
+            given: Given::none(),
         };
         let (body, ty) = scope.typed(&f.body)?;
         check_size(&body, f.body.span)?;

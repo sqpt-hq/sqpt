@@ -589,7 +589,7 @@ These are written as in ordinary SQL, but sqpt treats them in a special way.
 
 ### Gaps in `case`
 
-If a `case` has no `else` and some rows may match none of its conditions, sqpt warns you even when there is no contract. The exit code does not change. Write `else null` if you want NULL. A `case` with a fallback such as `else 'other'` is not treated as having a gap.
+If a `case` has no `else` and some rows may match none of its conditions, sqpt warns you even when there is no contract. The exit code does not change. Write `else null` if you want NULL. A `case` with a fallback such as `else 'other'` is not treated as having a gap. There is also no warning if an aggregate contains a `case` with one condition, such as `count(case when status = 'paid' then 1 end)`, because this only chooses the rows to count.
 
 Example: `sqpt check examples/status`
 
@@ -815,9 +815,10 @@ ensures sum(visits) = sum(daily_visits.visits)
 as
 select date_trunc('month', day) as month, sum(visits) as visits
 from daily_visits
-group by date_trunc('month', day);
+group by month;
 ```
 
+- `group by` and `having` can use a name from the SELECT, such as `month`, or repeat the calculation. If a table has a column with the same name, they use that column
 - The units are `'year'`, `'quarter'`, `'month'` and `'week'`, and for a `timestamp` also `'day'`, `'hour'` and `'minute'`. Weeks start on Monday
 - The result has the same type as the input. A date stays a date, although DuckDB and PostgreSQL would return a timestamp
 - For a `timestamptz`, add `at time zone` first, because the start of a month depends on the time zone
@@ -1032,7 +1033,8 @@ group by customer_id;
 | `right join` | `left join`, with the two tables swapped |
 | `natural join`, joining with a comma | `join ... on`, or `join ... using` |
 | `group by 1`, `group by all` | The column names |
-| `order by`, `limit` in a query | Nothing. The rows of a model have no order |
+| `order by`, `limit` in a query | For the first 10 rows, `qualify row_number() over (order by amount desc) <= 10`. Otherwise nothing, because the rows of a model have no order |
+| `value::date` | `cast(value as date)` |
 | `first_value`, `last_value` | For the latest row, [`qualify`](#keeping-only-the-latest-row) |
 | `ntile`, `range between`, a named `window` | `rows between`, or no direct replacement |
 | `distinct on` | [`row_number()`](#keeping-only-the-latest-row) |

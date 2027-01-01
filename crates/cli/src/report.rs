@@ -108,6 +108,18 @@ fn grain_notes(p: &Program, r: RelId, declared: &[usize], e: &Explanation, wrong
             names(p, r, declared),
             unit_text(p, q, unit)
         ));
+        // `select date_trunc('month', day) as day ... group by day`
+        let keys = if let RowUnit::Keys(k) = unit { &k[..] } else { &[] };
+        for key in keys.iter().map(|k| &q.group_by[*k]) {
+            let Expr::Col(t, c) = key else { continue };
+            let name = &p.rels[q.tables[*t].rel].cols[*c].name;
+            if p.rels[r].cols.iter().zip(&q.items).any(|(o, e)| o.name == *name && e != key) {
+                notes.push(format!(
+                    "`{name}` in GROUP BY is the column `{}`, not the calculated column with the same name. Give that one another name",
+                    p.show(q, key)
+                ));
+            }
+        }
     }
     if !has_candidates && !e.key.is_empty() {
         let output = |k: &(usize, usize)| q.items.iter().position(|e| *e == Expr::Col(k.0, k.1));

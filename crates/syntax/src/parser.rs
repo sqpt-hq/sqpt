@@ -87,19 +87,33 @@ struct Parser<'a> {
     depth: usize,
 }
 
-fn unsupported(word: &str) -> Option<&'static str> {
+/// SQL that is not supported: what is wrong, and what to write instead
+fn unsupported(word: &str) -> Option<(&'static str, Option<&'static str>)> {
+    const TOP: &str =
+        "for the first 10 rows, write `qualify row_number() over (order by amount desc) <= 10`. Otherwise, sort where the result is shown";
     Some(match word {
-        "order" => "ORDER BY is not supported. The rows of a model have no order",
-        "limit" | "offset" => "LIMIT / OFFSET is not supported",
-        "right" => "RIGHT JOIN is not supported. Swap the two tables and use a LEFT JOIN",
-        "natural" => "NATURAL JOIN is not supported. Write the columns with USING",
-        "over" => "OVER can only follow an aggregate function, `row_number`, `rank`, `dense_rank`, `lag` or `lead`",
-        "window" => "WINDOW is not supported. Write the rows in each OVER",
-        "filter" => "FILTER can only follow an aggregate function",
-        "any" | "some" => "subqueries are not supported. Give it a name with WITH",
-        "lateral" => "LATERAL is not supported",
+        "order" => ("ORDER BY is not supported. The rows of a model have no order", Some(TOP)),
+        "limit" | "offset" => ("LIMIT / OFFSET is not supported. The rows of a model have no order", Some(TOP)),
+        "right" => ("RIGHT JOIN is not supported. Swap the two tables and use a LEFT JOIN", None),
+        "natural" => ("NATURAL JOIN is not supported. Write the columns with USING", None),
+        "over" => (
+            "OVER can only follow an aggregate function, `row_number`, `rank`, `dense_rank`, `lag` or `lead`",
+            None,
+        ),
+        "window" => ("WINDOW is not supported. Write the rows in each OVER", None),
+        "filter" => ("FILTER can only follow an aggregate function", None),
+        "any" | "some" => ("subqueries are not supported. Give it a name with WITH", None),
+        "lateral" => ("LATERAL is not supported", None),
         _ => return None,
     })
+}
+
+fn instead(span: Span, (message, note): (&str, Option<&str>)) -> Diagnostic {
+    let d = Diagnostic::new(span, message);
+    match note {
+        Some(n) => d.note(n),
+        None => d,
+    }
 }
 
 impl Parser<'_> {
@@ -144,7 +158,7 @@ impl Parser<'_> {
         let found = match &t.tok {
             Tok::Word(w) => {
                 if let Some(m) = unsupported(w) {
-                    return Err(Diagnostic::new(t.span, m));
+                    return Err(instead(t.span, m));
                 }
                 format!("`{w}`")
             }
@@ -333,10 +347,23 @@ impl Parser<'_> {
             "bool" => Type::Bool,
             "float" if float => Type::Float,
             o => {
-                return Err(Diagnostic::new(t.span, format!("type `{o}` is not supported")).note(format!(
-                    "the supported types are int / decimal / text / date / timestamp / timestamptz / bool{}",
-                    if float { " / float" } else { "" }
-                )));
+                let same = match o {
+                    "integer" | "bigint" | "smallint" | "tinyint" | "int64" | "int4" | "int8" | "hugeint" => Some("int"),
+                    "numeric" | "number" | "bignumeric" | "float" | "double" | "real" | "float64" | "float8" => Some("decimal"),
+                    "varchar" | "string" | "char" | "character" | "nvarchar" | "uuid" => Some("text"),
+                    "datetime" | "timestamp_ntz" => Some("timestamp"),
+                    "timestamp_tz" | "timestamp_ltz" => Some("timestamptz"),
+                    "boolean" => Some("bool"),
+                    _ => None,
+                };
+                let d = Diagnostic::new(t.span, format!("type `{o}` is not supported"));
+                return Err(match same {
+                    Some(same) => d.note(format!("write `{same}`")),
+                    None => d.note(format!(
+                        "the supported types are int / decimal / text / date / timestamp / timestamptz / bool{}",
+                        if float { " / float" } else { "" }
+                    )),
+                });
             }
         };
         if self.at_sym("(") {
@@ -522,6 +549,22 @@ impl Parser<'_> {
 
     /// `B`, `A implies B`, `column references table`, `column covers table` or `all table where condition`, without `tested` and the final position
     fn claim(&mut self) -> Result<Claim> {
+        if self.at("unique") || self.at("primary") {
+            return Err(Diagnostic::new(self.peek().span, "a contract cannot start with this word")
+                .note("to say that a column has no duplicates, write `grain order_id` before the other contracts"));
+        }
+        if self.at("references") || self.at("covers") {
+            return Err(Diagnostic::new(
+                self.peek().span,
+                "write the column first, such as `customer_id references customers`",
+            ));
+        }
+        if self.at("not") && *self.peek_at(1) == Tok::Word("null".into()) {
+            return Err(Diagnostic::new(
+                self.peek().span,
+                "write the column first, such as `customer_id is not null`",
+            ));
+        }
         let claim = |when, expr: Expr, references, all| Claim {
             when,
             span: expr.span,
@@ -553,6 +596,13 @@ impl Parser<'_> {
                 covers: true,
                 ..claim(None, e, Some(r), None)
             });
+        }
+        if self.at("not") {
+            return Err(Diagnostic::new(self.peek().span, "write `is not null` in a contract"));
+        }
+        if self.at_sym(",") {
+            return Err(Diagnostic::new(self.peek().span, "contracts are not separated by commas")
+                .note("write `ensures` before each one, or combine conditions with `and`"));
         }
         if !self.eat("implies") {
             return Ok(claim(None, e, None, None));
@@ -726,10 +776,16 @@ impl Parser<'_> {
         let start = self.expect("select")?;
         let distinct = self.eat("distinct");
         if distinct && self.at("on") {
-            return Err(Diagnostic::new(self.peek().span, "DISTINCT ON is not supported"));
+            return Err(Diagnostic::new(self.peek().span, "DISTINCT ON is not supported").note(
+                "to keep one row for each customer, write `qualify row_number() over (partition by customer_id order by day desc) = 1`",
+            ));
         }
         let mut items = vec![self.select_item()?];
-        while self.eat_sym(",") {
+        while self.at_sym(",") {
+            let comma = self.next().span;
+            if self.at("from") {
+                return Err(Diagnostic::new(comma, "there is a comma after the last column. Remove it"));
+            }
             items.push(self.select_item()?);
         }
         self.expect("from")?;
@@ -776,13 +832,26 @@ impl Parser<'_> {
             self.expect("by")?;
             loop {
                 if self.at("all") {
-                    return Err(Diagnostic::new(self.peek().span, "GROUP BY ALL is not supported"));
-                }
-                if matches!(self.peek().tok, Tok::Number(_)) {
                     return Err(Diagnostic::new(
                         self.peek().span,
-                        "GROUP BY with a position number is not supported. Write the column name",
+                        "GROUP BY ALL is not supported. Write the column names",
                     ));
+                }
+                if let Tok::Number(n) = &self.peek().tok {
+                    let d = Diagnostic::new(
+                        self.peek().span,
+                        "GROUP BY with a position number is not supported. Write the column name",
+                    );
+                    let item = n.parse::<usize>().ok().and_then(|n| items.get(n.checked_sub(1)?));
+                    let name = item.and_then(|i: &SelectItem| match &i.expr.kind {
+                        _ if i.alias.is_some() => i.alias.as_ref(),
+                        ExprKind::Column { name, .. } => Some(name),
+                        _ => None,
+                    });
+                    return Err(match name {
+                        Some(name) => d.note(format!("column {n} is `{}`", name.name)),
+                        None => d,
+                    });
                 }
                 group_by.push(self.expr()?);
                 if !self.eat_sym(",") {
@@ -817,7 +886,17 @@ impl Parser<'_> {
             ));
         }
         let expr = self.expr()?;
-        let alias = if self.eat("as") || matches!(&self.peek().tok, Tok::Word(w) if !RESERVED.contains(&w.as_str())) {
+        let named = self.eat("as");
+        if named
+            && let Tok::Word(w) = &self.peek().tok
+            && RESERVED.contains(&w.as_str())
+        {
+            return Err(Diagnostic::new(
+                self.peek().span,
+                format!("`{w}` is a reserved word, so it cannot be the name of a column"),
+            ));
+        }
+        let alias = if named || matches!(&self.peek().tok, Tok::Word(w) if !RESERVED.contains(&w.as_str())) {
             Some(self.ident("a column alias")?)
         } else {
             None
@@ -827,10 +906,10 @@ impl Parser<'_> {
 
     fn table_ref(&mut self) -> Result<TableRef> {
         if self.at_sym("(") {
-            return Err(Diagnostic::new(
-                self.peek().span,
-                "subqueries are not supported. Give it a name with WITH",
-            ));
+            return Err(
+                Diagnostic::new(self.peek().span, "subqueries are not supported. Give it a name with WITH")
+                    .note("write `with totals grain customer_id as (select ...) select ... from totals`"),
+            );
         }
         let name = self.path("the name of a source / model / CTE")?;
         if self.at_sym(".") {
@@ -992,7 +1071,7 @@ mod tests {
             ("select k from a where d = date '2025-02-29'", "date"),
             ("select extract(dow from d) as k from a", "does not support `dow`"),
             ("select 1e5 as k from a", "number"),
-            ("select k::int as k from a", "character"),
+            ("select k::int as k from a", "write `cast(value as date)`"),
             ("with recursive x as (select k from a) select k from x", "recursive"),
         ] {
             let m = err(q);
