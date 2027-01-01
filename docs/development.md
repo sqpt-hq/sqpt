@@ -33,6 +33,8 @@ cargo run --release -p sqpt-testing -- export 1000 | node crates/testing/postgre
 If you change the rules of the prover, run both the random tests and the fault tests.
 The fault tests first try the programs in `crates/testing/src/faults.txt`, which found the faults before. If you change how the random programs are made, or add a fault, they search again, which takes much longer. Update the file with `faults --save`.
 
+`random` also prints the number of the program with the slowest proof. `show <number> <seed>` prints that program.
+
 GitHub Actions runs the same tests for pull requests and `main` (`.github/workflows/ci.yml`). The random tests use fewer cases there, and a different seed for each run. They are skipped if only documents or the VS Code extension changed, and on `main` if the pull request already tested the same files (`.github/needs-random-tests.sh`). If one fails, use the seed shown in the log to reproduce it locally.
 
 The random tests found bugs in DuckDB itself. See [DuckDB bugs](duckdb-bugs.md).

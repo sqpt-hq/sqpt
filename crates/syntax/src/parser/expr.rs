@@ -97,6 +97,18 @@ impl Parser<'_> {
             }
             if self.eat("in") {
                 self.expect_sym("(")?;
+                if self.at("select") {
+                    let query = Box::new(self.subquery()?);
+                    let end = self.expect_sym(")")?;
+                    return Ok(Expr {
+                        span: l.span.to(end),
+                        kind: ExprKind::InQuery {
+                            expr: Box::new(l),
+                            query,
+                            negated,
+                        },
+                    });
+                }
                 let mut list = vec![self.expr()?];
                 while self.eat_sym(",") {
                     list.push(self.expr()?);
@@ -330,7 +342,10 @@ impl Parser<'_> {
             Tok::Sym("(") => {
                 self.next();
                 if self.at("select") || self.at("with") {
-                    return Err(Diagnostic::new(start, "subqueries are not supported. Give it a name with WITH"));
+                    return Err(
+                        Diagnostic::new(start, "subqueries are not supported here. Give it a name with WITH")
+                            .note("only `exists (select ...)` and `in (select ...)` can be used, in WHERE"),
+                    );
                 }
                 let mut e = self.expr()?;
                 let end = self.expect_sym(")")?;
@@ -350,8 +365,18 @@ impl Parser<'_> {
                     self.next();
                     self.case()?
                 }
+                "exists" => {
+                    self.next();
+                    self.expect_sym("(")?;
+                    let query = self.subquery()?;
+                    self.expect_sym(")")?;
+                    ExprKind::Exists(Box::new(query))
+                }
                 "select" => {
-                    return Err(Diagnostic::new(start, "subqueries are not supported. Give it a name with WITH"));
+                    return Err(
+                        Diagnostic::new(start, "subqueries are not supported here. Give it a name with WITH")
+                            .note("only `exists (select ...)` and `in (select ...)` can be used, in WHERE"),
+                    );
                 }
                 "date" if matches!(self.peek_at(1), Tok::Str(_)) => {
                     self.next();

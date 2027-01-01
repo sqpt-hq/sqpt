@@ -132,14 +132,7 @@ impl Pool {
                 checks.iter().for_each(|e| walk(e, &mut add));
             }
             if let Some(q) = rel.query() {
-                let on = q.tables.iter().filter_map(|t| t.on.as_ref());
-                q.items
-                    .iter()
-                    .chain(on)
-                    .chain(&q.where_)
-                    .chain(&q.group_by)
-                    .chain(&q.having)
-                    .for_each(|e| walk(e, &mut add));
+                q.exprs().for_each(|e| walk(e, &mut add));
             }
             for c in &rel.claims {
                 c.kind.conditions().iter().for_each(|e| walk(e, &mut add));

@@ -27,10 +27,42 @@ impl<'a> Prover<'a> {
         covers.filter(|(x, _)| *x == from).map(|(_, d)| d.clone()).min_by_key(Deps::len)
     }
 
+    /// Columns that a condition of the query compares `e` with, so they have all of its values that are left
+    fn matched_refs(&self, e: &Expr) -> Vec<(Column, Deps)> {
+        let mut conditions = self.row_conditions();
+        if self.fault == Fault::ReferenceThroughLeftJoin {
+            conditions.extend(self.q.tables.iter().filter_map(|t| t.on.as_ref()).flat_map(Expr::conjuncts));
+        }
+        let mut out = vec![];
+        for c in conditions {
+            let Expr::Bin(BinOp::Eq, a, b) = c else { continue };
+            for (x, y) in [(a, b), (b, a)] {
+                if **x == *e
+                    && self.exact(a, b)
+                    && let Expr::Col(t, c) = **y
+                {
+                    out.extend(self.column_refs(t, c));
+                }
+            }
+        }
+        out
+    }
+
     /// Whether every value of `e` except NULL is in the column `to`
     pub(super) fn refers(&self, e: &Expr, to: Column) -> Option<Deps> {
-        let all = |es: Vec<&Expr>| es.into_iter().try_fold(Deps::new(), |d, x| Some(&d | &self.refers(x, to)?));
-        match e {
+        self.refers_after(e, to, true)
+    }
+
+    /// If `filtered`, the conditions of the query can be used, because they removed the other rows
+    fn refers_after(&self, e: &Expr, to: Column, filtered: bool) -> Option<Deps> {
+        let all = |es: Vec<&Expr>| {
+            es.into_iter()
+                .try_fold(Deps::new(), |d, x| Some(&d | &self.refers_after(x, to, filtered)?))
+        };
+        let matched = if filtered { self.matched_refs(e) } else { vec![] };
+        let matched = matched.into_iter().filter_map(|(x, d)| Some(&d | &self.has_all(to, x)?));
+        let matched = matched.min_by_key(Deps::len);
+        let direct = match e {
             Expr::Null => Some(Deps::new()),
             Expr::Col(t, c) => {
                 let refs = self.column_refs(*t, *c).into_iter();
@@ -38,26 +70,35 @@ impl<'a> Prover<'a> {
             }
             Expr::Case(w, els) => all(w.iter().map(|(_, v)| v).chain(els.as_deref()).collect()),
             Expr::Coalesce(l) => all(l.iter().collect()),
-            Expr::Agg(AggFunc::Min | AggFunc::Max, _, Some(a)) => self.refers(a, to),
+            Expr::Agg(AggFunc::Min | AggFunc::Max, _, Some(a)) => self.refers_after(a, to, filtered),
             _ => None,
-        }
+        };
+        direct.or(matched)
     }
 
     pub(super) fn refs(&self, i: usize) -> Vec<(Column, Deps)> {
-        match &self.q.items[i] {
+        let e = &self.q.items[i];
+        let mut v = match e {
             Expr::Col(t, c) => self.column_refs(*t, *c),
             _ => vec![],
-        }
+        };
+        v.extend(self.matched_refs(e));
+        v
     }
 
     /// Only a column of the first table in FROM, if no row of that table is lost
     pub(super) fn covers(&self, i: usize) -> Vec<(Column, Deps)> {
         let q = self.q;
         let Expr::Col(0, c) = q.items[i] else { return vec![] };
-        if (q.where_.is_some() || q.having.is_some()) && self.fault != Fault::ReferenceIgnoresFilter {
+        if (q.where_.is_some() || q.having.is_some() || q.qualify.is_some()) && self.fault != Fault::ReferenceIgnoresFilter {
+            return vec![];
+        }
+        let tests = q.tables.iter().filter(|_| self.fault != Fault::ExistsKeepsRows);
+        if tests.clone().any(|t| t.join == Some(JoinKind::NotExists)) {
             return vec![];
         }
         let inner = (1..q.tables.len()).filter(|t| !self.is_left(*t));
+        let inner = inner.filter(|t| !q.tables[*t].is_test() || self.fault != Fault::ExistsKeepsRows);
         let Some(deps) = inner.map(|t| self.always_matched(t)).try_fold(Deps::new(), |d, x| Some(&d | &x?)) else {
             return vec![];
         };
@@ -99,8 +140,22 @@ impl<'a> Prover<'a> {
         if q.having.is_some() {
             why.push("HAVING can remove groups".into());
         }
+        if q.qualify.is_some() {
+            why.push(format!("QUALIFY can remove rows of {head}"));
+        }
+        for t in (1..q.tables.len()).filter(|t| q.tables[*t].join == Some(JoinKind::NotExists)) {
+            why.push(format!(
+                "the `not exists` or `not in` with {} can remove rows of {head}",
+                self.label(t)
+            ));
+        }
         for t in (1..q.tables.len()).filter(|t| !self.is_left(*t) && self.always_matched(*t).is_none()) {
-            why.push(format!("the INNER / CROSS JOIN with {} can remove rows of {head}", self.label(t)));
+            let kind = if q.tables[t].is_test() {
+                "`exists` or `in`"
+            } else {
+                "INNER / CROSS JOIN"
+            };
+            why.push(format!("the {kind} with {} can remove rows of {head}", self.label(t)));
             why.extend(self.reference_hint(t));
         }
         if why.is_empty() {
@@ -134,7 +189,9 @@ impl<'a> Prover<'a> {
     /// Whether every value of the compared column except NULL has a match in table `t`
     fn linked(&self, t: usize) -> Option<((usize, usize), Deps)> {
         let (from, c) = self.link(t)?;
-        let d = self.refers(&Expr::Col(from.0, from.1), (self.q.tables[t].rel, c))?;
+        let (from_column, to) = (Expr::Col(from.0, from.1), (self.q.tables[t].rel, c));
+        // The join itself must not be used to prove that it finds a match
+        let d = self.refers_after(&from_column, to, self.fault == Fault::ReferenceUsesJoin)?;
         Some((from, d))
     }
 
@@ -157,7 +214,7 @@ impl<'a> Prover<'a> {
         let mut q = self.q.clone();
         let mut deps = Deps::new();
         for t in 1..q.tables.len() {
-            if self.is_left(t)
+            if q.tables[t].join == Some(JoinKind::Left)
                 && let Some(((s, c), d)) = self.linked(t)
             {
                 // Rows removed by the conditions of the query do not matter here
@@ -203,8 +260,13 @@ impl<'a> Prover<'a> {
         if self.linked(t).is_some() {
             return Some(format!("`{from}.{column}` can be NULL, and rows with NULL have no match"));
         }
+        let otherwise = if self.q.tables[t].is_test() {
+            ""
+        } else {
+            ". Otherwise, use a LEFT JOIN"
+        };
         Some(format!(
-            "if every `{from}.{column}` is in `{to}`, declare it with `references {to} ({key})`. Otherwise, use a LEFT JOIN"
+            "if every `{from}.{column}` is in `{to}`, declare it with `references {to} ({key})`{otherwise}"
         ))
     }
 }

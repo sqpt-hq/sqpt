@@ -38,6 +38,46 @@ pub(super) fn strict(e: &Expr) -> HashSet<Expr> {
     s
 }
 
+/// A `not in` that is never true if there is a NULL, and there can be one
+#[derive(Debug, Clone)]
+pub struct BadNotIn {
+    pub rel: RelId,
+    /// Which table of the query it reads
+    pub table: usize,
+    /// Whether the left side can be NULL, and whether the values it is compared with can
+    pub value: bool,
+    pub of: bool,
+}
+
+/// The output has `not exists` instead of `not in`, which is the same only without NULL
+pub(super) fn find_not_in(cx: Context, id: RelId, q: &Query) -> Vec<BadNotIn> {
+    let mut out = vec![];
+    for (table, t) in q.tables.iter().enumerate() {
+        let Some(n) = &t.not_in else { continue };
+        // Every pair of a row that the rest of the WHERE keeps and a row that passes the filter in the `not in`
+        let mut pairs = Query {
+            distinct: false,
+            items: vec![],
+            group_by: vec![],
+            having: None,
+            qualify: None,
+            ..q.clone()
+        };
+        pairs.tables[table] = Table {
+            join: Some(JoinKind::Exists),
+            on: n.filter.clone(),
+            not_in: None,
+            ..t.clone()
+        };
+        let p = Prover::new(cx, &pairs);
+        let (value, of) = (p.non_null(&n.value).is_none(), p.non_null(&n.of).is_none());
+        if value || of {
+            out.push(BadNotIn { rel: id, table, value, of });
+        }
+    }
+    out
+}
+
 /// The parts of `a and b and c`, or of `a or b or c`
 fn parts<'e>(op: BinOp, e: &'e Expr, out: &mut Vec<&'e Expr>) {
     match e {
@@ -90,11 +130,16 @@ impl Prover<'_> {
 impl Prover<'_> {
     /// 4.2: whether it cannot be NULL
     pub(super) fn non_null(&self, e: &Expr) -> Option<Deps> {
-        match self.not_null.get(e) {
+        if let Some(d) = self.found.non_null.borrow().get(e) {
+            return d.clone();
+        }
+        let d = match self.not_null.get(e) {
             Some(d) if d.is_empty() => Some(d.clone()),
             // A `tested` contract may say it, but a reason that needs no test is better
             d => better(self.never_null(e), d.cloned()),
-        }
+        };
+        self.found.non_null.borrow_mut().insert(e.clone(), d.clone());
+        d
     }
 
     /// The same, from how the value is calculated

@@ -334,3 +334,36 @@ fn digits_are_declared_only_in_sources() {
     let e = error("source a from t (d text) grain unknown; model m grain x as select cast(d as decimal(12, 2)) as x from a;");
     assert!(e.contains("not supported here"), "{e}");
 }
+
+#[test]
+fn qualify_needs_a_subquery_in_some_dialects() {
+    let model = "model m grain k as select distinct k, d as row_number from a qualify row_number() over (partition by k order by id) = 1;";
+    for name in ["duckdb", "snowflake"] {
+        let sql = view(name, model);
+        assert!(
+            sql.ends_with("qualify row_number() over (partition by a.k order by a.id nulls last) = 1;\n"),
+            "{sql}"
+        );
+    }
+    for name in ["postgres", "bigquery"] {
+        let sql = view(name, model);
+        // A name that no column has
+        assert!(sql.contains("order by a.id nulls last) as row_number_\n"), "{sql}");
+        assert!(sql.contains("as\nselect distinct\n  k,\n  row_number\nfrom (\n  select\n"), "{sql}");
+        assert!(sql.ends_with(") as numbered\nwhere row_number_ = 1;\n"), "{sql}");
+    }
+}
+
+#[test]
+fn exists_and_in_become_exists() {
+    let sql = view(
+        "postgres",
+        "model m grain id as select id from a
+        where (k = 1 or k = 2) and id in (select x.k from a x) and not exists (select * from a y where y.k = a.id) and d > 0;",
+    );
+    let want = "where (a.k = 1 or a.k = 2) and a.d > 0
+  and exists (select 1 from Raw.T as x where a.id = x.k)
+  and not exists (select 1 from Raw.T as y where y.k = a.id);
+";
+    assert!(sql.ends_with(want), "{sql}");
+}

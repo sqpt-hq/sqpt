@@ -3,7 +3,7 @@
 use crate::render;
 use sqpt_core::dialect::{self, Dialect};
 use sqpt_core::ir::*;
-use sqpt_core::prove::{BadCast, Explanation, Fix, Outcome, Proof, Unit as RowUnit, explain, grain_candidates, prove_for};
+use sqpt_core::prove::{BadCast, BadNotIn, Explanation, Fix, Outcome, Proof, Unit as RowUnit, explain, grain_candidates, prove_for};
 use sqpt_core::search::{Counterexample, counterexample};
 use sqpt_syntax::{Diagnostic, SourceFile, Span};
 
@@ -15,11 +15,13 @@ pub struct Summary {
     pub unproven: usize,
     /// `cast`s that could fail
     pub casts: usize,
+    /// `not in` that a NULL could make useless
+    pub not_in: usize,
 }
 
 impl Summary {
     pub fn failed(&self) -> bool {
-        self.unproven + self.casts > 0
+        self.unproven + self.casts + self.not_in > 0
     }
 }
 
@@ -290,6 +292,7 @@ pub fn compare(p: &Program, dialects: &[&'static dyn Dialect], schema: Option<&s
                 details.push(found.render(files));
             }
         }
+        unproven |= units.iter().any(|u| !u.proof.not_in.is_empty());
         failed |= !errors.is_empty();
         rows.push(vec![
             d.name().to_string(),
@@ -338,6 +341,7 @@ pub fn print(units: &[Unit], d: &dyn Dialect, files: &[SourceFile], list: bool) 
     let list = list || units.iter().any(|u| u.proof.outcomes.iter().flatten().any(is_unproven));
     for u in units {
         s.casts += u.proof.casts.len();
+        s.not_in += u.proof.not_in.len();
         print_claims(u.program, &u.proof, &mut s, list);
     }
     if list {
@@ -411,6 +415,7 @@ pub fn findings(p: &Program, proof: &Proof, exact: &Proof, d: &dyn Dialect) -> V
         }
     }
     out.extend(proof.casts.iter().map(|c| bad_cast(p, c)));
+    out.extend(proof.not_in.iter().map(|n| bad_not_in(p, n)));
     for gap in &proof.gaps {
         let place = match gap.column {
             Some(c) => format!("column `{}` of ", p.rels[gap.rel].cols[c].name),
@@ -433,9 +438,10 @@ pub fn findings(p: &Program, proof: &Proof, exact: &Proof, d: &dyn Dialect) -> V
         let mut d = Diagnostic::new(
             p.rels[tie.rel].span,
             format!(
-                "the order of column `{1}` in `{0}` can have ties, so it is not fixed which row comes first",
+                "the order of {} in `{}` can have ties, so it is not fixed which row comes first",
+                tie.column
+                    .map_or("QUALIFY".into(), |c| format!("column `{}`", p.rels[tie.rel].cols[c].name)),
                 full_name(p, tie.rel),
-                p.rels[tie.rel].cols[tie.column].name
             ),
         );
         d.notes
@@ -453,6 +459,43 @@ pub fn findings(p: &Program, proof: &Proof, exact: &Proof, d: &dyn Dialect) -> V
         out.push(Finding::new("warning", d));
     }
     out
+}
+
+fn bad_not_in(p: &Program, n: &BadNotIn) -> Finding {
+    let q = p.rels[n.rel].query().expect("`in` is in a SELECT");
+    let t = &q.tables[n.table];
+    let x = t.not_in.as_ref().expect("a `not in`");
+    let mut d = Diagnostic::new(
+        x.span,
+        format!(
+            "cannot prove that no NULL is involved in this `not in` in `{}`",
+            full_name(p, n.rel)
+        ),
+    );
+    if n.of {
+        let of = p.show(q, &x.of);
+        d.notes
+            .push(format!("reason: `{of}` can be NULL, and with one NULL, `not in` removes all rows"));
+        d.notes
+            .push(format!("to leave out NULL, add `{of} is not null` to the WHERE inside `not in`"));
+    }
+    if n.value {
+        let value = p.show(q, &x.value);
+        d.notes
+            .push(format!("reason: `{value}` can be NULL, and `not in` removes those rows"));
+        d.notes
+            .push(format!("to remove them on purpose, add `{value} is not null` to the WHERE"));
+    }
+    d.notes.push(format!(
+        "to keep the rows without a match, write `not exists (select 1 from {} where {})`",
+        if p.rels[t.rel].short_name() == t.alias {
+            p.rels[t.rel].name.clone()
+        } else {
+            format!("{} {}", p.rels[t.rel].name, t.alias)
+        },
+        t.on.as_ref().map_or(String::new(), |on| p.show(q, on))
+    ));
+    Finding::new("unproven", d)
 }
 
 fn bad_cast(p: &Program, c: &BadCast) -> Finding {

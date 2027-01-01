@@ -94,9 +94,9 @@ fn unsupported(word: &str) -> Option<&'static str> {
         "limit" | "offset" => "LIMIT / OFFSET is not supported",
         "right" | "full" => "RIGHT / FULL JOIN is not supported",
         "natural" => "NATURAL JOIN is not supported. Write the columns with USING",
-        "over" | "window" | "qualify" => "the only supported window function is `row_number() over (...)`",
+        "over" | "window" => "the only supported window function is `row_number() over (...)`",
         "filter" => "FILTER can only follow an aggregate function",
-        "exists" | "any" | "some" => "subqueries are not supported. Give it a name with WITH",
+        "any" | "some" => "subqueries are not supported. Give it a name with WITH",
         "lateral" => "LATERAL is not supported",
         _ => return None,
     })
@@ -767,6 +767,7 @@ impl Parser<'_> {
             }
         }
         let having = if self.eat("having") { Some(self.expr()?) } else { None };
+        let qualify = if self.eat("qualify") { Some(self.expr()?) } else { None };
         let span = start.to(self.prev_span());
         if !self.at_sym(")") && !self.at_sym(";") && !self.at("union") {
             return self.unexpected("the rest of the SELECT or its end (`;` or `)`)");
@@ -779,6 +780,7 @@ impl Parser<'_> {
             where_,
             group_by,
             having,
+            qualify,
             span,
         })
     }
@@ -830,6 +832,33 @@ impl Parser<'_> {
         Ok(TableRef { name, alias })
     }
 
+    /// The rest of `(select ...)` in an `exists` or `in`, after the opening parenthesis
+    fn subquery(&mut self) -> Result<Subquery> {
+        const NOTE: &str = "move the rest into a WITH, and read that here";
+        self.expect("select")?;
+        // Repeated rows make no difference
+        self.eat("distinct");
+        let item = if self.eat_sym("*") { None } else { Some(self.expr()?) };
+        if self.at_sym(",") {
+            return Err(Diagnostic::new(
+                self.peek().span,
+                "a SELECT in `exists` or `in` has only one column",
+            ));
+        }
+        self.expect("from")?;
+        let table = self.table_ref()?;
+        let where_ = if self.eat("where") { Some(self.expr()?) } else { None };
+        if !self.at_sym(")") {
+            return match &self.peek().tok {
+                Tok::Word(_) | Tok::Sym(",") => {
+                    Err(Diagnostic::new(self.peek().span, "a SELECT in `exists` or `in` can only have one table and a WHERE").note(NOTE))
+                }
+                _ => self.unexpected("`where` or `)`"),
+            };
+        }
+        Ok(Subquery { item, table, where_ })
+    }
+
     // Precedence: or < and < not < comparison < + - < * / < unary minus
 }
 
@@ -877,8 +906,13 @@ mod tests {
             ("select id from a cross join b using (id)", "expected"),
             ("select id from a, b", "comma"),
             ("select id from (select id from a) x", "subqueries"),
-            ("select id from a where id in (select id from b)", "subqueries"),
-            ("select id from a where exists (select id from b)", "subqueries"),
+            ("select id from a where id = (select id from b)", "subqueries"),
+            ("select id from a where id in (select id, k from b)", "one column"),
+            ("select id from a where id in (select id from b join c on b.id = c.id)", "one table"),
+            ("select id from a where exists (select 1 from b group by k)", "one table"),
+            ("select id from a where exists (select 1 from b union select 1 from c)", "one table"),
+            ("select id from a where exists (1)", "expected `select`"),
+            ("select id from a where exists id", "expected `(`"),
             ("select sum(id) over (partition by id) as s from a", "window function"),
             ("select abs(id) filter (where id > 1) as s from a", "FILTER"),
             ("select sum(id) filter (id > 1) as s from a", "expected `where`"),

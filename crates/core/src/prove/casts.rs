@@ -211,8 +211,10 @@ pub(super) fn find(cx: Context, id: RelId, q: &Query, inner: Option<&Query>) -> 
         let mut before = q.clone();
         if cx.fault != Fault::CastAssumesFilter {
             before.where_ = None;
+            // They are in the same WHERE, and the database chooses the order
+            before.tables.retain(|t| !t.is_test());
         }
-        (before.having, before.group_by) = (None, vec![]);
+        (before.having, before.group_by, before.qualify) = (None, vec![], None);
         add(look(&before, e), None);
     }
     let either = |e: &Expr, having: bool| {
@@ -220,6 +222,10 @@ pub(super) fn find(cx: Context, id: RelId, q: &Query, inner: Option<&Query>) -> 
             let mut q = q.clone();
             if !having {
                 q.having = None;
+            }
+            // The database can calculate the columns before it removes rows
+            if cx.fault != Fault::CastAssumesFilter {
+                q.qualify = None;
             }
             look(&q, e)
         };
@@ -229,7 +235,7 @@ pub(super) fn find(cx: Context, id: RelId, q: &Query, inner: Option<&Query>) -> 
         }
         found
     };
-    for e in q.group_by.iter().chain(&q.having).filter(has) {
+    for e in q.group_by.iter().chain(&q.having).chain(&q.qualify).filter(has) {
         add(either(e, false), None);
     }
     for (i, e) in q.items.iter().enumerate().filter(|(_, e)| has(e)) {

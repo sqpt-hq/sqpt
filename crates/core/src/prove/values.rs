@@ -266,7 +266,11 @@ pub(super) fn find_gaps(cx: Context, id: RelId, q: &Query) -> Vec<Gap> {
         }));
     };
     q.items.iter().enumerate().for_each(|(i, e)| look(&after, e, Some(i)));
-    q.group_by.iter().chain(&q.having).for_each(|e| look(&after, e, None));
+    q.group_by
+        .iter()
+        .chain(&q.having)
+        .chain(&q.qualify)
+        .for_each(|e| look(&after, e, None));
     q.tables
         .iter()
         .filter_map(|t| t.on.as_ref())

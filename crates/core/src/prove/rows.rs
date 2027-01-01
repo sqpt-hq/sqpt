@@ -137,6 +137,22 @@ pub(super) fn cases(branch: &Expr) -> Vec<Case> {
 }
 
 impl<'a> Prover<'a> {
+    /// Every assumption goes through this, before the facts that follow from it are stored
+    fn learn(&mut self, e: Expr, is_true: bool, deps: &Deps) {
+        self.found = Found::default();
+        self.truths.push((e, is_true, deps.clone()));
+    }
+
+    /// `truth`, while `choosing`
+    fn truth_to_choose(&mut self, e: &Expr) -> Truth {
+        let found = std::mem::take(&mut self.found);
+        self.choosing = true;
+        let truth = self.truth(e);
+        self.choosing = false;
+        self.found = found;
+        truth
+    }
+
     fn know_not_null(&mut self, x: Expr, deps: &Deps) {
         let d = better(self.not_null.remove(&x), Some(deps.clone())).unwrap();
         self.not_null.insert(x, d);
@@ -165,7 +181,7 @@ impl<'a> Prover<'a> {
             Expr::Not(x) => return self.assume_false(x, deps),
             _ => {}
         }
-        self.truths.push((e.clone(), true, deps.clone()));
+        self.learn(e.clone(), true, deps);
         for x in non_null_if_true(e) {
             self.know_not_null(x, deps);
         }
@@ -220,7 +236,7 @@ impl<'a> Prover<'a> {
     /// `e` is false (not NULL)
     pub(super) fn assume_false(&mut self, e: &Expr, deps: &Deps) {
         let e = &canonical(e);
-        self.truths.push((e.clone(), false, deps.clone()));
+        self.learn(e.clone(), false, deps);
         match e {
             Expr::Not(x) => self.assume(x, deps),
             Expr::Bin(BinOp::Or, a, b) => {
@@ -241,7 +257,7 @@ impl<'a> Prover<'a> {
 
     /// `e` is not true (false or NULL)
     pub(super) fn assume_not_true(&mut self, e: &Expr, deps: &Deps) {
-        self.truths.push((canonical(e), false, deps.clone()));
+        self.learn(canonical(e), false, deps);
         if self.fault == Fault::CoverageIgnoresNull
             && let Some((x, _)) = values::listed(e)
         {
@@ -279,9 +295,7 @@ impl<'a> Prover<'a> {
         for (e, _, deps) in ors {
             let Expr::Bin(BinOp::Or, a, b) = &e else { continue };
             for (a, b) in [(a, b), (b, a)] {
-                self.choosing = true;
-                let truth = self.truth(a);
-                self.choosing = false;
+                let truth = self.truth_to_choose(a);
                 if !truth.t && !self.truths.iter().any(|(x, is, _)| *is && x == &**b) {
                     self.assume(b, &(&deps | &truth.deps));
                 }
@@ -309,9 +323,7 @@ impl<'a> Prover<'a> {
                 if self.choosing {
                     continue;
                 }
-                self.choosing = true;
-                let truth = self.truth(&here(a));
-                self.choosing = false;
+                let truth = self.truth_to_choose(&here(a));
                 if !truth.certain() {
                     continue;
                 }
@@ -405,6 +417,15 @@ impl<'a> Prover<'a> {
     /// The possible values of a condition. Allows more values if they are not known
     pub(super) fn truth(&self, e: &Expr) -> Truth {
         let e = &canonical(e);
+        if let Some(t) = self.found.truth.borrow().get(e) {
+            return t.clone();
+        }
+        let t = self.find_truth(e);
+        self.found.truth.borrow_mut().insert(e.clone(), t.clone());
+        t
+    }
+
+    fn find_truth(&self, e: &Expr) -> Truth {
         let any = |op: BinOp, x: &Expr, l: &[Expr]| {
             l.iter()
                 .map(|i| self.truth(&compare(op, x, i)).not())

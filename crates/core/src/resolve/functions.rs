@@ -152,6 +152,7 @@ impl Builder<'_> {
             fns: &self.fns,
             args: None,
             merged: vec![],
+            unnamed: None,
         };
         let (body, ty) = scope.typed(&f.body)?;
         check_size(&body, f.body.span)?;
@@ -203,10 +204,12 @@ impl Builder<'_> {
                 span,
                 join: None,
                 on: None,
+                not_in: None,
             }],
             where_: None,
             group_by: vec![],
             having: None,
+            qualify: None,
         };
         let output = Rel {
             name: key.into(),
@@ -214,7 +217,7 @@ impl Builder<'_> {
             cols,
             kind: RelKind::Model {
                 ctes: vec![],
-                body: Body::Select(query),
+                body: Body::Select(Box::new(query)),
                 materialized: false,
                 explicit: false,
             },

@@ -27,6 +27,7 @@ impl Builder<'_> {
                     fns: &self.fns,
                     args: None,
                     merged: vec![],
+                    unnamed: None,
                 };
                 let cond = scope.boolean(&cl.expr, "`where`")?.0;
                 no_strict_cast(&cond, cl.expr.span, "a contract")?;
@@ -74,6 +75,7 @@ impl Builder<'_> {
                         fns: &self.fns,
                         args: None,
                         merged: vec![],
+                        unnamed: None,
                     };
                     let when = scope.boolean(a, "the left side of `implies`")?.0;
                     no_strict_cast(&when, a.span, "a contract")?;
@@ -111,6 +113,10 @@ impl Builder<'_> {
             if q.having.is_some() {
                 return Err(Diagnostic::new(c.span, "`all` cannot be used with HAVING, which removes groups")
                     .note("group in a WITH that has this contract, and filter in the next SELECT"));
+            }
+            if q.qualify.is_some() {
+                return Err(Diagnostic::new(c.span, "`all` cannot be used with QUALIFY, which removes rows")
+                    .note("write the contract on a WITH that reads the table, and use QUALIFY in the next SELECT"));
             }
         }
         Ok(())
@@ -156,6 +162,7 @@ impl Builder<'_> {
             fns: &self.fns,
             args: None,
             merged: vec![],
+            unnamed: None,
         };
         let (x, _) = scope.boolean(e, "a contract")?;
         no_strict_cast(&x, e.span, "a contract")?;

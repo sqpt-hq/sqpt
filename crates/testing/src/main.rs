@@ -36,10 +36,15 @@ fn main() -> ExitCode {
     let num = |i: usize, d: u64| args.get(i).map_or(d, |s| s.parse().expect("expected a number"));
     let ok = match args.first().map(String::as_str) {
         Some("random") => random(num(1, 10_000), num(2, 1)),
+        // Prints one program of `random`, by its number and the seed
+        Some("show") => {
+            println!("{}", case(num(2, 1).wrapping_mul(1_000_000_007).wrapping_add(num(1, 1) - 1)).0);
+            true
+        }
         Some("faults") => faults(args.get(1).is_some_and(|a| a == "--save")),
         Some("export") => export::postgres(num(1, 1_000), num(2, 1)),
         _ => {
-            eprintln!("usage: random [count] [seed] | faults [--save] | export [count] [seed]");
+            eprintln!("usage: random [count] [seed] | show [program] [seed] | faults [--save] | export [count] [seed]");
             false
         }
     };
@@ -116,13 +121,7 @@ fn poisoned(p: &Program, proof: &Proof) -> Vec<(RelId, Program)> {
         let reported = |s: &Span| proof.casts.iter().any(|c| c.rel == r && c.span == *s);
         let mut q = q.clone();
         let n = Cell::new(0);
-        let on = q.tables.iter_mut().filter_map(|t| t.on.as_mut());
-        for e in on
-            .chain(&mut q.items)
-            .chain(&mut q.where_)
-            .chain(&mut q.group_by)
-            .chain(&mut q.having)
-        {
+        for e in q.exprs_mut() {
             *e = poison(e, &reported, &n);
         }
         if n.get() > 0 {
@@ -201,14 +200,15 @@ fn apply_fixes(p: &Program, r: RelId, e: &Explanation) -> Option<Program> {
                 let mut from = query.tables[t].clone();
                 (from.join, from.on) = (None, None);
                 rel.kind = RelKind::Cte {
-                    body: Body::Select(Query {
+                    body: Body::Select(Box::new(Query {
                         distinct: false,
                         items: keys.iter().map(col).chain(others.iter().map(max)).collect(),
                         tables: vec![from],
                         where_: filters.iter().map(here).reduce(and),
                         group_by: keys.iter().map(col).collect(),
                         having: None,
-                    }),
+                        qualify: None,
+                    })),
                 };
                 let table = &mut query.tables[t];
                 table.rel = p2.rels.len();
@@ -229,13 +229,7 @@ fn apply_fixes(p: &Program, r: RelId, e: &Explanation) -> Option<Program> {
 
 /// Redirects column references. None if a column cannot be redirected
 fn map(q: &mut Query, f: &dyn Fn(usize, usize) -> Option<(usize, usize)>) -> Option<()> {
-    let on = q.tables.iter_mut().filter_map(|t| t.on.as_mut());
-    for e in on
-        .chain(&mut q.items)
-        .chain(&mut q.where_)
-        .chain(&mut q.group_by)
-        .chain(&mut q.having)
-    {
+    for e in q.exprs_mut() {
         if e.columns().into_iter().any(|(t, c)| f(t, c).is_none()) {
             return None;
         }
@@ -315,7 +309,7 @@ fn check_stable(p: &Program, db: &Db, proof: &Proof) -> Result<u64, RelId> {
         .rels
         .iter()
         .filter_map(Rel::query)
-        .any(|q| q.items.iter().any(|e| matches!(e, Expr::RowNumber { .. })))
+        .any(|q| q.qualify.is_some() || q.items.iter().any(|e| matches!(e, Expr::RowNumber { .. })))
     {
         return Ok(0);
     }
@@ -351,12 +345,17 @@ fn tested_hold(p: &Program, db: &Db) -> bool {
     })
 }
 
+/// Whether the output SQL means the same as the program. The evaluator follows the meaning of `not in`, but the output has `not exists`,
+/// so for a `not in` this is only the case if sqpt has proven that no NULL is involved
+fn comparable(p: &Program, proof: &Proof, db: &Db) -> bool {
+    let mut tables = p.rels.iter().filter_map(Rel::query).flat_map(|q| &q.tables);
+    !tables.any(|t| t.not_in.is_some()) || (proof.not_in.is_empty() && tested_hold(p, db))
+}
+
 fn describe(text: &str, p: &Program, db: &Db, r: RelId, n: usize) -> String {
-    let mut s = format!(
-        "{text}\nviolated contract: {}: {}\n",
-        p.rels[r].name,
-        p.claim_text(r, &p.rels[r].claims[n])
-    );
+    // One SELECT in a union has no contracts
+    let claim = p.rels[r].claims.get(n).map_or(String::new(), |c| p.claim_text(r, c));
+    let mut s = format!("{text}\nviolated contract: {}: {claim}\n", p.rels[r].name);
     for (i, rel) in p.rels.iter().enumerate() {
         s += &format!(
             "{}: {:?}\n",
@@ -393,7 +392,7 @@ fn random(count: u64, seed: u64) -> bool {
     // Row numbers reported without ties, those warned about, and tables calculated again in another row order
     let (unique, tied, repeated) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
     let (safe_casts, bad_casts) = (AtomicU64::new(0), AtomicU64::new(0));
-    let slowest = AtomicU64::new(0);
+    let slowest = Mutex::new((Duration::ZERO, 0));
     let failures = Mutex::new(vec![]);
     parallel(|| {
         let mut duck = duck::Duck::new(true);
@@ -415,7 +414,10 @@ fn random(count: u64, seed: u64) -> bool {
             let start = Instant::now();
             let exact = prove(&p);
             let time = start.elapsed();
-            slowest.fetch_max(time.as_millis() as u64, Relaxed);
+            {
+                let mut slowest = slowest.lock().unwrap();
+                *slowest = (*slowest).max((time, i + 1));
+            }
             if time > SLOW {
                 let e = format!("[the proof takes too long: {} seconds]\n{text}", time.as_secs());
                 failures.lock().unwrap().push(e);
@@ -455,7 +457,8 @@ fn random(count: u64, seed: u64) -> bool {
             let numbers = p.rels.iter().filter_map(Rel::query).flat_map(|q| &q.items);
             let numbers = numbers.filter(|e| matches!(e, Expr::RowNumber { .. })).count();
             tied.fetch_add(proof.ties.len() as u64, Relaxed);
-            unique.fetch_add((numbers - proof.ties.len()) as u64, Relaxed);
+            let ties = proof.ties.iter().filter(|t| t.column.is_some()).count();
+            unique.fetch_add((numbers - ties) as u64, Relaxed);
             let mut in_duck = 0;
             for _ in 0..DATASETS {
                 let Some(db) = dataset(&p, &pool, &mut rng, None) else {
@@ -507,7 +510,7 @@ fn random(count: u64, seed: u64) -> bool {
                         !leak
                     });
                 }
-                if in_duck < DUCK {
+                if in_duck < DUCK && comparable(&p, &exact, &db) {
                     if in_duck == 0 && !duck.setup(&p) {
                         refused.fetch_add(1, Relaxed);
                         in_duck = DUCK;
@@ -529,6 +532,10 @@ fn random(count: u64, seed: u64) -> bool {
                         Ok(n) => compared.fetch_add(n, Relaxed),
                         // An overflow is a runtime error, not a silently wrong value
                         Err(e) if e.starts_with("Out of Range Error: Overflow") => overflowed.fetch_add(1, Relaxed),
+                        Err(e) if duck::is_refusal(&e) => {
+                            in_duck = DUCK;
+                            refused.fetch_add(1, Relaxed)
+                        }
                         Err(e) => {
                             failures.lock().unwrap().push(format!(
                                 "[DuckDB and the evaluator disagree]\n{e}\n{}",
@@ -601,7 +608,8 @@ fn random(count: u64, seed: u64) -> bool {
         "programs refused by sqpt or DuckDB because of too many decimal places: {}",
         refused.into_inner()
     );
-    println!("slowest proof of a program: {} milliseconds", slowest.into_inner());
+    let (time, i) = slowest.into_inner().unwrap();
+    println!("slowest proof of a program: {} milliseconds (program {i})", time.as_millis());
     println!("problems: {}", failures.len());
     failures.is_empty()
 }
@@ -636,10 +644,15 @@ fn mistake(text: &str, p: &Program, mut rng: Rng, good: &Proof, fault: Fault) ->
         }
         if let Some((r, n)) = violations(p, &db, &wrong).first() {
             // Products in DuckDB are exact, so the rounding tests cannot be compared
-            if rounding.is_none() {
+            if rounding.is_none() && comparable(p, good, &db) {
                 let mut duck = duck::Duck::new(true);
                 if duck.setup(p) {
-                    duck.compare(p, &db, good, 100, &mut rng).unwrap_or_else(|e| panic!("{e}\n{text}"));
+                    let result = duck.compare(p, &db, good, 100, &mut rng);
+                    if let Err(e) = result.as_ref().map_err(|e| e.as_str())
+                        && !duck::is_refusal(e)
+                    {
+                        panic!("{e}\n{text}");
+                    }
                 }
             }
             return Some(format!("{}: {}", p.rels[*r].name, p.claim_text(*r, &p.rels[*r].claims[*n])));

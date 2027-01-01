@@ -1,7 +1,7 @@
 //! Writes SQL and expected results to compare on PostgreSQL, as one JSON object per line.
 
 use crate::sql::{at_fixed_time, create_tables, insert_rows, owners, shown};
-use crate::{case, dataset};
+use crate::{case, comparable, dataset};
 use sqpt_core::dialect::{self, Postgres};
 use sqpt_core::emit::Emitter;
 use sqpt_core::eval::{Value, holds};
@@ -50,6 +50,9 @@ pub fn postgres(count: u64, seed: u64) -> bool {
         let mut data = vec![];
         for _ in 0..2 {
             let Some(db) = dataset(&p, &pool, &mut rng, None) else { continue };
+            if !comparable(&p, &proof, &db) {
+                continue;
+            }
             // [SQL, expected rows]. For the test of a contract, an empty array if it passes, and true (at least one row) if it fails
             let mut queries = vec![];
             for (r, rel) in p.rels.iter().enumerate() {
