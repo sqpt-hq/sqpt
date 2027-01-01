@@ -262,6 +262,7 @@ pub(super) fn find_gaps(cx: Context, id: RelId, q: &Query) -> Vec<Gap> {
     let before = Prover::unfiltered(cx.p, q, cx.facts);
     let mut look = |prover: &Prover, e: &Expr, column: Option<usize>| {
         let n = found.len();
+        prover.work.restart();
         prover.gaps(e, &mut found);
         out.extend(found[n..].iter().map(|(_, notes)| Gap {
             rel: id,

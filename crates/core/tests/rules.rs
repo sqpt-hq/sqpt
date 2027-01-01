@@ -2251,3 +2251,21 @@ fn errors_in_over() {
         assert!(found.contains(want), "{q}: {found}");
     }
 }
+
+/// Each branch of a `case` applies the upstream contracts again. If they were stored again too, this would take minutes
+#[test]
+fn many_contracts_and_branches() {
+    let p = compile(
+        "model x0 grain c0 tested because 'x' ensures c1 is null or c1 in (3, 2) ensures c2 is null or c2 <= 3 ensures c2 is null or c2 >= -2
+            ensures c2 is null or c2 <> 1 ensures c1 is null or c2 is null or c1 <= c2 ensures c1 is null or c1 <> c2 as
+        select id as c0, 3 as c1, null as c2, k as c3, v as c4 from a union all select id as c0, 2 as c1, 3 as c2, k as c3, v as c4 from a;
+        model m grain k ensures p + q = r ensures p <= r ensures q is null or q >= p as
+        select t0.c1 as k, sum(case when t0.c3 > t1.c3 then t1.c4 else 0 end) as p, sum(case when t0.c3 > t1.c3 then 0 else t1.c4 end) as q,
+            sum(t1.c4) as r
+        from x0 t0 join x0 t1 on t0.c0 = t1.c0 join x0 t2 on t0.c0 = t2.c0
+        where not (t0.c3 = -1 or t1.c3 is distinct from t0.c2 or t0.c3 between 1 and 2) group by t0.c1;",
+    );
+    let start = std::time::Instant::now();
+    prove(&p);
+    assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+}

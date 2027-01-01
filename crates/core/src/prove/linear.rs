@@ -305,6 +305,9 @@ impl<'a> Prover<'a> {
     /// Subtracts sums that are known to be at least 0, until the rest is at least 0 by its range
     fn combine(&self, sum: &Linear, strict: bool, known: &[Known], steps: usize, tries: &mut usize) -> Option<Deps> {
         *tries = tries.checked_sub(1)?;
+        if !self.work.step() {
+            return None;
+        }
         if steps == 0 {
             return self.enough(sum, strict);
         }

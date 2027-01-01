@@ -29,6 +29,7 @@ impl<'a> Prover<'a> {
             Rc::new(Prover {
                 product_scale: self.product_scale,
                 fault: self.fault,
+                work: self.work.clone(),
                 ..Prover::unfiltered(self.p, self.q, self.all)
             })
         })

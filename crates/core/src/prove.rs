@@ -23,7 +23,7 @@ use crate::eval::{compare_constants, convert_constant};
 use crate::ir::*;
 use sqpt_syntax::ast::{AggFunc, BinOp, JoinKind, Type};
 use sqpt_syntax::{Dec, Round, Span};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
@@ -116,6 +116,32 @@ impl Clone for Found {
     }
 }
 
+/// The steps that one contract can take. Conditions multiply with each other, so a few rare ones would take minutes. Those stay unproven.
+/// This counts steps and not time, so the result is the same on every machine
+const MAX_WORK: usize = 200_000;
+
+/// The steps that are left. Copies of a prover work on the same contract, so they share them
+#[derive(Clone)]
+struct Work(Rc<Cell<usize>>);
+
+impl Work {
+    fn new() -> Self {
+        Work(Rc::new(Cell::new(MAX_WORK)))
+    }
+    /// Before each contract, so that the result does not depend on the other ones
+    fn restart(&self) {
+        self.0.set(MAX_WORK);
+    }
+    /// Counts one step. Returns false if none is left
+    fn step(&self) -> bool {
+        self.0.set(self.0.get().saturating_sub(1));
+        !self.is_over()
+    }
+    fn is_over(&self) -> bool {
+        self.0.get() == 0
+    }
+}
+
 #[derive(Clone)]
 struct Prover<'a> {
     p: &'a Program,
@@ -153,6 +179,7 @@ struct Prover<'a> {
     every_row: Option<Rc<Prover<'a>>>,
     /// Has to be emptied when anything above changes
     found: Found,
+    work: Work,
 }
 
 impl<'a> Prover<'a> {
@@ -194,6 +221,7 @@ impl<'a> Prover<'a> {
             choosing: false,
             every_row: None,
             found: Found::default(),
+            work: Work::new(),
         }
     }
 
@@ -438,6 +466,7 @@ impl<'a> Prover<'a> {
     fn derived(&self) -> Facts {
         let cols = (0..self.q.items.len())
             .map(|i| {
+                self.work.restart();
                 let e = &self.q.items[i];
                 ColFacts {
                     not_null: self.non_null(e),
@@ -458,6 +487,17 @@ impl<'a> Prover<'a> {
     }
 
     fn claim(&self, kind: &ClaimKind) -> Outcome {
+        self.work.restart();
+        match self.check(kind) {
+            Outcome::Unproven(mut why) if self.work.is_over() => {
+                why.push("the query has so many conditions that the proof would take too long. Dividing it with WITH can help".into());
+                Outcome::Unproven(why)
+            }
+            o => o,
+        }
+    }
+
+    fn check(&self, kind: &ClaimKind) -> Outcome {
         let proven = |d: Option<Deps>, why: Vec<String>| d.map_or(Outcome::Unproven(why), Outcome::Proven);
         let row = |when, k| self.row_claim(when, k).map_or_else(Outcome::Unproven, Outcome::Proven);
         match kind {

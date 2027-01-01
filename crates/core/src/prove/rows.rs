@@ -137,10 +137,16 @@ pub(super) fn cases(branch: &Expr) -> Vec<Case> {
 }
 
 impl<'a> Prover<'a> {
-    /// Every assumption goes through this, before the facts that follow from it are stored
-    fn learn(&mut self, e: Expr, is_true: bool, deps: &Deps) {
+    /// Every assumption goes through this, before the facts that follow from it are stored. Returns false if it is not new.
+    /// Without this check, the list would grow each time that the upstream contracts are applied again
+    fn learn(&mut self, e: Expr, is_true: bool, deps: &Deps) -> bool {
+        let known = |(x, is, d): &(Expr, bool, Deps)| *is == is_true && d.is_subset(deps) && *x == e;
+        if self.truths.iter().any(known) {
+            return false;
+        }
         self.found = Found::default();
         self.truths.push((e, is_true, deps.clone()));
+        true
     }
 
     /// `truth`, while `choosing`
@@ -181,7 +187,9 @@ impl<'a> Prover<'a> {
             Expr::Not(x) => return self.assume_false(x, deps),
             _ => {}
         }
-        self.learn(e.clone(), true, deps);
+        if !self.learn(e.clone(), true, deps) {
+            return;
+        }
         for x in non_null_if_true(e) {
             self.know_not_null(x, deps);
         }
@@ -426,6 +434,9 @@ impl<'a> Prover<'a> {
     }
 
     fn find_truth(&self, e: &Expr) -> Truth {
+        if !self.work.step() {
+            return Truth::unknown();
+        }
         let any = |op: BinOp, x: &Expr, l: &[Expr]| {
             l.iter()
                 .map(|i| self.truth(&compare(op, x, i)).not())

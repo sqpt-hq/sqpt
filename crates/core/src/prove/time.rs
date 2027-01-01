@@ -433,6 +433,7 @@ impl<'a> Prover<'a> {
         let mut p = Prover {
             product_scale: self.product_scale,
             fault: self.fault,
+            work: self.work.clone(),
             ..Prover::unfiltered(self.p, self.q, self.all)
         };
         wanted.iter().for_each(|c| p.assume(c, &Deps::new()));
