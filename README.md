@@ -18,7 +18,9 @@ sqpt is an alpha version: the syntax and the commands may still change.
 
 ## Installation
 
-You need [Rust](https://www.rust-lang.org/tools/install). In a clone of this repository, run:
+The [releases](https://github.com/sqpt-hq/sqpt/releases) have files for macOS, Linux and Windows. Extract the one for your computer, and put `sqpt` in a directory on your PATH.
+
+Or build it yourself. You need [Rust](https://www.rust-lang.org/tools/install). In a clone of this repository, run:
 
 ```sh
 cargo install --locked --path crates/cli
@@ -72,6 +74,7 @@ violated: contract `ensures sum(total) = sum(orders.amount)` is false (counterex
 | `sqpt build` | Proves them and writes SQL files for DuckDB, PostgreSQL, BigQuery or Snowflake |
 | `sqpt run`, `sqpt show` | Checks the real data too, and creates the views and tables or shows a result (DuckDB and PostgreSQL) |
 | `sqpt docs` | Writes a website with descriptions, what is proven, and column-level lineage |
+| `sqpt lsp` | Runs the server for [editors](docs/editors.md), which start it themselves |
 
 `sqpt check --help` shows the options of a command.
 
@@ -84,11 +87,11 @@ The SQL for BigQuery and Snowflake has not been run on a real database yet.
 - [Syntax](docs/syntax.md): `source`, `grain`, `ensures` and the other additions to SQL
 - [Projects](docs/projects.md): directories, settings and environments
 - [Editors](docs/editors.md): see errors while you type, in VS Code and others
-- [Examples](examples): try `sqpt check examples/ok`, and `sqpt check examples/fanout` for one that fails
+- [Examples](examples/README.md): try `sqpt check examples/ok`, and `sqpt check examples/fanout` for one that fails
 
 **To use the result**
 
-- [Running the SQL](docs/running.md): files, DuckDB and PostgreSQL
+- [Checking and running](docs/running.md): what the output means, exit codes, SQL files, DuckDB and PostgreSQL
 - [SQL dialects](docs/dialects.md): what differs, and how sqpt keeps the meaning
 - [Documentation of your tables](docs/documentation.md): the website from `sqpt docs`
 - [DuckDB bugs](docs/duckdb-bugs.md) that change the results of correct SQL, and how to avoid them

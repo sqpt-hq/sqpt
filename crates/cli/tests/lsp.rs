@@ -152,8 +152,9 @@ fn same_findings_as_check() {
     // This reply does not arrive until all diagnostics have been sent
     c.at("textDocument/hover", &ok, "x", "x");
     let mut total = 0;
-    for entry in fs::read_dir(&examples).unwrap() {
-        let path = entry.unwrap().path();
+    // Next to the examples, there is a README
+    let all = fs::read_dir(&examples).unwrap().map(|e| e.unwrap().path());
+    for path in all.filter(|p| p.is_dir()) {
         let o = Command::new(env!("CARGO_BIN_EXE_sqpt")).arg("check").arg(&path).output().unwrap();
         let mut want: Vec<String> = String::from_utf8(o.stderr)
             .unwrap()

@@ -1,6 +1,33 @@
-# Running the SQL
+# Checking and running
 
-You can write the proven SQL to files and run them yourself, or let sqpt run it.
+`sqpt check` proves the contracts. You can then write the SQL to files and run them yourself, or let sqpt run it.
+
+## Prove the contracts
+
+```sh
+sqpt check examples/ok   # files or directories. In a project, just `sqpt check`
+```
+
+`check` lists each contract with its result. The other commands prove the contracts in the same way first.
+
+| Result | Meaning |
+|---|---|
+| `✓ proven` | Holds for any data that matches the `source` declarations |
+| `• conditional` | Proven, but the proof uses a `tested` contract. It holds if that test passes |
+| `• tested` | Written with [`tested`](syntax.md#tested). `sqpt run` checks it on the real data, and `check` does not |
+| `✗ unproven` | Not accepted. Below the list, sqpt shows the reason, a suggested fix if it knows one, and example data that breaks the contract if it finds any |
+
+An unproven contract can still be correct. The message says `violated` if sqpt found example data that breaks it, and `unproven` if it did not.
+
+The last line says whether everything passed, and the exit code says the same to scripts and CI:
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Success. There can be warnings |
+| 1 | A contract is unproven, or the real data does not match a declaration or contract |
+| 2 | Another error, such as wrong syntax or a database that cannot be opened |
+
+With `--strict`, `tested` contracts are not accepted either.
 
 ## Write SQL files
 
@@ -42,9 +69,16 @@ Steps 2 to 4 are one transaction and see the data at one point in time. If anyth
 
 Proven contracts do not need a check, because the proofs hold for any data that matches the `source` declarations. `--verify` is a second safety net against bugs in sqpt or the database. It adds a query for each contract, so it is slower. Contracts of functions are not included, because they have no data of their own.
 
+In a project, `--env` chooses the schemas to read and write. See [Environments](projects.md#environments).
+
 By default, each `not null` and `check` of a `source` is a query of its own. With `--combine-checks`, `run` and `show` check all of them for one `source` in one query, and read the table again only to show the rows that do not match. This can cost less on a large table, or on a database that charges by the amount of data read. `build` accepts it too, and then writes one file for them to `tests/`, which returns the number of violations of each. The checks of types, `grain` and `references` stay separate.
 
 Views read the current data each time, so run `sqpt run` again when the data changes, to check that the `source` declarations still hold.
+
+## Notes for DuckDB
+
+- **Wrong results in other tools**: some optimizers of DuckDB change the results of correct SQL. `run` and `show` turn them off, but other tools that read the views do not. [DuckDB bugs](duckdb-bugs.md) has the setting for them. A table that `run` created is not affected, because its rows are already calculated
+- **One program at a time**: DuckDB does not let `run` change a file while another program has it open
 
 ## Notes for PostgreSQL
 
