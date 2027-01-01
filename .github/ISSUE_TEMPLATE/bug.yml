@@ -23,7 +23,7 @@ body:
     attributes:
       label: Version
       description: The output of `sqpt --version`
-      placeholder: sqpt 0.1.0-alpha.3
+      placeholder: sqpt 0.1.0-alpha.4
     validations:
       required: true
   - type: textarea
