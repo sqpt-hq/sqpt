@@ -1095,7 +1095,7 @@ checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 
 [[package]]
 name = "sqpt-cli"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "serde_json",
  "sqpt-core",
@@ -1105,18 +1105,18 @@ dependencies = [
 
 [[package]]
 name = "sqpt-core"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "sqpt-syntax",
 ]
 
 [[package]]
 name = "sqpt-syntax"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 
 [[package]]
 name = "sqpt-testing"
-version = "0.1.0-alpha.4"
+version = "0.1.0-alpha.5"
 dependencies = [
  "duckdb",
  "sqpt-core",
