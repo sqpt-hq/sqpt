@@ -226,6 +226,22 @@ fn proofs_record_the_tests_they_rely_on() {
     assert_eq!(o[5][2], Outcome::Proven([(4, 1)].into()));
 }
 
+/// The row of `m2` is there only if the test of `m1` passes. So what is known about `m2` also relies on that test
+#[test]
+fn matches_record_the_tests_they_rely_on() {
+    let p = compile(
+        "model m1 grain id tested v is not null because 'r' as select id, v from a;
+         model m2 grain id ensures n > 0 as select id, 5 as n from b;
+         model m3 grain id ensures id = 1 implies n is not null ensures id = 1 implies n > 0 as
+         select m1.id, m2.n from m1 left join m2 on m1.id = m2.id where m1.v is null or m2.id is not null;",
+    );
+    let o = prove(&p).outcomes;
+    for n in [1, 2] {
+        let Outcome::Proven(tests) = &o[6][n] else { panic!("{:?}", o[6]) };
+        assert!(tests.contains(&(4, 1)), "{tests:?}");
+    }
+}
+
 #[test]
 fn missing_grain_lists_candidates() {
     let p = compile("model m as select a.id, b.w, a.k from a left join b on a.k = b.id;");
