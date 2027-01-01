@@ -317,7 +317,7 @@ impl<'a> Prover<'a> {
     pub(super) fn apply_matches(&mut self) {
         let Some(matched) = self.matched.clone() else { return };
         for (t, table) in self.q.tables.iter().enumerate() {
-            if table.join != Some(JoinKind::Left) || matched.contains(&t) {
+            if table.join != Some(JoinKind::Left) || matched.contains_key(&t) {
                 continue;
             }
             let of_t = |e: &Expr| strict(e).iter().any(|x| matches!(x, Expr::Col(u, _) if *u == t));
@@ -326,7 +326,7 @@ impl<'a> Prover<'a> {
             let found = found.min_by(|a, b| a.len().cmp(&b.len()).then_with(|| a.cmp(b))).cloned();
             let found = found.or_else(|| (self.fault == Fault::LeftAlwaysMatches).then(Deps::new));
             let Some(deps) = found else { continue };
-            self.matched.iter_mut().for_each(|m| _ = m.insert(t));
+            self.matched.iter_mut().for_each(|m| _ = m.insert(t, deps.clone()));
             self.found = Found::default();
             for c in table.on.iter().flat_map(Expr::conjuncts) {
                 self.assume(c, &deps);
@@ -343,18 +343,19 @@ impl<'a> Prover<'a> {
     pub(super) fn apply_upstream(&mut self) {
         for t in 0..self.facts.len() {
             // A row without a match in a LEFT JOIN is all NULL and may not satisfy the upstream contracts
-            let matched = self.matched.as_ref().is_some_and(|m| m.contains(&t));
-            if !self.is_left(t) || matched || self.fault == Fault::LeftKeepsRowContracts {
-                self.apply_facts(t);
+            if !self.is_left(t) || self.fault == Fault::LeftKeepsRowContracts {
+                self.apply_facts(t, &Deps::new());
+            } else if let Some(deps) = self.matched.as_ref().and_then(|m| m.get(&t)).cloned() {
+                self.apply_facts(t, &deps);
             }
         }
     }
 
-    /// Applies the upstream contracts on single rows to the row of table `t`, which must be a real one
-    pub(super) fn apply_facts(&mut self, t: usize) {
+    /// Applies the upstream contracts on single rows to the row of table `t`, which must be a real one. `real` is what this depends on
+    pub(super) fn apply_facts(&mut self, t: usize, real: &Deps) {
         let here = |e: &Expr| e.replace(&|x| if let Expr::Col(_, c) = x { Some(Expr::Col(t, *c)) } else { None });
         for (when, then, deps) in &self.facts[t].rows {
-            let mut deps = deps.clone();
+            let mut deps = deps | real;
             if let Some(a) = when {
                 if self.choosing {
                     continue;

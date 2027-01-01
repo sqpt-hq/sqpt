@@ -63,7 +63,7 @@ impl<'a> Prover<'a> {
                 p.assume(&Expr::IsNull(Box::new(x.clone()), true), &Deps::new());
                 for (t, _) in non_null_columns(x) {
                     // The row of the LEFT JOIN has a match, because its column is not NULL
-                    p.apply_facts(t);
+                    p.apply_facts(t, &Deps::new());
                 }
                 p.settle();
                 known(&p)
