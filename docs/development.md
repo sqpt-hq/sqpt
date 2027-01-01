@@ -44,13 +44,14 @@ The random tests found bugs in DuckDB itself. See [DuckDB bugs](duckdb-bugs.md).
 There is no release yet. To make one:
 
 1. Set the new version in `Cargo.toml` (`workspace.package`) and `editors/vscode/package.json`. Run `cargo check` and `npm install --prefix editors/vscode` to update the lock files, and merge the change into `main`
-2. Push a tag with that version, such as `v0.1.0`. GitHub Actions builds the command for macOS, Linux and Windows and the VS Code extension, and puts them in a **draft** release (`.github/workflows/release.yml`)
-3. Check the draft on GitHub and publish it. Users cannot download anything before that
+2. Push a tag with that version, such as `v0.1.0-alpha.1`. GitHub Actions builds the command for macOS, Linux and Windows and the VS Code extension, and puts them in a **draft** release (`.github/workflows/release.yml`)
+   The text of the release comes from `.github/release-notes.md`, so update it in the same pull request as the version
+3. Check the draft on GitHub and publish it. Users cannot download anything before that. Do not mark it as a pre-release while there are only alpha versions, because `install.sh` then finds no latest version
 
 While the repository is private, only people with access to it can download a release. Once it is public, this will install the latest version in `~/.local/bin` on macOS and Linux:
 
 ```sh
-curl -fsSL https://github.com/okoshi-f/sqpt/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/sqpt-hq/sqpt/releases/latest/download/install.sh | sh
 ```
 
 On Windows, users will download and extract `sqpt-x86_64-pc-windows-msvc.zip`. The files are not signed, so macOS and Windows may block them when they are downloaded with a browser.

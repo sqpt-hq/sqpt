@@ -16,7 +16,7 @@ pub fn optimizer_note() -> String {
     format!(
         "note: DuckDB 2.0.1 has bugs that change the results of correct SQL. To avoid them, run this first in connections that run the generated SQL or read the views:\n  \
          set disabled_optimizers = '{}';\n  \
-         See https://github.com/okoshi-f/sqpt/blob/main/docs/duckdb-bugs.md",
+         See https://github.com/sqpt-hq/sqpt/blob/main/docs/duckdb-bugs.md",
         FAULTY_OPTIMIZERS.join(",")
     )
 }

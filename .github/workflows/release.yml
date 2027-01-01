@@ -8,6 +8,8 @@ on:
   pull_request:
     paths:
       - .github/workflows/release.yml
+      - .github/release-notes.md
+      - Cargo.toml
       - install.sh
   workflow_dispatch:
 
@@ -131,6 +133,6 @@ jobs:
           [ "$(jq -r .version editors/vscode/package.json)" = "${TAG#v}" ]
       - name: Create a draft release
         if: github.ref_type == 'tag'
-        run: gh release create "$TAG" --draft --verify-tag --generate-notes --title "$TAG" dist/*
+        run: gh release create "$TAG" --draft --verify-tag --notes-file .github/release-notes.md --title "$TAG" dist/*
         env:
           GH_TOKEN: ${{ github.token }}
