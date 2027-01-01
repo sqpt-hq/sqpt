@@ -42,9 +42,9 @@ The random tests found bugs in DuckDB itself. See [DuckDB bugs](duckdb-bugs.md).
 
 ## Releasing
 
-There is no release yet. To make one:
+To make a release:
 
-1. Set the new version in `Cargo.toml` (`workspace.package`) and `editors/vscode/package.json`. Run `cargo check` and `npm install --prefix editors/vscode` to update the lock files, and merge the change into `main`
+1. Set the new version in `Cargo.toml` (`workspace.package`), `editors/vscode/package.json` and the example in `.github/ISSUE_TEMPLATE/bug.yml`. Run `cargo check` and `npm install --prefix editors/vscode` to update the lock files, and merge the change into `main`
 2. Push a tag with that version, such as `v0.1.0-alpha.1`. GitHub Actions builds the command for macOS, Linux and Windows and the VS Code extension, and puts them in a **draft** release (`.github/workflows/release.yml`)
    The text of the release comes from `.github/release-notes.md`, so update it in the same pull request as the version
 3. Check the draft on GitHub and publish it. Users cannot download anything before that. Do not mark it as a pre-release while there are only alpha versions, because `install.sh` then finds no latest version

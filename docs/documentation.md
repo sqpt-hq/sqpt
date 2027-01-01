@@ -74,4 +74,4 @@ functions[]
   used_in_models[], used_in_functions[], use_count, call_count
 ```
 
-The format can still change before the first release.
+The format can still change while sqpt is an alpha version.

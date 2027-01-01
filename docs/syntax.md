@@ -136,6 +136,8 @@ group by status;
 - Until then, the table keeps the old data. A contract that compares totals with another table, such as `sum(total) = sum(orders.amount)`, holds for the data at the time of the run
 - The proofs are the same as for a view, and other models can use the table in the same way
 
+Example: `sqpt check examples/table`
+
 ## `grain`
 
 ```text
@@ -148,8 +150,6 @@ Says that there is only one row for each combination of these columns. `grain cu
 - It is required for every `source`, `model` and query in `with`. If you leave it out, the error message lists the grains that can be proven
 - In a model, the columns must be in its result
 - The second form checks the grain on the real data instead of proving it. See [`tested`](#tested). A `source` cannot use it, because its declarations are always checked
-
-If a grain cannot be proven, sqpt shows what one row really represents and which `JOIN` multiplied the rows.
 
 ### When the grain is not what you declared
 
@@ -304,6 +304,8 @@ from orders;
 - A can be any condition on the columns of the result. B can be any condition on single rows
 - `implies` cannot be chained. Write separate contracts
 - It is proven by following the branches of `case` and `coalesce`
+
+Example: `sqpt check examples/cancel`, which contains a mistake
 
 ## `references`
 
@@ -554,6 +556,8 @@ from orders;
 - A function calculates a single value. `select`, aggregates, recursion, `grain` and `tested` are not allowed
 - `float`, the type of divisions and `avg`, can be used here in addition to the types of a `source`
 
+Example: `sqpt check examples/function`
+
 ## `description`
 
 ```text
@@ -657,6 +661,7 @@ These work as in the database, and the proofs know something about each result:
 | `lower(a)`, `upper(a)` | The text in lower or upper case | The possible values, if those of `a` are known |
 | `trim(a)` | The text without spaces at both ends | The same |
 | `substring(a, 1, 3)` | A number of characters from a position. The first character is 1. Without the number, everything from there | The same |
+| `a / b` | A floating-point value, also for two `int`s: `7 / 2` is 3.5 in every dialect | See [Comparing columns](#comparing-columns) |
 | `nullif(a, b)` | NULL if `a = b`, otherwise `a` | `x / nullif(y, 0)` never divides by 0 |
 | `greatest(a, b)`, `least(a, b)` | The largest or smallest value, leaving out NULL | At least, or at most, each argument that is not NULL |
 | `abs(a)` | The number without its sign | At least 0 |
@@ -746,8 +751,9 @@ Where databases give different results, sqpt reports an error instead:
 - `extract(dow from ...)` is not supported, because databases count the days of the week in different ways. For a `timestamptz`, add `at time zone` first
 - `a || b` needs two texts. Convert a number or a date with `cast(... as text)`
 
-Two things to keep in mind:
+Three things to keep in mind:
 
+- Dividing by 0 is an error in PostgreSQL, but gives infinity in DuckDB. Write `a / nullif(b, 0)` to get NULL in both
 - `trim` removes only the ordinary space, not tabs or the wide space of Japanese text. In DuckDB, `trim` in your own SQL also removes the wide space, so sqpt writes `trim(both ' ' from a)`
 - PostgreSQL may leave letters such as `É` unchanged in `lower` and `upper`, depending on the settings of the database
 
