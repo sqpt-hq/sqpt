@@ -25,7 +25,7 @@ use crate::ir::*;
 use sqpt_syntax::ast::{AggFunc, BinOp, JoinKind, Type};
 use sqpt_syntax::{Dec, Round, Span};
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 pub use casts::BadCast;
@@ -177,8 +177,8 @@ struct Prover<'a> {
     /// This can enter the branches of a `case` in A, where the same conditions are known. Checking them again there would multiply the
     /// time with each level, so they are not used. Knowing less there is safe
     choosing: bool,
-    /// The tables of LEFT JOINs that are known to have a row here. None if this is not about rows after the joins, such as in an ON
-    matched: Option<BTreeSet<usize>>,
+    /// The tables of LEFT JOINs that are known to have a row here, and the contracts this depends on. None if this is not about rows after the joins, such as in an ON
+    matched: Option<BTreeMap<usize, Deps>>,
     /// What is known about all rows of the query, for the arguments of functions with `over`
     every_row: Option<Rc<Prover<'a>>>,
     /// Has to be emptied when anything above changes
@@ -191,7 +191,7 @@ impl<'a> Prover<'a> {
         let mut s = Prover::unfiltered(cx.p, q, cx.facts);
         s.product_scale = cx.product_scale;
         s.fault = cx.fault;
-        s.matched = Some(BTreeSet::new());
+        s.matched = Some(BTreeMap::new());
         for e in s.row_conditions().into_iter().chain(&q.having).chain(&q.qualify) {
             s.assume(e, &Deps::new());
         }
