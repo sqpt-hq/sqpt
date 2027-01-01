@@ -139,6 +139,8 @@ pub enum Fault {
     MaxBelowMin,
     /// Assumes that `x / y` is at most 1 when `x <= y`, although `y` can be negative
     RatioIgnoresSign,
+    /// Assumes that the factors of a product are not negative
+    ProductIgnoresSign,
     /// Assumes that `abs` does not change the range
     AbsKeepsRange,
     /// Assumes that `round` cannot reach an excluded bound, or go beyond one between two rounded values
@@ -228,6 +230,7 @@ impl Fault {
         Fault::DistinctCountsAll,
         Fault::MaxBelowMin,
         Fault::RatioIgnoresSign,
+        Fault::ProductIgnoresSign,
         Fault::AbsKeepsRange,
         Fault::RoundKeepsBounds,
         Fault::GreatestCountsNull,

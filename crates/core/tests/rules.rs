@@ -1239,6 +1239,35 @@ fn comparisons_between_columns_of_a_row() {
 }
 
 #[test]
+fn products() {
+    let row = |contract: &str, items: &str, rest: &str| amounts(contract, &format!("select id as k, x, {items} from s {rest}"));
+    let rate = "where y between 0 and 1";
+    for net in ["x * (1 - y)", "(1 - y) * x", "x - x * y", "x - y * x"] {
+        let net = format!("{net} as net");
+        assert!(row("net <= x", &net, rate));
+        assert!(row("net >= 0", &net, rate));
+        assert!(!row("net < x", &net, rate));
+        assert!(!row("net >= 0", &net, "where y >= 0"));
+        assert!(row("net <= x", &net, "where y >= 0"));
+    }
+    assert!(row("a = b", "x * (1 - y) as a, x - y * x as b", rate));
+    assert!(row(
+        "a <= b",
+        "x * (1 - y) as a, x * (1 - y) * (1 + high) as b",
+        "where y <= 1 and high >= 0"
+    ));
+    // A negative number turns the comparison around
+    assert!(!row("a <= n", "n, n * (1 - y) as a", rate));
+    assert!(row("a >= n", "n, n * (1 - y) as a", "where y between 0 and 1 and n <= 0"));
+    assert!(row("a >= x", "x * y as a", "where y >= 2"));
+    assert!(row("2 * a <= x", "x * y as a", "where y <= 0.5"));
+    let group = |contract: &str, items: &str| amounts(contract, &format!("select g as k, {items} from s {rate} group by g"));
+    assert!(group("net <= total", "sum(x) as total, sum(x * (1 - y)) as net"));
+    assert!(group("net >= 0", "sum(x - x * y) as net"));
+    assert!(!group("net <= total", "sum(n) as total, sum(n * (1 - y)) as net"));
+}
+
+#[test]
 fn comparisons_between_aggregates() {
     let group = |contract: &str, items: &str, rest: &str| amounts(contract, &format!("select g as k, {items} from s {rest} group by g"));
     let paid = "sum(x) as total, sum(case when f = 'a' then x else 0 end) as paid";
