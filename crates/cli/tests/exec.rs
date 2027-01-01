@@ -128,6 +128,10 @@ fn verify_checks_proven_contracts() {
     assert_eq!(code, 0, "{out}");
     // Three grains, including the one of the CTE, and one ensures
     assert!(out.contains("proven contracts that also hold on the real data: 4"), "{out}");
+    // Each view with its time, and the total
+    let timed = |start: &str| out.lines().any(|l| l.starts_with(start) && l.ends_with(" s"));
+    assert!(timed("  view "), "{out}");
+    assert!(timed("saved the changes. Total time: "), "{out}");
     assert!(!db.run().1.contains("also hold"));
 
     // The data changes once the model exists, so a proven contract does not hold
@@ -177,6 +181,14 @@ fn references_are_checked_on_the_real_data() {
     assert!(out.contains("`k references dim (id)`") && out.contains("  3  | 7"), "{out}");
 }
 
+/// The line without the time at its end, which differs on each run
+fn any_time(line: &str) -> String {
+    match line.trim_end_matches(')').strip_suffix(" s") {
+        Some(start) => start.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.').to_string(),
+        None => line.to_string(),
+    }
+}
+
 #[test]
 fn combined_checks_find_the_same_violations() {
     let db = Db::new("combined");
@@ -186,7 +198,10 @@ fn combined_checks_find_the_same_violations() {
         "source t from raw.t (id int not null, a int not null, b int check (b >= 0)) grain id; model m grain id as select id from t;",
     )
     .unwrap();
-    let run = |more: &[&str]| db.sqpt(&[&["run", "--database", "t.db"], more].concat());
+    let run = |more: &[&str]| {
+        let (code, out) = db.sqpt(&[&["run", "--database", "t.db"], more].concat());
+        (code, out.lines().map(any_time).collect::<Vec<_>>().join("\n"))
+    };
     let (code, separate) = run(&[]);
     assert_eq!(code, 1, "{separate}");
     assert!(
@@ -373,7 +388,10 @@ fn quickstart_works_as_written() {
         assert_eq!(kind, "text");
         // The order of rows is not fixed, so compare line by line
         for line in body.lines().filter(|l| !l.is_empty() && *l != "...") {
-            assert!(output.lines().any(|l| l == line), "not in the output: {line}\n{output}");
+            assert!(
+                output.lines().any(|l| any_time(l) == any_time(line)),
+                "not in the output: {line}\n{output}"
+            );
         }
         checked += 1;
     }

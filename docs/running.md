@@ -33,6 +33,8 @@ sqpt run --dialect postgres --database shop examples/ok       # the same on Post
 3. Create the views and tables, in the schema given by `--schema` if there is one
 4. Check the `tested` contracts on the real data. With `--verify`, check the proven contracts too
 
+`run` shows each view and table as soon as it is created, with the time it took, and the time of the checks. A view takes almost no time to create, because the database calculates it each time it is read. If a view is slow to read, [`materialization table`](syntax.md#materialization) saves its result.
+
 Steps 2 to 4 are one transaction and see the data at one point in time. If anything fails, the database stays as it was.
 `run` never replaces a view or table that it did not create itself, including those created from the output of `build`. Drop them first if you want `run` to manage them.
 

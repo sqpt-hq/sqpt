@@ -56,9 +56,10 @@ model customer_sales (view)
   ✓ proven       ensures sum(total) = sum(orders.amount)
 
 contracts: 2 proven, 0 conditional, 0 tested, 0 unproven
-✓ `source` declarations that match the real data: 8
-created in shop.duckdb:
-  view customer_sales
+✓ `source` declarations that match the real data: 8 (0.00 s)
+creating in shop.duckdb:
+  view customer_sales    0.00 s
+saved the changes. Total time: 0.04 s
 
 ✓ passed: all 2 contracts are proven
 ```
