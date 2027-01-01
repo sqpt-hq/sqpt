@@ -51,11 +51,7 @@ fn main() -> ExitCode {
                     .expect("spawn a thread")
                     .join()
             });
-            // Also after an internal error
-            ExitCode::from(match code.unwrap_or(ERROR) {
-                0 => 0,
-                code => command.after_failure(code),
-            })
+            ExitCode::from(code.unwrap_or(ERROR))
         }
         Err(e) => {
             eprintln!("{e}");

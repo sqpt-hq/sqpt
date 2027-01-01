@@ -9,6 +9,7 @@ mod facts;
 mod fault;
 mod keys;
 mod linear;
+mod missing;
 mod nulls;
 mod parts;
 mod range;
@@ -35,6 +36,8 @@ use facts::*;
 pub use fault::Fault;
 pub use keys::grain_candidates;
 use keys::*;
+use missing::Again;
+pub use missing::missing_contracts;
 pub use nulls::BadNotIn;
 use nulls::*;
 use parts::Parts;
@@ -571,6 +574,11 @@ pub fn prove_for(p: &Program, product_scale: Option<u32>) -> Proof {
 
 #[doc(hidden)]
 pub fn prove_with(p: &Program, product_scale: Option<u32>, fault: Fault) -> Proof {
+    prove_some(p, product_scale, fault, None)
+}
+
+/// Proves all tables, or only those in `again`
+fn prove_some(p: &Program, product_scale: Option<u32>, fault: Fault, again: Option<&Again>) -> Proof {
     let mut proof = Proof {
         outcomes: vec![],
         missing_grain: vec![],
@@ -591,7 +599,20 @@ pub fn prove_with(p: &Program, product_scale: Option<u32>, fault: Fault) -> Proo
             product_scale,
             fault,
         };
-        inner.push(rel.query().and_then(|q| references::rewrite(cx, q)));
+        let skipped = again.filter(|a| !a.rels.contains(&id));
+        // The parts of a union are proven together with it
+        if skipped.is_some_and(|_| !rel.is_part()) {
+            inner.push(None);
+        } else {
+            inner.push(rel.query().and_then(|q| references::rewrite(cx, q)));
+        }
+        let own = rel.query().is_some_and(|q| q.exprs().any(Expr::has_today));
+        dated.push(own || p.deps(id).iter().any(|t| *t < id && dated[*t]));
+        if let Some(a) = skipped {
+            proof.outcomes.push(a.proof.outcomes[id].clone());
+            proof.facts.push(a.proof.facts[id].clone());
+            continue;
+        }
         let RelProof {
             mut facts,
             outcomes,
@@ -608,8 +629,6 @@ pub fn prove_with(p: &Program, product_scale: Option<u32>, fault: Fault) -> Proo
             };
             assume(rel, cx.facts, &mut facts, &c.kind, deps);
         }
-        let own = rel.query().is_some_and(|q| q.exprs().any(Expr::has_today));
-        dated.push(own || p.deps(id).iter().any(|t| *t < id && dated[*t]));
         if rel.is_materialized() {
             // The other table is calculated again later, but this one is not
             for c in &mut facts.cols {

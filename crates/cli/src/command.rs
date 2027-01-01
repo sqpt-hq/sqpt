@@ -15,6 +15,7 @@ use sqpt_syntax::{Diagnostic, SourceFile};
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 
 /// How a command uses the schema of the views and tables
@@ -45,6 +46,11 @@ pub trait Command: Sync {
     /// Whether to list the contracts that are proven, and not only the problems
     fn lists_contracts(&self) -> bool {
         true
+    }
+
+    /// Whether it checks the `tested` contracts on the real data
+    fn runs_tests(&self) -> bool {
+        false
     }
 
     /// Finds mistakes in the arguments before the proof
@@ -178,6 +184,9 @@ impl Command for Run {
     fn database(&self) -> Option<&OsStr> {
         Some(&self.database)
     }
+    fn runs_tests(&self) -> bool {
+        true
+    }
     fn execute(&self, Proven { sql, files, .. }: &Proven) -> u8 {
         exec::run(sql, &self.database, self.verify, self.combine, files)
     }
@@ -224,27 +233,69 @@ fn error(message: &str) -> u8 {
     ERROR
 }
 
-fn errors<'a>(files: &[SourceFile], list: impl ExactSizeIterator<Item = &'a Diagnostic>) -> u8 {
+fn errors<'a>(files: &[SourceFile], list: impl ExactSizeIterator<Item = &'a Diagnostic>) -> Stop {
     let n = list.len();
     for d in list {
         eprintln!("{}", render::diagnostic("error", files, d));
     }
-    eprintln!("errors: {n}");
-    ERROR
+    Stop {
+        code: ERROR,
+        why: Some(format!("{n} {}", if n == 1 { "error" } else { "errors" })),
+    }
+}
+
+/// Why a command ended early. The step that failed has already shown the details
+struct Stop {
+    code: u8,
+    /// What to say at the end. None if the last message says everything
+    why: Option<String>,
+}
+
+impl From<u8> for Stop {
+    fn from(code: u8) -> Stop {
+        Stop { code, why: None }
+    }
+}
+
+fn unproven(why: String) -> Stop {
+    Stop {
+        code: UNPROVEN,
+        why: Some(why),
+    }
 }
 
 /// Reads the files, proves the contracts, and then executes the command. Returns the exit code
 pub fn run(args: &args::Input, command: &dyn Command) -> u8 {
-    prove_and_execute(args, command).unwrap_or_else(|code| code)
+    // Commands that change something also clean up after an internal error
+    let result = catch_unwind(AssertUnwindSafe(|| prove_and_execute(args, command)));
+    let stop = match result.unwrap_or_else(|_| Err(ERROR.into())) {
+        Ok(good) => {
+            if command.lists_contracts() {
+                println!("\n{} passed: {good}", report::GOOD);
+            }
+            return 0;
+        }
+        Err(stop) => stop,
+    };
+    let code = command.after_failure(stop.code);
+    if let Some(why) = stop.why {
+        let line = format!("\n{} failed: {why}", report::BAD);
+        if command.lists_contracts() {
+            println!("{line}");
+        } else {
+            eprintln!("{line}");
+        }
+    }
+    code
 }
 
-/// An `Err` is the exit code of a step that failed. The step has already shown why
-fn prove_and_execute(args: &args::Input, command: &dyn Command) -> Result<u8, u8> {
+/// Returns what to say at the end
+fn prove_and_execute(args: &args::Input, command: &dyn Command) -> Result<String, Stop> {
     let input = load(args).map_err(|e| error(&e))?;
     let files = &input.files;
     let mut program = input.compile().map_err(|e| errors(files, e.iter()))?;
     if let Some(e) = input.output.unknown_source(&program) {
-        return Err(error(&e));
+        return Err(error(&e).into());
     }
     let target = Target::choose(args, command, &input.output).map_err(|e| error(&e))?;
     if let Some(env) = target.env {
@@ -274,7 +325,8 @@ fn prove_and_execute(args: &args::Input, command: &dyn Command) -> Result<u8, u8
         return Err(error(&format!(
             "{} needs a schema, to know where to create the views and tables. Give it with --schema, or in the settings of a project",
             d.name()
-        )));
+        ))
+        .into());
     }
     let units = report::units(&program, d);
     let summary = report::print(&units, d, files, command.lists_contracts());
@@ -287,30 +339,40 @@ fn prove_and_execute(args: &args::Input, command: &dyn Command) -> Result<u8, u8
         d,
         schema: target.schema,
     };
-    Ok(command.execute(&Proven { sql, units, files }))
+    match command.execute(&Proven { sql, units, files }) {
+        0 => Ok(summary.good(command.runs_tests())),
+        UNPROVEN => Err(unproven("the real data does not match".into())),
+        code => Err(code.into()),
+    }
 }
 
 /// `check --dialect all`: shows the result with exact arithmetic first, and then what changes between the dialects
-fn compare(args: &args::Input, p: &Program, target: &Target, files: &[SourceFile]) -> Result<u8, u8> {
+fn compare(args: &args::Input, p: &Program, target: &Target, files: &[SourceFile]) -> Result<String, Stop> {
     let exact = dialect::ALL[0];
     let summary = report::print(&report::units(p, exact), exact, files, true);
-    let (unproven, errors) = report::compare(p, &target.dialects, target.schema, files);
+    let (not_everywhere, errors) = report::compare(p, &target.dialects, target.schema, files);
     if errors {
-        return Err(ERROR);
+        return Err(Stop {
+            code: ERROR,
+            why: Some("not every dialect supports this SQL".into()),
+        });
     }
-    if unproven {
-        return Err(UNPROVEN);
+    accept(&summary, args.strict)?;
+    if not_everywhere {
+        return Err(unproven("not every contract is proven on every dialect".into()));
     }
-    accept(&summary, args.strict).map(|()| 0)
+    Ok(summary.good(false))
 }
 
-fn accept(summary: &report::Summary, strict: bool) -> Result<(), u8> {
+fn accept(summary: &report::Summary, strict: bool) -> Result<(), Stop> {
     if summary.failed() {
-        return Err(UNPROVEN);
+        return Err(unproven(summary.problems()));
     }
     if strict && summary.tested > 0 {
-        eprintln!("--strict: failing because {} contracts are `tested`, not proven", summary.tested);
-        return Err(UNPROVEN);
+        return Err(unproven(format!(
+            "with --strict, `tested` contracts are not allowed ({})",
+            summary.tested
+        )));
     }
     Ok(())
 }

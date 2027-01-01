@@ -12,7 +12,7 @@ mod sql;
 
 use sqpt_core::eval::{Db, Rounding, Value, compute, holds};
 use sqpt_core::ir::*;
-use sqpt_core::prove::{BadCast, Explanation, Fault, Fix, Outcome, Proof, explain, prove, prove_for, prove_with};
+use sqpt_core::prove::{BadCast, Explanation, Fault, Fix, Outcome, Proof, explain, missing_contracts, prove, prove_for, prove_with};
 use sqpt_core::search::{Pool, Rng, random_sources};
 use sqpt_syntax::ast::BinOp;
 use sqpt_syntax::{Dec, Round, Span};
@@ -273,6 +273,37 @@ fn check_fixes(p: &Program, proof: &Proof) -> Result<u64, String> {
     Ok(n)
 }
 
+/// How many unproven contracts of a program to look at in `check_missing`
+const MISSING: usize = 12;
+
+/// Adds the suggested contracts to the tables upstream, and checks that the whole proof agrees. Returns the number of suggestions
+fn check_missing(p: &Program, proof: &Proof, rng: &mut Rng) -> Result<u64, String> {
+    let of_a_query = p.rels.iter().enumerate().filter(|(_, rel)| rel.query().is_some() && !rel.is_part());
+    let mut unproven: Vec<_> = of_a_query
+        .flat_map(|(r, rel)| (0..rel.claims.len()).map(move |n| (r, n)))
+        .filter(|(r, n)| matches!(proof.outcomes[*r][*n], Outcome::Unproven(_)))
+        .collect();
+    let mut found = 0;
+    for _ in 0..MISSING.min(unproven.len()) {
+        let (r, n) = unproven.swap_remove(rng.below(unproven.len()));
+        let Some(added) = missing_contracts(p, proof, r, n, None) else {
+            continue;
+        };
+        found += 1;
+        let mut with = p.clone();
+        for (t, c) in &added {
+            with.rels[*t].claims.push(c.clone());
+        }
+        let after = prove(&with);
+        let proven = |o: Option<&Outcome>| matches!(o, Some(Outcome::Proven(_)));
+        if !proven(after.outcomes[r].get(n)) || !added.iter().all(|(t, _)| proven(after.outcomes[*t].last())) {
+            let text = p.claim_text(r, &p.rels[r].claims[n]);
+            return Err(format!("the suggested contracts do not prove {}: {text}", p.rels[r].name));
+        }
+    }
+    Ok(found)
+}
+
 /// Checks the proven contracts of functions on various arguments. Returns the number of proven contracts
 fn check_functions(p: &Program, rng: &mut Rng) -> Result<u64, String> {
     let mut n = 0;
@@ -386,7 +417,7 @@ fn random(count: u64, seed: u64) -> bool {
     let refused = AtomicU64::new(0);
     // case expressions reported complete, those warned about, and how many of those really had a gap
     let (complete, warned, leaked) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
-    let (fixes, functions) = (AtomicU64::new(0), AtomicU64::new(0));
+    let (fixes, missing, functions) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
     // Row numbers reported without ties, those warned about, and tables calculated again in another row order
     let (unique, tied, repeated) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
     let (safe_casts, bad_casts) = (AtomicU64::new(0), AtomicU64::new(0));
@@ -426,6 +457,12 @@ fn random(count: u64, seed: u64) -> bool {
                     fixes.fetch_add(n, Relaxed);
                 }
                 Err(e) => failures.lock().unwrap().push(format!("[wrong suggested fix]\n{e}\n{text}")),
+            }
+            match check_missing(&p, proof, &mut rng.clone()) {
+                Ok(n) => {
+                    missing.fetch_add(n, Relaxed);
+                }
+                Err(e) => failures.lock().unwrap().push(format!("[wrong suggested contract]\n{e}\n{text}")),
             }
             let proven = proven(&proof.outcomes);
             for (r, n, o) in &proven {
@@ -593,6 +630,7 @@ fn random(count: u64, seed: u64) -> bool {
     );
     println!("proven function contracts: {}", functions.into_inner());
     println!("suggested fixes applied and checked: {}", fixes.into_inner());
+    println!("suggested contracts added and checked: {}", missing.into_inner());
     println!("data sets run with rounded products: {}", rounded.into_inner());
     println!(
         "tables and contracts compared with DuckDB: {}, data sets with a runtime overflow: {}",

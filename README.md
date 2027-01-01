@@ -50,8 +50,8 @@ group by customer_id;
 `sqpt run` proves it and creates the view in DuckDB:
 
 ```
-  proven       grain customer_id
-  proven       ensures sum(total) = sum(orders.amount)
+  ✓ proven       grain customer_id
+  ✓ proven       ensures sum(total) = sum(orders.amount)
 ```
 
 If you then join a table that has several payments per order, sales are counted more than once. sqpt refuses to run the query, and suggests a fix:

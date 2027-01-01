@@ -52,14 +52,18 @@ sqpt run --database shop.duckdb sales.sqpt
 
 ```text
 model customer_sales (view)
-  proven       grain customer_id
-  proven       ensures sum(total) = sum(orders.amount)
+  ✓ proven       grain customer_id
+  ✓ proven       ensures sum(total) = sum(orders.amount)
 
 contracts: 2 proven, 0 conditional, 0 tested, 0 unproven
-`source` declarations that match the real data: 8
+✓ `source` declarations that match the real data: 8
 created in shop.duckdb:
   view customer_sales
+
+✓ passed: all 2 contracts are proven
 ```
+
+`✓` marks what is fine and `✗` what is not. `•` marks what depends on a test on the real data, which `run` does and `check` does not. The last line says whether everything passed.
 
 sqpt proved both promises from the SQL alone, checked that the data matches the `source`, and created a view. (It also prints a note about bugs in DuckDB. See [DuckDB bugs](duckdb-bugs.md).)
 

@@ -3,9 +3,16 @@
 use crate::render;
 use sqpt_core::dialect::{self, Dialect};
 use sqpt_core::ir::*;
-use sqpt_core::prove::{BadCast, BadNotIn, Explanation, Fix, Outcome, Proof, Unit as RowUnit, explain, grain_candidates, prove_for};
+use sqpt_core::prove::{
+    BadCast, BadNotIn, Explanation, Fix, Outcome, Proof, Unit as RowUnit, explain, grain_candidates, missing_contracts, prove_for,
+};
 use sqpt_core::search::{Counterexample, counterexample};
 use sqpt_syntax::{Diagnostic, SourceFile, Span};
+
+/// The marks before what is fine, what is not, and what depends on a test on the real data
+pub const GOOD: &str = "✓";
+pub const BAD: &str = "✗";
+const OPEN: &str = "•";
 
 #[derive(Default)]
 pub struct Summary {
@@ -17,11 +24,46 @@ pub struct Summary {
     pub casts: usize,
     /// `not in` that a NULL could make useless
     pub not_in: usize,
+    pub warnings: usize,
 }
 
 impl Summary {
     pub fn failed(&self) -> bool {
         self.unproven + self.casts + self.not_in > 0
+    }
+
+    /// What is wrong, in a few words
+    pub fn problems(&self) -> String {
+        let all = [
+            (self.unproven, "contract is not proven", "contracts are not proven"),
+            (self.casts, "`cast` could fail", "`cast`s could fail"),
+            (self.not_in, "`not in` could remove all rows", "`not in`s could remove all rows"),
+        ];
+        let some = all.iter().filter(|(n, ..)| *n > 0);
+        some.map(|(n, one, many)| format!("{n} {}", if *n == 1 { one } else { many }))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    /// What is fine. `ran` says whether the tests ran on the real data
+    pub fn good(&self, ran: bool) -> String {
+        let mut s = match (self.proven + self.conditional + self.tested, self.proven) {
+            (0, _) => "there are no contracts".into(),
+            (1, 1) => "the contract is proven".into(),
+            (all, n) if n == all => format!("all {n} contracts are proven"),
+            (all, n) => format!("{n} of {all} contracts are proven"),
+        };
+        if self.tested + self.conditional > 0 {
+            s += if ran {
+                ", and the tests of the others hold on the real data"
+            } else {
+                ". The others depend on tests on the real data, which `sqpt run` does"
+            };
+        }
+        if self.warnings > 0 {
+            s += &format!(" (warnings: {})", self.warnings);
+        }
+        s
     }
 }
 
@@ -366,6 +408,7 @@ pub fn print(units: &[Unit], d: &dyn Dialect, files: &[SourceFile], list: bool) 
         println!();
     }
     for f in units.iter().flat_map(|u| findings(u.program, &u.proof, &u.exact, d)) {
+        s.warnings += f.is_warning() as usize;
         eprintln!("{}", f.render(files));
     }
     if list {
@@ -393,14 +436,14 @@ fn print_claims(p: &Program, proof: &Proof, s: &mut Summary, list: bool) {
             match o {
                 Outcome::Proven(d) if d.is_empty() => {
                     s.proven += 1;
-                    say!("  proven       {text}");
+                    say!("  {GOOD} proven       {text}");
                 }
                 Outcome::Proven(deps) => {
                     s.conditional += 1;
-                    say!("  conditional  {text}");
+                    say!("  {OPEN} conditional  {text}");
                     for (t, m) in deps {
                         say!(
-                            "               holds only if this test passes: {}: {}",
+                            "                 holds only if this test passes: {}: {}",
                             name(*t),
                             p.claim_text(*t, &p.rels[*t].claims[*m])
                         );
@@ -408,11 +451,11 @@ fn print_claims(p: &Program, proof: &Proof, s: &mut Summary, list: bool) {
                 }
                 Outcome::Tested => {
                     s.tested += 1;
-                    say!("  tested       {text}");
+                    say!("  {OPEN} tested       {text}");
                 }
                 Outcome::Unproven(_) => {
                     s.unproven += 1;
-                    say!("  unproven     {text}");
+                    say!("  {BAD} unproven     {text}");
                 }
             }
         }
@@ -447,14 +490,14 @@ fn not_in<'a>(p: &'a Program, proof: &'a Proof) -> impl Iterator<Item = &'a BadN
 /// Unproven contracts, gaps in `case` and ties in orders
 pub fn findings(p: &Program, proof: &Proof, exact: &Proof, d: &dyn Dialect) -> Vec<Finding> {
     let mut out = vec![];
-    for (r, rel) in p.rels.iter().enumerate() {
-        for (n, (c, o)) in rel.claims.iter().zip(&proof.outcomes[r]).enumerate() {
+    for r in 0..p.rels.len() {
+        for (n, o) in proof.outcomes[r].iter().enumerate() {
             let Outcome::Unproven(why) = o else { continue };
             let mut why: Vec<String> = why.iter().map(|w| format!("reason: {w}")).collect();
             if !is_unproven(&exact.outcomes[r][n]) {
                 why.push(rounding_note(d));
             }
-            out.push(failure(p, proof, r, c, why));
+            out.push(failure(p, proof, r, n, why, d.product_scale()));
         }
     }
     out.extend(casts(p, proof).map(|c| bad_cast(p, c)));
@@ -586,7 +629,8 @@ fn bad_cast(p: &Program, c: &BadCast) -> Finding {
     Finding::new("unproven", d)
 }
 
-fn failure(p: &Program, proof: &Proof, r: RelId, c: &Claim, mut notes: Vec<String>) -> Finding {
+fn failure(p: &Program, proof: &Proof, r: RelId, n: usize, mut notes: Vec<String>, product_scale: Option<u32>) -> Finding {
+    let c = &p.rels[r].claims[n];
     let text = p.claim_text(r, c);
     let found = counterexample(p, r, &c.kind);
     let explanation = explain(p, proof, r, &c.kind);
@@ -606,12 +650,15 @@ fn failure(p: &Program, proof: &Proof, r: RelId, c: &Claim, mut notes: Vec<Strin
             .into_iter()
             .filter(|u| *u != r)
             .any(|u| proof.outcomes[u].iter().any(|o| matches!(o, Outcome::Unproven(_))));
-        if upstream {
+        let missing = missing_contracts(p, proof, r, n, product_scale);
+        if let Some(missing) = &missing {
+            notes.push(add_contracts(p, missing));
+        } else if upstream {
             notes.push(
                 "there is an unproven contract upstream. Unproven contracts cannot be used in proofs, so fix the upstream one first".into(),
             );
         }
-        if !p.is_function {
+        if missing.is_none() && !p.is_function {
             notes.push("if you know why it cannot be proven, check it on the real data with `tested ... because 'reason'`".into());
         }
         format!("cannot prove contract `{text}`")
@@ -626,6 +673,15 @@ fn failure(p: &Program, proof: &Proof, r: RelId, c: &Claim, mut notes: Vec<Strin
         places: explanation.map(|e| fanouts(p, r, &e)).unwrap_or_default(),
         example: found.map(|ce| example(p, r, c, &ce)).unwrap_or_default(),
     }
+}
+
+/// The contracts to add upstream, which are known to work
+fn add_contracts(p: &Program, missing: &[(RelId, Claim)]) -> String {
+    let lines = missing
+        .iter()
+        .map(|(t, c)| format!("\nin {} `{}`: {}", kind_name(p, *t), full_name(p, *t), p.claim_text(*t, c)));
+    let it = if missing.len() == 1 { "this contract" } else { "these contracts" };
+    format!("to prove it, add {it}:{}", lines.collect::<String>())
 }
 
 fn example(p: &Program, r: RelId, c: &Claim, ce: &Counterexample) -> String {
