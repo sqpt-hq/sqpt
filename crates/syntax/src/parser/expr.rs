@@ -667,6 +667,53 @@ impl Parser<'_> {
         Ok(ExprKind::Call { name, args })
     }
 
+    fn filter(&mut self) -> Result<Option<Expr>> {
+        if !self.eat("filter") {
+            return Ok(None);
+        }
+        self.expect_sym("(")?;
+        self.expect("where")?;
+        let filter = self.expr()?;
+        self.expect_sym(")")?;
+        Ok(Some(filter))
+    }
+
+    fn string_agg(&mut self, start: Span) -> Result<ExprKind> {
+        let distinct = self.eat("distinct");
+        let arg = self.expr()?;
+        self.expect_sym(",")?;
+        let Tok::Str(separator) = self.peek().tok.clone() else {
+            return self.unexpected("the text to put between the values, such as `', '`");
+        };
+        self.next();
+        if self.at_sym(")") {
+            return Err(Diagnostic::new(
+                start.to(self.peek().span),
+                "`string_agg` needs `order by`, such as `string_agg(name, ', ' order by name)`",
+            )
+            .note("without an order, the result can change on each run even if the data is the same"));
+        }
+        self.expect("order")?;
+        self.expect("by")?;
+        let mut order = vec![self.order_key()?];
+        while self.eat_sym(",") {
+            order.push(self.order_key()?);
+        }
+        self.expect_sym(")")?;
+        let filter = self.filter()?;
+        if self.at("over") {
+            return Err(Diagnostic::new(self.peek().span, "`string_agg` cannot be used with `over`")
+                .note("use it with GROUP BY in a WITH, and join the result"));
+        }
+        Ok(ExprKind::StringAgg(Box::new(StringAgg {
+            distinct,
+            arg,
+            separator,
+            order,
+            filter,
+        })))
+    }
+
     pub(super) fn call(&mut self, name: &str, start: Span) -> Result<ExprKind> {
         if matches!(name, "row_number" | "rank" | "dense_rank" | "lag" | "lead") {
             return self.window_call(name);
@@ -685,6 +732,7 @@ impl Parser<'_> {
                 self.expect_sym(")")?;
                 return Ok(ExprKind::Coalesce(v));
             }
+            "string_agg" => return self.string_agg(start),
             "date_trunc" => return self.trunc(),
             "extract" => return self.extract(),
             "today" => {
@@ -724,13 +772,7 @@ impl Parser<'_> {
             (self.eat("distinct"), Some(Box::new(self.expr()?)))
         };
         self.expect_sym(")")?;
-        let mut filter = None;
-        if self.eat("filter") {
-            self.expect_sym("(")?;
-            self.expect("where")?;
-            filter = Some(Box::new(self.expr()?));
-            self.expect_sym(")")?;
-        }
+        let filter = self.filter()?.map(Box::new);
         if self.at("over") {
             if distinct {
                 return Err(Diagnostic::new(start.to(self.peek().span), "`distinct` cannot be used with `over`")

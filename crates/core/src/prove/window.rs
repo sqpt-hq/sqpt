@@ -9,12 +9,13 @@
 
 use super::*;
 
-/// A function with `over` whose order can have ties, which changes the result
+/// A function with `over`, or a `string_agg`, whose order can have ties, which changes the result
 #[derive(Debug, Clone, PartialEq)]
 pub struct Tie {
     pub rel: RelId,
-    /// None if it is in QUALIFY
+    /// None if it is in `place`
     pub column: Option<usize>,
+    pub place: &'static str,
     /// Columns that make the order unique when added to it: (index of the table in the query, column index)
     pub add: Vec<(usize, usize)>,
 }
@@ -235,6 +236,24 @@ impl<'a> Prover<'a> {
         w.keys().filter_map(column).collect()
     }
 
+    /// All `string_agg`: (index of the output column, or the number of columns for those in HAVING)
+    fn string_aggs(&self) -> Vec<(usize, &'a StringAgg)> {
+        let all = self.q.items.iter().chain(&self.q.having).enumerate();
+        all.flat_map(|(i, e)| e.string_aggs().into_iter().map(move |s| (i, s))).collect()
+    }
+
+    /// Whether rows of a group with the same order, and the same values in `add`, always have the same text
+    fn decides_text(&self, s: &StringAgg, add: &[(usize, usize)]) -> Option<Deps> {
+        let ordered = || s.order.iter().map(|o| &o.expr);
+        if s.distinct || ordered().any(|e| *e == s.x) || self.fault == Fault::StringAggIgnoresTies {
+            return Some(Deps::new());
+        }
+        let column = |x: &Expr| if let Expr::Col(t, c) = x { Some(Attr::Col(*t, *c)) } else { None };
+        let known = self.q.group_by.iter().chain(ordered()).filter_map(column);
+        let c = closure(known.chain(add.iter().map(|(t, c)| Attr::Col(*t, *c))), &self.fds);
+        Prover::all(&c, s.x.columns().into_iter().map(|(t, c)| Attr::Col(t, c)))
+    }
+
     pub(super) fn stable(&self) -> Option<Deps> {
         let mut deps = Deps::new();
         for f in &self.facts {
@@ -243,7 +262,16 @@ impl<'a> Prover<'a> {
         for (_, e) in self.windows().into_iter().filter(|(_, w)| w.needs_order()) {
             deps.extend(self.decides(Self::sorted_by(e).into_iter())?);
         }
+        for (_, s) in self.string_aggs() {
+            deps.extend(self.decides_text(s, &[])?);
+        }
         Some(deps)
+    }
+
+    /// The columns of a grain of each table, as far as they are known
+    fn all_grains(&self) -> Vec<(usize, usize)> {
+        let grains = self.facts.iter().enumerate().filter_map(|(t, f)| Some((t, &f.grains.first()?.0)));
+        grains.flat_map(|(t, g)| g.iter().map(move |c| (t, *c))).collect()
     }
 
     pub(super) fn ties(&self, rel: RelId) -> Vec<Tie> {
@@ -258,13 +286,23 @@ impl<'a> Prover<'a> {
                 continue;
             }
             seen.push(e);
-            let grains = self.facts.iter().enumerate().filter_map(|(t, f)| Some((t, &f.grains.first()?.0)));
-            let all = grains.flat_map(|(t, g)| g.iter().map(move |c| (t, *c))).collect();
             out.push(Tie {
                 rel,
                 column: (column < self.q.items.len()).then_some(column),
-                add: explain::minimal(all, with).unwrap_or_default(),
+                add: explain::minimal(self.all_grains(), with).unwrap_or_default(),
+                place: "QUALIFY",
             });
+        }
+        for (column, s) in self.string_aggs() {
+            let with = |add: &[(usize, usize)]| self.decides_text(s, add).is_some();
+            if !with(&[]) {
+                out.push(Tie {
+                    rel,
+                    column: (column < self.q.items.len()).then_some(column),
+                    add: explain::minimal(self.all_grains(), with).unwrap_or_default(),
+                    place: "HAVING",
+                });
+            }
         }
         out
     }

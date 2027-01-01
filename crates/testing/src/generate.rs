@@ -68,7 +68,7 @@ fn shape(p: &Program) -> String {
     for r in &mut p.rels {
         r.span = Default::default();
         r.claims.iter_mut().for_each(|c| c.span = Default::default());
-        if let Some(query) = r.query_mut() {
+        if let Some(query) = r.written_mut() {
             for t in &mut query.tables {
                 t.span = Default::default();
                 t.not_in.iter_mut().for_each(|n| n.span = Default::default());
@@ -937,7 +937,8 @@ impl Gen<'_> {
         let types: Vec<Type> = (0..1 + self.rng.below(3))
             .map(|i| if i == 1 && self.rng.chance(40) { Type::Text } else { self.ty() })
             .collect();
-        let word = self.rng.pick(&[" union all ", " union all ", " union all ", " union "]).to_string();
+        let words = [" union all ", " union all ", " union all ", " union ", " except ", " intersect "];
+        let word = self.rng.pick(&words).to_string();
         let n = *self.rng.pick(&[2, 2, 2, 3]);
         let first = self.rng.below(n);
         let parts: Vec<String> = (0..n).map(|k| self.branch(&types, k != first, scope)).collect();
@@ -953,9 +954,106 @@ impl Gen<'_> {
         (table, contract, parts.join(&word))
     }
 
+    fn full_join(&mut self, name: String, scope: &[Table]) -> (Table, String, String) {
+        let tables = [0, 1].map(|_| scope[self.rng.below(scope.len())].clone());
+        let of = |t: &Table, i: usize| -> Vec<Column> { t.cols.iter().map(|(c, ty)| (format!("t{i}.{c}"), *ty)).collect() };
+        let (left, right) = (of(&tables[0], 0), of(&tables[1], 1));
+        // The pairs of columns in ON
+        let mut keys: Vec<(Column, Column)> = vec![];
+        for _ in 0..*self.rng.pick(&[1, 1, 2]) {
+            let y = if self.rng.chance(70) {
+                right[0].clone()
+            } else {
+                self.rng.pick(&right).clone()
+            };
+            let first = left[0].1 == y.1 && self.rng.chance(60);
+            let x = if first {
+                Some(left[0].clone())
+            } else {
+                self.column(&left, Some(y.1))
+            };
+            keys.extend(x.map(|x| (x, y)));
+        }
+        if keys.is_empty() {
+            return self.select(name, scope);
+        }
+        let using = keys.len() == 1 && keys[0].0.0 == "t0.c0" && keys[0].1.0 == "t1.c0" && self.rng.chance(40);
+        let on = if using {
+            "using (c0)".into()
+        } else {
+            let on: Vec<String> = keys.iter().map(|(x, y)| format!("{} = {}", x.0, y.0)).collect();
+            format!("on {}", on.join(" and "))
+        };
+        let mut from = format!("from {} t0 full join {} t1 {on}", tables[0].name, tables[1].name);
+        let mut all: Vec<Column> = left.iter().chain(&right).cloned().collect();
+        if !using && self.rng.chance(25) {
+            let t = scope[self.rng.below(scope.len())].clone();
+            let more = of(&t, 2);
+            all.extend(more.clone());
+            let kind = self.rng.pick(&["join", "left join"]).to_string();
+            let on = match self.column(&left, Some(more[0].1)) {
+                Some(l) => format!("coalesce({}, {}) = {}", l.0, self.constant(l.1), more[0].0),
+                None => self.condition(&all),
+            };
+            from += &format!(" {kind} {} t2 on {on}", t.name);
+        }
+        let mut items: Vec<Column> = vec![];
+        for (x, y) in &keys {
+            if self.rng.chance(80) {
+                items.push(match self.rng.below(4) {
+                    _ if using => ("c0".into(), x.1),
+                    0 => (format!("coalesce({}, {})", y.0, x.0), x.1),
+                    _ => (format!("coalesce({}, {})", x.0, y.0), x.1),
+                });
+            }
+        }
+        for _ in 0..1 + self.rng.below(3) {
+            let v = match self.rng.below(5) {
+                0 => {
+                    let (x, t) = self.rng.pick(&left).clone();
+                    let other = self.column(&right, Some(t)).map_or(self.constant(t), |c| c.0);
+                    (format!("coalesce({x}, {other})"), t)
+                }
+                1 | 2 => self.rng.pick(&all).clone(),
+                _ => self.value(&all),
+            };
+            items.push(v);
+        }
+        if items.iter().all(|i| is_inexact(&i.0)) {
+            items.push(all[0].clone());
+        }
+        let mut filter = " where";
+        if self.rng.chance(25) {
+            from += &format!("{filter} {}", self.condition(&all));
+            filter = " and";
+        }
+        if self.rng.chance(10) {
+            from += &format!("{filter} {}", self.test(&all, scope));
+        }
+        let out: Vec<Column> = items.iter().enumerate().map(|(i, (_, t))| (format!("c{i}"), *t)).collect();
+        let list: Vec<String> = items.iter().zip(&out).map(|(i, o)| format!("{} as {}", i.0, o.0)).collect();
+        let mut bases = vec![];
+        for t in &tables {
+            let numbers = t.cols.iter().filter(|c| matches!(c.1, Type::Int | Type::Decimal));
+            bases.extend(numbers.map(|c| (t.name.clone(), c.0.clone())));
+        }
+        let targets = self.targets(scope);
+        let contract = self.contract(&out, &bases, &targets);
+        let exact = items.iter().zip(out).filter(|(i, _)| !is_inexact(&i.0));
+        let table = Table {
+            name,
+            cols: exact.map(|(_, o)| o).collect(),
+            bases: vec![],
+            ranks: vec![],
+        };
+        (table, contract, format!("select {} {from}", list.join(", ")))
+    }
+
     fn relation(&mut self, name: String, scope: &[Table]) -> (Table, String, String) {
         if self.rng.chance(25) {
             self.union(name, scope)
+        } else if self.rng.chance(12) {
+            self.full_join(name, scope)
         } else {
             self.select(name, scope)
         }
@@ -1147,6 +1245,27 @@ impl Gen<'_> {
             let Some((c, t)) = g.column(pool, None) else {
                 return ("count(*)".into(), Type::Int);
             };
+            if let Some((x, _)) = g.column(&cols, Some(Type::Text))
+                && g.rng.chance(25)
+            {
+                let desc = g.rng.pick(&["", " desc"]).to_string();
+                let by = match g.rng.below(4) {
+                    0 => x.clone(),
+                    1 => format!("{}, {}", g.rng.pick(&cols).0, g.rng.pick(&cols).0),
+                    _ => g.rng.pick(&cols).0.clone(),
+                };
+                let filter = if g.rng.chance(20) {
+                    format!(" filter (where {})", g.condition(&cols))
+                } else {
+                    String::new()
+                };
+                let sql = if g.rng.chance(25) {
+                    format!("string_agg(distinct {x}, ', ' order by {x}{desc}){filter}")
+                } else {
+                    format!("string_agg({x}, '-' order by {by}{desc}){filter}")
+                };
+                return (sql, Type::Text);
+            }
             let any = g.column(&cols, None).unwrap();
             if g.rng.chance(15) {
                 let when = g.condition(&cols);

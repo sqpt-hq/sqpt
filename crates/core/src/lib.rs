@@ -4,6 +4,7 @@ pub mod dialect;
 pub mod digits;
 pub mod emit;
 pub mod eval;
+pub mod full;
 pub mod ir;
 pub mod prove;
 mod resolve;

@@ -10,16 +10,17 @@ mod fault;
 mod keys;
 mod linear;
 mod nulls;
+mod parts;
 mod range;
 mod references;
 mod rows;
 mod scalar;
 mod time;
-mod union;
 mod values;
 mod window;
 
 use crate::eval::{compare_constants, convert_constant};
+use crate::full::split;
 use crate::ir::*;
 use sqpt_syntax::ast::{AggFunc, BinOp, JoinKind, Type};
 use sqpt_syntax::{Dec, Round, Span};
@@ -36,6 +37,7 @@ pub use keys::grain_candidates;
 use keys::*;
 pub use nulls::BadNotIn;
 use nulls::*;
+use parts::Parts;
 use range::*;
 use values::Domain;
 pub use values::Gap;
@@ -546,7 +548,7 @@ pub struct Proof {
     pub gaps: Vec<Gap>,
     /// `cast`s that could fail
     pub casts: Vec<BadCast>,
-    /// `row_number()` whose order can have ties (warnings)
+    /// Orders that can have ties, which changes the result (warnings)
     pub ties: Vec<Tie>,
     /// `not in` where a NULL could remove all rows
     pub not_in: Vec<BadNotIn>,
@@ -661,10 +663,27 @@ fn prove_rel(cx: Context, id: RelId, inner: &[Option<(Query, Deps)>]) -> RelProo
     if rel.is_source() {
         return simple(source_facts(rel, cx.fault), vec![]);
     }
-    if let Some(union) = union::Union::new(cx, id, inner) {
-        return simple(union.derived(), claims(&|k| union.claim(k)));
+    if let Some(parts) = Parts::new(cx, id, inner) {
+        let other = rel.full_join().map(|q| split(q, 1, &cx.p.query_col_ty(q)));
+        let turned = other.as_ref().map(|s| Parts::turned(cx, id, s));
+        let claim = |k: &ClaimKind| {
+            let first = parts.claim(k);
+            let second = match (&first, &turned) {
+                (Outcome::Unproven(_), Some(t)) => t.claim(k),
+                _ => return first,
+            };
+            let about_second = turned.as_ref().is_some_and(|t| t.is_about_head(k)) && !parts.is_about_head(k);
+            match second {
+                Outcome::Unproven(_) if !about_second => first,
+                second => second,
+            }
+        };
+        let mut facts = parts.derived();
+        parts.add_head_facts(&mut facts);
+        turned.iter().for_each(|t| t.add_head_facts(&mut facts));
+        return simple(facts, claims(&claim));
     }
-    let written = Prover::new(cx, rel.query().expect("neither a source nor a union"));
+    let written = Prover::new(cx, rel.query().expect("one SELECT"));
     let inner = inner[id].as_ref().map(|(q, d)| (Prover::new(cx, q), d));
     // If the rewritten query relies on nothing, its facts replace those of the query as written
     let prover = inner.as_ref().filter(|(_, d)| d.is_empty()).map_or(&written, |(x, _)| x);
@@ -693,7 +712,7 @@ fn repeatable(cx: Context, kind: &ClaimKind, o: Outcome) -> Outcome {
         (Some(t), Outcome::Proven(d)) => match &cx.facts[t].stable {
             Some(s) => Outcome::Proven(&d | s),
             None => Outcome::Unproven(vec![format!(
-                "the result of `{}` can change on each run when the order of its `row_number()` has ties, so the two cannot be compared",
+                "the result of `{}` can change on each run when its order has ties, so the two cannot be compared",
                 cx.p.rels[t].name
             )]),
         },

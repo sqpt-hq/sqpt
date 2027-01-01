@@ -6,6 +6,9 @@ impl Dialect for Snowflake {
     fn name(&self) -> &'static str {
         "snowflake"
     }
+    fn string_agg(&self, x: &str, separator: &str, order: &str) -> String {
+        format!("listagg({x}, {separator}) within group (order by {order})")
+    }
     fn has_qualify(&self) -> bool {
         true
     }

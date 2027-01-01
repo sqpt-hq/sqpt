@@ -11,8 +11,9 @@ use paths::*;
 use scope::*;
 
 use crate::eval::convert_constant;
+use crate::full;
 use crate::ir::*;
-use sqpt_syntax::ast::{self, BinOp, ExprKind, Item, Type};
+use sqpt_syntax::ast::{self, BinOp, ExprKind, Item, JoinKind, SetOp, Type};
 use sqpt_syntax::time::{DAY, Part, Unit, add_months, clear_days_since, date_of, in_range, is_month_start, start_of_date};
 use sqpt_syntax::{Diagnostic, Result, Span};
 use std::cell::RefCell;
@@ -253,6 +254,7 @@ impl Builder<'_> {
             fns: &self.fns,
             args: None,
             merged: vec![],
+            either: vec![],
             unnamed: None,
             windows: false,
         };
@@ -418,12 +420,13 @@ impl Builder<'_> {
         }
         // Columns are matched by position. Different names often mean a wrong order
         let first = &selects[0].1;
+        let op = b.op.name();
         for (k, (_, cols)) in selects.iter().enumerate().skip(1) {
             if cols.len() != first.len() {
                 return Err(Some(Diagnostic::new(
                     keyword(b.selects[k].span),
                     format!(
-                        "the SELECTs in this union have different numbers of columns: SELECT 1 has {}, but SELECT {} has {}",
+                        "the SELECTs in this {op} have different numbers of columns: SELECT 1 has {}, but SELECT {} has {}",
                         first.len(),
                         k + 1,
                         cols.len()
@@ -435,13 +438,15 @@ impl Builder<'_> {
                     Diagnostic::new(
                         c.span,
                         format!(
-                            "the SELECTs in this union have different column names: where SELECT 1 has `{}`, SELECT {} has `{}`",
+                            "the SELECTs in this {op} have different column names: where SELECT 1 has `{}`, SELECT {} has `{}`",
                             want.name,
                             k + 1,
                             c.name
                         ),
                     )
-                    .note("union matches columns by position, not by name. Use the same order, or give them the same name with `as`"),
+                    .note(format!(
+                        "{op} matches columns by position, not by name. Use the same order, or give them the same name with `as`"
+                    )),
                 ));
             }
         }
@@ -453,7 +458,7 @@ impl Builder<'_> {
                     Diagnostic::new(
                         cols[i].span,
                         format!(
-                            "column `{}` has different types in this union: {} and {} cannot be combined",
+                            "column `{}` has different types in this {op}: {} and {} cannot be combined",
                             cols[i].name,
                             ty.map_or("", Type::name),
                             cols[i].ty.map_or("", Type::name)
@@ -466,8 +471,44 @@ impl Builder<'_> {
                 ty: ty.ok_or_else(|| null_only(first[i].span))?,
             });
         }
+        let full = selects.iter().position(|(q, _)| q.has_full_join());
+        if let Some(k) = full.filter(|_| selects.len() > 1) {
+            return Err(Some(
+                Diagnostic::new(
+                    keyword(b.selects[k].span),
+                    format!("a SELECT with a FULL JOIN cannot be used directly in `{op}`"),
+                )
+                .note("give it a name with WITH"),
+            ));
+        }
         if selects.len() == 1 {
-            return Ok((Body::Select(Box::new(selects.remove(0).0)), out));
+            let written = Box::new(selects.remove(0).0);
+            if full.is_none() {
+                return Ok((Body::Select(written), out));
+            }
+            let split = full::split(&written, 0, &self.program.query_col_ty(&written));
+            let parts = [split.left, split.rest].map(|query| {
+                self.push(Rel {
+                    name: format!("{owner} (FULL JOIN)"),
+                    span: keyword(b.selects[0].span),
+                    cols: out.clone(),
+                    kind: RelKind::Part { query },
+                    claims: vec![],
+                    docs: Docs::default(),
+                })
+            });
+            return Ok((Body::Full { written, parts }, out));
+        }
+        if matches!(b.op, SetOp::Except | SetOp::Intersect)
+            && let Some(i) = out.iter().position(|c| c.ty == Type::Float)
+        {
+            return Err(Some(
+                Diagnostic::new(
+                    first[i].span,
+                    format!("`{op}` cannot compare floating-point values, such as `{}`", out[i].name),
+                )
+                .note("because of rounding errors, results of division and avg that should be equal can differ"),
+            ));
         }
         let mut parts = vec![];
         for (k, ((query, cols), s)) in selects.into_iter().zip(&b.selects).enumerate() {
@@ -485,7 +526,7 @@ impl Builder<'_> {
                 docs: Docs::default(),
             }));
         }
-        Ok((Body::Union { parts, all: b.all }, out))
+        Ok((Body::Set { parts, op: b.op }, out))
     }
 
     fn select(&mut self, s: &ast::Select, ctes: &[RelId]) -> std::result::Result<(Query, Vec<Output>), Option<Diagnostic>> {
@@ -508,16 +549,22 @@ impl Builder<'_> {
             fns: &self.fns,
             args: None,
             merged: vec![],
+            either: vec![],
             unnamed: None,
             windows: false,
         };
-        let mut tables = vec![];
+        let mut tables: Vec<Table> = vec![];
         for ((t, join, on, using), rel) in refs.into_iter().zip(ids) {
             if scope.tables.iter().any(|(a, _)| *a == t.alias.name) {
                 return Err(Some(Diagnostic::new(
                     t.alias.span,
                     format!("table name `{}` is used twice. Give one of them an alias", t.alias.name),
                 )));
+            }
+            if join == Some(JoinKind::Full) && !tables.is_empty() && tables.len() != 1 {
+                return Err(Some(
+                    Diagnostic::new(t.name.span, "a FULL JOIN must be the first join of a SELECT").note("do the joins before it in a WITH"),
+                ));
             }
             // The columns of the earlier tables that `using` means
             let left = using.iter().map(|n| scope.column(None, n)).collect::<Result<Vec<_>>>()?;
@@ -531,10 +578,16 @@ impl Builder<'_> {
                 };
                 let known = |t: Option<Type>| t.expect("a column has a type");
                 scope::same_kind(&at, known(ty), &at, known(other))?;
+                if join == Some(JoinKind::Full) {
+                    // Either table can have no row
+                    let at = |e: &Expr| e.columns()[0];
+                    scope.either.push((at(&x), at(&y)));
+                }
                 scope.merged.extend(y.columns());
                 equal.push(Expr::Bin(BinOp::Eq, Box::new(x), Box::new(y)));
             }
             let equal = all_of(equal);
+            let ast_on = on;
             let on = match on {
                 None if equal.is_some() => equal,
                 None => None,
@@ -543,6 +596,16 @@ impl Builder<'_> {
                     Some(scope.boolean(e, "ON")?.0)
                 }
             };
+            if join == Some(JoinKind::Full) && !on.iter().flat_map(Expr::conjuncts).all(|e| full::sides(e).is_some()) {
+                return Err(Some(
+                    Diagnostic::new(
+                        ast_on.map_or(t.name.span, |e| e.span),
+                        "the ON of a FULL JOIN can only have `=` between a value of each table, joined with `and`",
+                    )
+                    .note("PostgreSQL cannot do other FULL JOINs")
+                    .note("to filter the rows of one table, do it in a WITH first. In ON, the other rows would stay in the result without a match"),
+                ));
+            }
             tables.push(Table {
                 rel,
                 alias: t.alias.name.clone(),
@@ -614,6 +677,17 @@ impl Builder<'_> {
             having,
             qualify,
         };
+        if q.has_full_join()
+            && (q.distinct || q.is_aggregate() || s.items.iter().any(|i| find_window(&i.expr).is_some()) || q.qualify.is_some())
+        {
+            return Err(Some(
+                Diagnostic::new(
+                    s.joins[0].table.name.span,
+                    "a SELECT with a FULL JOIN cannot have GROUP BY, aggregates, DISTINCT, `over` or QUALIFY",
+                )
+                .note("join in a WITH, and do the rest in the next SELECT"),
+            ));
+        }
         if q.is_aggregate() {
             let windows = s.items.iter().find_map(|i| find_window(&i.expr));
             if let Some(span) = windows.or(s.qualify.as_ref().map(|q| q.span)) {
@@ -675,7 +749,7 @@ fn columns(names: &[ast::Ident], cols: &[Col]) -> Result<Vec<usize>> {
 
 /// Finds a column that is neither a GROUP BY key nor aggregated
 fn ungrouped(e: &Expr, keys: &[Expr]) -> Option<(usize, usize)> {
-    if keys.contains(e) || matches!(e, Expr::Agg(..)) {
+    if keys.contains(e) || matches!(e, Expr::Agg(..) | Expr::StringAgg(_)) {
         return None;
     }
     if let Expr::Col(t, c) = e {

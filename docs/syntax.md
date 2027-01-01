@@ -21,6 +21,9 @@ A `.sqpt` file is SQL with a few additions. This page describes the additions. T
 | [`qualify`](#keeping-only-the-latest-row) | Keep one row per key, such as the latest order |
 | [`sum() over`, `lag`, `rank`](#using-values-of-other-rows-over) | Running totals, shares, and the previous row |
 | [`exists`, `in (select ...)`](#keeping-rows-with-a-match-exists-in) | Keep rows with or without a match in another table |
+| [`union all`](#combining-tables-union-all), [`except`, `intersect`](#comparing-tables-except-intersect) | Combine or compare the rows of two queries |
+| [`full join`](#keeping-all-rows-of-two-tables-full-join) | Keep all rows of two tables |
+| [`string_agg`](#joining-texts-of-several-rows-string_agg) | Put the texts of a group into one |
 | [`at time zone`, `today`, `start_of_day`, `date_trunc`](#dates-and-times) | Say which time zone decides the date, select days, and group by month or week |
 
 In the patterns below, `[ ]` marks an optional part and `...` marks a part that can be repeated.
@@ -937,6 +940,87 @@ select 'store' as channel, order_id, amount, null as discount from store_orders;
 
 Example: `sqpt check examples/union`
 
+### Comparing tables (`except`, `intersect`)
+
+`except` gives the rows of the first SELECT that are not in the second, and `intersect` the rows that are in both:
+
+```sql
+model customers_to_contact
+grain customer_id
+ensures customer_id references customers (customer_id)
+as
+select customer_id from customers
+except
+select customer_id from orders;
+```
+
+- All columns are compared, and NULL counts as the same as NULL. To compare only a key, use [`not exists`](#keeping-rows-with-a-match-exists-in)
+- Duplicates are removed, so all columns together are always a grain. `except all` and `intersect all` are not supported
+- A contract on `except` is proven from the first SELECT. For `intersect`, it is enough that it holds in one of them
+- Columns with results of division or `avg` cannot be compared, because of rounding errors
+
+### Keeping all rows of two tables (`full join`)
+
+A `full join` also keeps the rows of each table that have no match in the other:
+
+```sql
+source shop_days from raw.shop_days (
+  day    date not null,
+  amount int not null check (amount >= 0)
+)
+grain day;
+
+source web_days from raw.web_days (
+  day    date not null,
+  amount int not null check (amount >= 0)
+)
+grain day;
+
+model total_days
+grain day
+ensures day is not null
+ensures day covers shop_days
+ensures day covers web_days
+ensures sum(shop_amount) = sum(shop_days.amount)
+ensures sum(web_amount) = sum(web_days.amount)
+ensures total >= 0
+as
+select
+  day,
+  s.amount as shop_amount,
+  w.amount as web_amount,
+  coalesce(s.amount, 0) + coalesce(w.amount, 0) as total
+from shop_days s
+full join web_days w using (day);
+```
+
+- With `using (day)`, `day` is the one that is not NULL. With `on`, write `coalesce(s.day, w.day)`. Using only `s.day` is a common mistake, because it is NULL for the days that are only in `web_days`. Its grain or `not null` cannot be proven then
+- `on` can only have `=` between a value of each table, joined with `and`. To leave out rows of one table, use `where` in a `with` first. In `on`, such a condition would keep those rows, without a match
+- It has to be the first join of a SELECT. To join three tables this way, join two in a `with`, and then the third
+- It cannot be in the same SELECT as `group by`, aggregates, `distinct`, `over` or `qualify`. Do that in the next SELECT
+
+### Joining texts of several rows (`string_agg`)
+
+`string_agg(text, separator order by ...)` puts the texts of a group into one:
+
+```sql
+model customer_statuses
+grain customer_id
+as
+select
+  customer_id,
+  string_agg(distinct status, ', ' order by status) as statuses,
+  string_agg(status, ' > ' order by order_id) as history
+from orders
+group by customer_id;
+```
+
+- `order by` is required. Without it, the result can change on each run even if the data is the same. For the same reason, sqpt warns you if rows with the same order can have different texts
+- NULL is left out. If there is nothing else, the result is NULL
+- Only a text can be used. Convert other types, such as `cast(order_id as text)`
+- With `distinct`, the order can only be the text itself
+- It cannot be used with `over`
+
 ## SQL that is not supported
 
 | Not supported | Write this instead |
@@ -945,7 +1029,7 @@ Example: `sqpt check examples/union`
 | A calculated column without a name | `calculation as name` |
 | Subqueries except for [`exists` and `in`](#keeping-rows-with-a-match-exists-in), and `with` inside `with` | Another query in the same `with` |
 | `schema.table` in `from` | A [`source`](#source), and its name |
-| `right join`, `full join` | `left join` |
+| `right join` | `left join`, with the two tables swapped |
 | `natural join`, joining with a comma | `join ... on`, or `join ... using` |
 | `group by 1`, `group by all` | The column names |
 | `order by`, `limit` in a query | Nothing. The rows of a model have no order |
@@ -953,6 +1037,7 @@ Example: `sqpt check examples/union`
 | `ntile`, `range between`, a named `window` | `rows between`, or no direct replacement |
 | `distinct on` | [`row_number()`](#keeping-only-the-latest-row) |
 | `concat(a, b)` | `a \|\| b` |
-| `intersect`, `except`, `with recursive` | No direct replacement |
+| `except all`, `intersect all` | `except`, `intersect` |
+| `with recursive` | No direct replacement |
 
-The available functions are `sum`, `count`, `min`, `max`, `avg`, `coalesce`, `cast`, `try_cast`, `date_trunc`, `today`, `start_of_day`, those with [`over`](#using-values-of-other-rows-over), those in [Functions and operators](#functions-and-operators), and your own.
+The available functions are `sum`, `count`, `min`, `max`, `avg`, [`string_agg`](#joining-texts-of-several-rows-string_agg), `coalesce`, `cast`, `try_cast`, `date_trunc`, `today`, `start_of_day`, those with [`over`](#using-values-of-other-rows-over), those in [Functions and operators](#functions-and-operators), and your own.

@@ -15,7 +15,7 @@
 
 use crate::eval::CAST_SCALE;
 use crate::ir::*;
-use sqpt_syntax::ast::{BinOp, Type};
+use sqpt_syntax::ast::{BinOp, SetOp, Type};
 use sqpt_syntax::{Dec, Diagnostic};
 
 mod bigquery;
@@ -64,9 +64,12 @@ pub trait Dialect: Sync {
         if v.is_int() { format!("{v}.0") } else { v.to_string() }
     }
 
-    /// How to write the `union` that removes duplicates
-    fn union_distinct(&self) -> &'static str {
-        "union"
+    /// How to write a `union`, `except` or `intersect` that removes duplicates
+    fn set_op(&self, op: SetOp) -> &'static str {
+        op.name()
+    }
+    fn string_agg(&self, x: &str, separator: &str, order: &str) -> String {
+        format!("string_agg({x}, {separator} order by {order})")
     }
 
     /// Whether it has `qualify`

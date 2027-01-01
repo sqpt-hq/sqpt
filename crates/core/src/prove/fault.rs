@@ -93,6 +93,16 @@ pub enum Fault {
     UnionOverlapIgnoresNull,
     /// Checks only the first SELECT in a union
     UnionFirstOnly,
+    /// Assumes that `except` and `intersect` keep all rows of the first SELECT
+    ExceptKeepsRows,
+    /// Assumes that contracts on any SELECT of an `except` hold for its result
+    ExceptUsesOthers,
+    /// Forgets that the keys of both tables in a FULL JOIN can be NULL
+    FullKeysIgnoreNull,
+    /// Assumes that the rows without a match in a FULL JOIN add nothing to a total
+    FullTotalIgnoresRest,
+    /// Assumes that rows with the same order always come in the same order in `string_agg`
+    StringAggIgnoresTies,
     /// Assumes that a text can always be converted
     CastIgnoresFailures,
     /// Assumes that different texts give different numbers (forgets '7' and '007')
@@ -193,6 +203,11 @@ impl Fault {
         Fault::UnionIgnoresOverlap,
         Fault::UnionOverlapIgnoresNull,
         Fault::UnionFirstOnly,
+        Fault::ExceptKeepsRows,
+        Fault::ExceptUsesOthers,
+        Fault::FullKeysIgnoreNull,
+        Fault::FullTotalIgnoresRest,
+        Fault::StringAggIgnoresTies,
         Fault::CastIgnoresFailures,
         Fault::CastKeepsTexts,
         Fault::CastForgetsFailures,

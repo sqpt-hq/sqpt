@@ -101,7 +101,7 @@ pub(super) fn same_kind(a: &ast::Expr, t: Type, b: &ast::Expr, u: Type) -> Resul
 
 pub(super) fn find_agg(e: &ast::Expr) -> Option<Span> {
     match e.kind {
-        ExprKind::Agg { .. } => Some(e.span),
+        ExprKind::Agg { .. } | ExprKind::StringAgg(_) => Some(e.span),
         _ => e.children().into_iter().find_map(find_agg),
     }
 }
@@ -140,6 +140,8 @@ pub(super) struct Scope<'a> {
     pub(super) args: Option<Vec<(&'a str, Expr, Type)>>,
     /// Columns that `using` combined with a column of an earlier table. They are only found with the name of their table
     pub(super) merged: Vec<(usize, usize)>,
+    /// The columns that `using` combined in a FULL JOIN. Without the name of a table, they mean the one that is not NULL
+    pub(super) either: Vec<((usize, usize), (usize, usize))>,
     /// If set, a column without a table name belongs to this table: the one in an `exists` or `in`
     pub(super) unnamed: Option<usize>,
     /// Whether functions with `over` can be used
@@ -326,6 +328,49 @@ impl<'a> Scope<'a> {
         Ok((Some(kept(x)), ty))
     }
 
+    fn string_agg(&self, s: &ast::StringAgg) -> Result<Expr> {
+        let keys = s.order.iter().map(|o| &o.expr);
+        if let Some(span) = std::iter::once(&s.arg).chain(keys).chain(&s.filter).find_map(find_agg) {
+            return Err(Diagnostic::new(span, "aggregate functions cannot be nested"));
+        }
+        let (x, t) = self.typed(&s.arg)?;
+        if t != Type::Text {
+            return Err(
+                Diagnostic::new(s.arg.span, format!("`string_agg` needs a text, but this is {}", t.name()))
+                    .note("convert it with `cast(... as text)`"),
+            );
+        }
+        let (Some(kept), _) = self.aggregate(ast::AggFunc::Min, Some(&s.arg), s.filter.as_ref())? else {
+            unreachable!("it has an argument")
+        };
+        let mut order = vec![];
+        for o in &s.order {
+            let (expr, _) = self.typed(&o.expr)?;
+            if expr.columns().is_empty() {
+                return Err(Diagnostic::new(o.expr.span, "ORDER BY cannot contain a constant"));
+            }
+            if s.distinct && (expr != x || s.order.len() > 1) {
+                return Err(Diagnostic::new(
+                    o.expr.span,
+                    "with `distinct`, `string_agg` can only be in the order of the text itself",
+                )
+                .note("several rows can have the same text, so another order would not be clear"));
+            }
+            order.push(Order {
+                expr: if s.distinct { kept.clone() } else { expr },
+                desc: o.desc,
+                // The text that it sorts by is never NULL
+                nulls_first: o.nulls_first && !s.distinct,
+            });
+        }
+        Ok(Expr::StringAgg(Box::new(StringAgg {
+            x: kept,
+            separator: s.separator.clone(),
+            distinct: s.distinct,
+            order,
+        })))
+    }
+
     /// The condition in QUALIFY. `items` are the output columns, which it can use by name
     pub(super) fn qualify(&self, e: &ast::Expr, items: &[(String, Expr)]) -> Result<Expr> {
         let wrong = || {
@@ -375,6 +420,7 @@ impl<'a> Scope<'a> {
             fns: self.fns,
             args: None,
             merged: self.merged.clone(),
+            either: vec![],
             unnamed: Some(own),
             windows: false,
         };
@@ -709,6 +755,7 @@ impl<'a> Scope<'a> {
             fns: self.fns,
             args: Some(values),
             merged: vec![],
+            either: vec![],
             unnamed: None,
             windows: false,
         };
@@ -727,6 +774,11 @@ impl<'a> Scope<'a> {
             .filter(|at| table.is_some() || self.unnamed.map_or(!self.merged.contains(at), |t| t == at.0))
             .collect();
         Ok(match hits[..] {
+            [at] if let Some((_, other)) = self.either.iter().find(|(x, _)| *x == at && table.is_none()) => {
+                let l = [at, *other].map(|(t, c)| Expr::Col(t, c)).to_vec();
+                let types = [at, *other].map(|(t, c)| Some(self.tables[t].1[c].ty));
+                (Expr::Coalesce(l), unify(types[0], types[1]).expect("compared before"))
+            }
             [(i, j)] => (Expr::Col(i, j), Some(self.tables[i].1[j].ty)),
             [] => {
                 if let Some(t) = table
@@ -913,6 +965,7 @@ impl<'a> Scope<'a> {
                 let (x, ty) = self.aggregate(*func, arg.as_deref(), filter.as_deref())?;
                 (Expr::Agg(*func, *distinct, x.map(b)), Some(ty))
             }
+            ExprKind::StringAgg(s) => (self.string_agg(s)?, Some(Type::Text)),
         })
     }
 }

@@ -577,7 +577,7 @@ fn target<'a>(s: &'a State, params: &Value) -> Option<(&'a Analysis, usize, Targ
         if !rel.is_part() && contains(rel.span, file, at) {
             return Some((a, file, Target::Rel(r, rel.span)));
         }
-        let tables = rel.query().into_iter().flat_map(|q| &q.tables);
+        let tables = rel.written().into_iter().flat_map(|q| &q.tables);
         if let Some(t) = tables.into_iter().find(|t| contains(t.span, file, at)) {
             return Some((a, file, Target::Rel(t.rel, t.span)));
         }

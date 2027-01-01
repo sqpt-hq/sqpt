@@ -421,7 +421,7 @@ impl<'a> Prover<'a> {
     fn innermost(&self, e: &Expr) -> Option<Expr> {
         let itself = || (self.ty(e) != Some(Type::Float)).then(|| e.clone());
         match e {
-            Expr::Agg(..) | Expr::Window(_) => None,
+            Expr::Agg(..) | Expr::StringAgg(_) | Expr::Window(_) => None,
             Expr::Case(whens, _) => whens.iter().find_map(|(c, _)| self.innermost(c)).or_else(itself),
             Expr::Coalesce(l) => l.iter().find_map(|x| self.innermost(x)).or_else(itself),
             e => e.children().into_iter().find_map(|x| self.innermost(x)),

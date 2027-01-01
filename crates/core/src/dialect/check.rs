@@ -15,7 +15,8 @@ pub fn check(p: &Program, d: &dyn Dialect, schema: Option<&str>) -> Vec<Diagnost
         .note("or declare the digits of the columns in the source, such as `price decimal(12, 2)`. Without them, a column can have 9 decimal places")
     };
     let target = schema.or(d.default_schema());
-    for rel in &p.rels {
+    let split = p.parts_of_full_joins();
+    for (_, rel) in p.rels.iter().enumerate().filter(|(r, _)| !split.contains(r)) {
         let mut exprs: Vec<&Expr> = vec![];
         for c in &rel.claims {
             for e in &c.kind.conditions() {
@@ -33,11 +34,15 @@ pub fn check(p: &Program, d: &dyn Dialect, schema: Option<&str>) -> Vec<Diagnost
                 ),
             ));
         }
-        if let Some((parts, _)) = rel.union()
+        if rel.full_join().is_none()
+            && let Some((parts, op)) = rel.parts()
             && d.wide_decimal(0).is_some()
             && let Some(c) = digits::union_has_too_many(p, parts)
         {
-            errors.push(too_many_places(rel, format!("column `{}` of the `union`", rel.cols[c].name)));
+            errors.push(too_many_places(
+                rel,
+                format!("column `{}` of the `{}`", rel.cols[c].name, op.name()),
+            ));
         }
         match &rel.kind {
             RelKind::Source { table, checks, .. } => {
@@ -76,7 +81,7 @@ pub fn check(p: &Program, d: &dyn Dialect, schema: Option<&str>) -> Vec<Diagnost
             }
             _ => {
                 // For a union, the SELECTs in it are checked instead
-                let Some(query) = rel.query() else { continue };
+                let Some(query) = rel.written() else { continue };
                 exprs.extend(query.exprs());
                 for e in exprs {
                     if d.wide_decimal(0).is_some() && digits::has_too_many(e, &|t, c| p.digits[query.tables[t].rel][c]) {
@@ -147,8 +152,9 @@ fn problems(e: &Expr, d: &dyn Dialect) -> Vec<String> {
 pub fn warnings(p: &Program, d: &dyn Dialect) -> Vec<Diagnostic> {
     let Some(scale) = d.product_scale() else { return vec![] };
     let mut out = vec![];
-    for rel in &p.rels {
-        let Some(q) = rel.query() else { continue };
+    let split = p.parts_of_full_joins();
+    for (_, rel) in p.rels.iter().enumerate().filter(|(r, _)| !split.contains(r)) {
+        let Some(q) = rel.written() else { continue };
         let ty = p.query_col_ty(q);
         let rounds = |e: &&Expr| rounded_product(e, &ty);
         let mut places: Vec<String> = q
