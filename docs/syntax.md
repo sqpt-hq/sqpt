@@ -240,6 +240,7 @@ group by customer_id;
 ```
 
 - `paid <= total` needs `check (amount >= 0)`. If an amount could be negative, the part could be larger than the whole
+- An amount after a discount can be compared with the full price: `price * (1 - rate) <= price` needs `check (price >= 0)` and `check (rate between 0 and 1)`
 - `paid + unpaid = total` shows that no row is left out or counted twice. If the two `case` expressions compared `status` with `'paid'` and `'open'`, a third status would break it
 - The result of a division or `avg` is a floating-point value. Because of rounding errors, sqpt proves only the bounds 0, 1 and -1 for it. The divisor must be known not to be 0, for example `having sum(amount) > 0`
 
@@ -518,6 +519,8 @@ select customer_id, sum(amount) as total
 from paid_orders
 group by customer_id;
 ```
+
+A later query knows only what these contracts say. For example, `total >= 0` of the model above is proven because `paid_orders` ensures `amount >= 0`. If a contract cannot be proven because one is missing in a `with` query or in another model, sqpt shows which one to add and where. It tries this first, so the suggestion is known to work.
 
 ## `function`
 

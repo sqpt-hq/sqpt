@@ -18,6 +18,9 @@ const MAX_STEPS: usize = 3;
 /// The limit on the number of combinations to try for one comparison
 const MAX_TRIES: usize = 100;
 
+/// The limit on the number of terms after multiplying out
+const MAX_PRODUCTS: usize = 32;
+
 /// The largest integer below which every integer is a floating-point value
 const MAX_FLOAT_INT: i64 = 1 << 53;
 
@@ -58,6 +61,19 @@ struct Known {
     sum: Linear,
     strict: bool,
     deps: Deps,
+}
+
+/// The same order for the same factors. Which one does not matter
+fn in_order(mut factors: Vec<Expr>) -> Vec<Expr> {
+    if factors.len() > 1 {
+        factors.sort_by_cached_key(|e| format!("{e:?}"));
+    }
+    factors
+}
+
+/// The factors multiplied with each other. None if there are none
+fn product(factors: Vec<Expr>) -> Option<Expr> {
+    factors.into_iter().reduce(|a, b| Expr::Bin(BinOp::Mul, Box::new(a), Box::new(b)))
 }
 
 /// Whether finding its range, or whether it is NULL, needs a comparison: for the conditions of a `case`, and whether a divisor is 0
@@ -197,19 +213,125 @@ impl<'a> Prover<'a> {
                 self.collect(times, a, out)?;
                 self.collect(times.neg()?, b, out)?;
             }
-            // The database may round the product of two decimals
-            Expr::Bin(BinOp::Mul, a, b)
-                if self.product_scale.is_none() || self.ty(a) != Some(Type::Decimal) || self.ty(b) != Some(Type::Decimal) =>
-            {
-                match (&**a, &**b) {
-                    (Expr::Num { value, .. }, x) | (x, Expr::Num { value, .. }) => self.collect(times.mul(*value)?, x, out)?,
-                    _ => out.add(times, e)?,
-                }
-            }
+            Expr::Bin(BinOp::Mul, a, b) if self.multiplies_exactly(a, b) => match (&**a, &**b) {
+                (Expr::Num { value, .. }, x) | (x, Expr::Num { value, .. }) => self.collect(times.mul(*value)?, x, out)?,
+                _ => out.add(times, e)?,
+            },
             Expr::Cast { x, from: Type::Int, .. } if self.is_exact(e) => self.collect(times, x, out)?,
             e => out.add(times, e)?,
         }
         Some(())
+    }
+
+    /// The database may round the product of two decimals
+    fn multiplies_exactly(&self, a: &Expr, b: &Expr) -> bool {
+        self.product_scale.is_none() || self.ty(a) != Some(Type::Decimal) || self.ty(b) != Some(Type::Decimal)
+    }
+
+    /// The factors of a product, in an order that does not depend on how it is written
+    fn factors(&self, e: &Expr) -> Vec<Expr> {
+        match e {
+            Expr::Bin(BinOp::Mul, a, b) if self.multiplies_exactly(a, b) => {
+                let mut all = self.factors(a);
+                all.extend(self.factors(b));
+                in_order(all)
+            }
+            e => vec![e.clone()],
+        }
+    }
+
+    /// Multiplies out, so that `a * (1 - b)` becomes `a - a * b`. None if there are too many terms
+    fn multiply_out(&self, sum: &Linear) -> Option<Linear> {
+        let mut out = Linear {
+            atoms: vec![],
+            constant: sum.constant,
+        };
+        for (e, n) in &sum.atoms {
+            for (times, factors) in self.products(e)? {
+                let times = times.mul(*n)?;
+                match product(factors) {
+                    Some(e) => out.add(times, &e)?,
+                    None => out.constant = out.constant.add(times)?,
+                }
+            }
+        }
+        Some(out)
+    }
+
+    /// Numbers times factors, to be added up
+    fn products(&self, e: &Expr) -> Option<Vec<(Dec, Vec<Expr>)>> {
+        let negate = |l: Vec<(Dec, Vec<Expr>)>| l.into_iter().map(|(n, f)| Some((n.neg()?, f))).collect::<Option<Vec<_>>>();
+        let out = match e {
+            Expr::Num { value, .. } => vec![(*value, vec![])],
+            Expr::Neg(x) => negate(self.products(x)?)?,
+            Expr::Bin(op @ (BinOp::Add | BinOp::Sub), a, b) => {
+                let mut all = self.products(a)?;
+                let more = self.products(b)?;
+                all.extend(if *op == BinOp::Sub { negate(more)? } else { more });
+                all
+            }
+            Expr::Bin(BinOp::Mul, a, b) if self.multiplies_exactly(a, b) => {
+                let (left, right) = (self.products(a)?, self.products(b)?);
+                if left.len() * right.len() > MAX_PRODUCTS {
+                    return None;
+                }
+                let mut all = vec![];
+                for (n, f) in &left {
+                    for (m, g) in &right {
+                        all.push((n.mul(*m)?, in_order([&f[..], &g[..]].concat())));
+                    }
+                }
+                all
+            }
+            Expr::Cast { x, from: Type::Int, .. } if self.is_exact(e) => self.products(x)?,
+            e => vec![(Dec::ONE, vec![e.clone()])],
+        };
+        (out.len() <= MAX_PRODUCTS).then_some(out)
+    }
+
+    /// What the ranges of the factors say about the products in the sum.
+    /// If `x >= a` and `y <= b`, then `(x - a) * (b - y)` is at least 0, and so on for the other bounds
+    fn about_products(&self, sum: &Linear) -> Vec<Known> {
+        let mut out = vec![];
+        for (e, _) in &sum.atoms {
+            let factors = self.factors(e);
+            if factors.len() < 2 {
+                continue;
+            }
+            // With two factors, both ways to split it are the same
+            for i in 0..if factors.len() == 2 { 1 } else { factors.len() } {
+                let mut others = factors.clone();
+                let x = others.remove(i);
+                let Some(y) = product(others) else { continue };
+                let (r, s) = (self.range(&x), self.range(&y));
+                let deps = &r.deps | &s.deps;
+                let (one, minus) = (Dec::ONE, Dec::int(-1));
+                // Without a lower bound, the sign is not known
+                let lowest = (self.fault == Fault::ProductIgnoresSign).then_some((Dec::ZERO, false));
+                for (side, a) in [(one, r.lo.or(lowest)), (minus, r.hi)] {
+                    for (other, b) in [(one, s.lo.or(lowest)), (minus, s.hi)] {
+                        let (Some((a, a_open)), Some((b, b_open))) = (a, b) else { continue };
+                        let sign = if side == other { one } else { minus };
+                        let known = || {
+                            let mut sum = Linear {
+                                atoms: vec![],
+                                constant: sign.mul(a.mul(b)?)?,
+                            };
+                            sum.add(sign, e)?;
+                            sum.add(sign.mul(a)?.neg()?, &y)?;
+                            sum.add(sign.mul(b)?.neg()?, &x)?;
+                            Some(Known {
+                                sum,
+                                strict: a_open && b_open,
+                                deps: deps.clone(),
+                            })
+                        };
+                        out.extend(known());
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// The comparisons that are known to be true when no part of `sum` is NULL. Not those with a `case` or a division:
@@ -295,11 +417,29 @@ impl<'a> Prover<'a> {
     }
 
     fn at_least_zero_by_comparisons(&self, sum: &Linear, strict: bool) -> Option<Deps> {
-        self.enough(sum, strict).or_else(|| {
-            let known = self.comparisons(sum);
-            // Short combinations first
+        // Short combinations first
+        let combine = |sum: &Linear, known: &[Known]| {
             let mut tries = MAX_TRIES;
-            (1..=MAX_STEPS).find_map(|steps| self.combine(sum, strict, &known, steps, &mut tries))
+            (1..=MAX_STEPS).find_map(|steps| self.combine(sum, strict, known, steps, &mut tries))
+        };
+        if let Some(d) = self.enough(sum, strict) {
+            return Some(d);
+        }
+        let known = self.comparisons(sum);
+        if let Some(d) = combine(sum, &known) {
+            return Some(d);
+        }
+        if !sum.atoms.iter().any(|(e, _)| matches!(e, Expr::Bin(BinOp::Mul, ..))) {
+            return None;
+        }
+        let sum = self.multiply_out(sum)?;
+        self.enough(&sum, strict).or_else(|| {
+            let mut all = self.about_products(&sum);
+            all.extend(known.into_iter().filter_map(|k| {
+                let sum = self.multiply_out(&k.sum)?;
+                Some(Known { sum, ..k })
+            }));
+            combine(&sum, &all)
         })
     }
 
@@ -336,15 +476,7 @@ impl<'a> Prover<'a> {
                 if (*m > Dec::ZERO) != (*n > Dec::ZERO) {
                     continue;
                 }
-                let t = if m == n {
-                    Some(Dec::ONE)
-                } else if *n == Dec::ONE {
-                    Some(*m)
-                } else if *n == Dec::int(-1) {
-                    m.neg()
-                } else {
-                    None
-                };
+                let t = m.divide(*n);
                 times.extend(t.filter(|t| !times.contains(t)));
             }
             for t in times {

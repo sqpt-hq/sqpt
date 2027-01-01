@@ -112,6 +112,15 @@ impl Dec {
         Dec::new(self.m.checked_mul(o.m)?, self.s + o.s)
     }
 
+    /// None if the result has many decimal places
+    pub fn divide(self, o: Dec) -> Option<Dec> {
+        (0..=6u32).find_map(|places| {
+            let n = self.m.checked_mul(10i128.checked_pow(o.s + places)?)?;
+            let by = o.m.checked_mul(10i128.checked_pow(self.s)?)?;
+            (n.checked_rem(by)? == 0).then(|| Dec::new(n / by, places)).flatten()
+        })
+    }
+
     pub fn to_f64(self) -> f64 {
         self.to_string().parse().unwrap_or(f64::NAN)
     }

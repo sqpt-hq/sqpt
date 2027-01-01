@@ -3,6 +3,7 @@
 use crate::duckdb::{self, DuckDb};
 use crate::postgres::Postgres;
 use crate::render;
+use crate::report::GOOD;
 use crate::session::{Database, Existing, Row};
 use crate::{ERROR, UNPROVEN};
 use serde_json::Value;
@@ -146,10 +147,10 @@ fn create(sql: &Emitter, database: &OsStr, verify: bool, combine: bool, files: &
     let place = db.place()?;
     db.execute("commit").map_err(Failure::Commit)?;
     if tested > 0 {
-        println!("`tested` contracts that hold on the real data: {tested}");
+        println!("{GOOD} `tested` contracts that hold on the real data: {tested}");
     }
     if verify {
-        println!("proven contracts that also hold on the real data: {proven}");
+        println!("{GOOD} proven contracts that also hold on the real data: {proven}");
     }
     println!("created in {place}:");
     for r in models(p) {
@@ -269,7 +270,7 @@ fn check_sources(db: &mut dyn Database, sql: &Emitter, sources: &[RelId], combin
     if violated {
         return Err(Failure::Violated);
     }
-    println!("`source` declarations that match the real data: {n}");
+    println!("{GOOD} `source` declarations that match the real data: {n}");
     Ok(())
 }
 

@@ -1195,6 +1195,45 @@ impl Gen<'_> {
             let sql = format!("select {a} * {b} as c0 {from}{filter} {a} >= 0.5 and {b} >= 0.5");
             return (table, "grain c0 tested because 'random' ensures c0 >= 0.25".into(), sql);
         }
+        // A discount, where the signs and the limits of both factors matter
+        let numbers: Vec<Column> = cols.iter().filter(|c| matches!(c.1, Type::Int | Type::Decimal)).cloned().collect();
+        if !numbers.is_empty() && self.rng.chance(4) {
+            let ((a, t), (b, u)) = (self.rng.pick(&numbers).clone(), self.rng.pick(&numbers).clone());
+            let to = if t == Type::Int && u == Type::Int {
+                Type::Int
+            } else {
+                Type::Decimal
+            };
+            let one = self.rng.pick(&["1", "1", "2", "0.5"]).to_string();
+            let to = if one == "0.5" { Type::Decimal } else { to };
+            let mut limits = vec![];
+            for limit in [
+                format!("{a} {} 0", self.rng.pick(&[">=", ">=", ">", "<="])),
+                format!("{b} >= {}", self.rng.pick(&["0", "0", "-1"])),
+                format!("{b} {} {one}", self.rng.pick(&["<=", "<"])),
+            ] {
+                if self.rng.chance(85) {
+                    limits.push(limit);
+                }
+            }
+            let limits = if limits.is_empty() {
+                String::new()
+            } else {
+                format!("{filter} {}", limits.join(" and "))
+            };
+            let table = Table {
+                name,
+                cols: vec![("c0".into(), to), ("c1".into(), to), ("c2".into(), t), ("c3".into(), to)],
+                bases: vec![],
+                ranks: vec![],
+            };
+            let sql = format!("select {a} * ({one} - {b}) as c0, {one} * {a} - {b} * {a} as c1, {a} as c2, {a} * {b} as c3 {from}{limits}");
+            let claims = [
+                "c0 <= c2", "c0 >= c2", "c0 = c1", "c1 >= 0", "c1 <= 0", "c1 > 0", "c3 <= c2", "c3 >= c2", "c0 <= c3",
+            ];
+            let claims: String = claims.iter().map(|c| format!(" ensures {c}")).collect();
+            return (table, format!("grain c0 tested because 'random'{claims}"), sql);
+        }
         // A joined key that can be NULL both in a real row and in a row without a match
         if n == 2 && self.rng.chance(4) {
             let (left, right) = (

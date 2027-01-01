@@ -392,10 +392,15 @@ fn eval(e: &Expr, env: &Env) -> R<Value> {
         Expr::Bin(BinOp::And, a, b) => truth(and(tri(a)?, tri(b)?)),
         Expr::Bin(BinOp::Or, a, b) => truth(or(tri(a)?, tri(b)?)),
         Expr::Bin(op, a, b) if op.is_comparison() => truth(cmp_op(*op, &ev(a)?, &ev(b)?)),
-        Expr::Bin(op, a, b) => match (arith(*op, ev(a)?, ev(b)?)?, env.rounding) {
-            (Value::Num(d), Some((scale, mode))) if *op == BinOp::Mul => Value::Num(d.round(scale, mode)),
-            (v, _) => v,
-        },
+        Expr::Bin(op, a, b) => {
+            let (a, b) = (ev(a)?, ev(b)?);
+            // A product with a whole number needs no more decimal places than the other factor, so nothing is rounded
+            let whole = [&a, &b].iter().any(|v| matches!(v, Value::Num(d) if d.is_int()));
+            match (arith(*op, a, b)?, env.rounding) {
+                (Value::Num(d), Some((scale, mode))) if *op == BinOp::Mul && !whole => Value::Num(d.round(scale, mode)),
+                (v, _) => v,
+            }
+        }
         Expr::IsNull(x, n) => Value::Bool((ev(x)? == Value::Null) != *n),
         Expr::In(x, l, n) => {
             let v = ev(x)?;

@@ -65,6 +65,72 @@ fn missing_grain_is_an_error_with_candidates() {
 }
 
 #[test]
+fn the_last_line_says_whether_it_passed() {
+    let d = Dir::new("last_line");
+    let last = |body: &str, args: &[&str]| {
+        d.write("a.sqpt", &format!("{SOURCE}{body}"));
+        let o = Command::new(env!("CARGO_BIN_EXE_sqpt"))
+            .args(args)
+            .current_dir(&d.0)
+            .output()
+            .unwrap();
+        let out = String::from_utf8(o.stdout).unwrap();
+        (out.lines().last().unwrap_or_default().to_string(), out)
+    };
+    let (line, out) = last("model m grain id as select id from orders;", &["check"]);
+    assert_eq!(line, "✓ passed: the contract is proven");
+    assert!(out.contains("  ✓ proven       grain id\n"), "{out}");
+
+    let tested = "model m grain id tested amount > 0 because 'x' as select id, amount from orders;";
+    let (line, out) = last(tested, &["check"]);
+    assert!(
+        line.starts_with("✓ passed: 1 of 2 contracts are proven. The others depend on"),
+        "{line}"
+    );
+    assert!(out.contains("  • tested       tested amount > 0"), "{out}");
+    let (line, _) = last(tested, &["check", "--strict"]);
+    assert!(line.starts_with("✗ failed: with --strict"), "{line}");
+
+    let wrong = "model m grain amount ensures id > 0 as select id, amount from orders;";
+    let (line, out) = last(wrong, &["check"]);
+    assert_eq!(line, "✗ failed: 2 contracts are not proven");
+    assert!(out.contains("  ✗ unproven     grain amount\n"), "{out}");
+    assert_eq!(last(wrong, &["build"]).0, line);
+    let (line, _) = last("model m grain id as select cast('x' as int) as n, id from orders;", &["check"]);
+    assert_eq!(line, "✗ failed: 1 `cast` could fail");
+    assert_eq!(
+        last("model m grain id as select nope from orders;", &["check"]).0,
+        "✗ failed: 1 error"
+    );
+}
+
+#[test]
+fn suggests_the_contracts_missing_upstream() {
+    let d = Dir::new("missing_upstream");
+    let check = |ctes: &str| {
+        d.write(
+            "a.sqpt",
+            &format!(
+                "source lines from raw.lines (id int not null, k int not null, x int not null check (x >= 0), y bool not null) grain id;
+                 model up grain k as select k, sum(x) as total, sum(case when y then x else 0 end) as part from lines group by k;
+                 model m grain k ensures p <= t as with {ctes} select c.k, c.total as t, c.part as p from c;"
+            ),
+        );
+        d.run(&["check"])
+    };
+    let (code, out) = check("c grain k as (select k, total, part from up)");
+    assert_eq!(code, 1);
+    assert!(out.contains("to prove it, add these contracts:"), "{out}");
+    assert!(out.contains("in model `up`: ensures part <= total"), "{out}");
+    assert!(out.contains("in CTE `m.c`: ensures part <= total"), "{out}");
+    assert!(!out.contains("tested ..."), "{out}");
+    // Nothing is suggested if it would not help
+    let (code, out) = check("c grain k as (select k, sum(x) as total, max(k) as part from lines group by k)");
+    assert_eq!(code, 1);
+    assert!(!out.contains("to prove it"), "{out}");
+}
+
+#[test]
 fn strict_rejects_tested_claims() {
     let d = Dir::new("strict");
     d.write(
