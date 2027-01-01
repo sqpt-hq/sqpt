@@ -340,3 +340,33 @@ fn projects_with_namespaces() {
     }
     assert!(first_line(&c.shown[&uri(&settings)][0]).contains("no setting `nope`"));
 }
+
+#[test]
+fn problems_in_csv_files() {
+    let d = dir("csv");
+    let path = d.join("a.sqpt");
+    let text = "source t from 't.csv' (a int not null) grain a; model m grain a as select a from t;";
+    fs::write(&path, text).unwrap();
+    let data = d.join("t.csv");
+    fs::write(&data, "a\n1\nx\n").unwrap();
+    let mut c = Client::start(&d, Value::Null);
+    c.open(&path, text);
+    while c.shown.get(&uri(&data)).is_none_or(Vec::is_empty) {
+        c.receive();
+    }
+    let found = &c.shown[&uri(&data)][0];
+    assert!(
+        first_line(found).contains("not int: 'x'") && found["range"]["start"]["line"] == 2,
+        "{found}"
+    );
+    fs::write(&data, "a\n1\n").unwrap();
+    c.notify(
+        "workspace/didChangeWatchedFiles",
+        json!({ "changes": [{ "uri": uri(&data), "type": 2 }] }),
+    );
+    while !c.shown[&uri(&data)].is_empty() {
+        c.receive();
+    }
+    let h = c.at("textDocument/hover", &path, text, "t from");
+    assert!(h["contents"]["value"].as_str().unwrap().contains("file `t.csv` (rows: 1)"), "{h}");
+}

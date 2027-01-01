@@ -90,6 +90,44 @@ pub trait Dialect: Sync {
     /// The type to convert to in a `cast`
     fn cast_type(&self, ty: Type) -> &'static str;
 
+    /// The type of a column of a table that is created from a file
+    fn column_type(&self, ty: Type, digits: Option<(u32, u32)>) -> String {
+        match (ty, digits) {
+            (Type::Bool, _) => "boolean".into(),
+            (Type::Decimal, Some((all, places))) => {
+                let name = self.cast_type(ty);
+                format!("{}({all}, {places})", name.split('(').next().unwrap_or(name))
+            }
+            _ => self.cast_type(ty).into(),
+        }
+    }
+
+    /// A text from a file. The commands of some databases change line breaks inside a string, so they are written as numbers
+    fn text_value(&self, s: &str) -> String {
+        let mut parts = vec![];
+        for (i, line) in s.split('\n').enumerate() {
+            if i > 0 {
+                parts.push("chr(10)".to_string());
+            }
+            for (i, part) in line.split('\r').enumerate() {
+                if i > 0 {
+                    parts.push("chr(13)".into());
+                }
+                if !part.is_empty() {
+                    parts.push(self.string(part));
+                }
+            }
+        }
+        if parts.is_empty() { self.string("") } else { parts.join(" || ") }
+    }
+
+    /// What to read in `from` to get rows of constants. The columns are names and types
+    fn values(&self, columns: &[(String, String)], rows: &[String], name: &str) -> String {
+        let names: Vec<_> = columns.iter().map(|c| c.0.as_str()).collect();
+        let rows: Vec<_> = rows.iter().map(|r| format!("  ({r})")).collect();
+        format!("(values\n{}\n) as {name} ({})", rows.join(",\n"), names.join(", "))
+    }
+
     /// Whether the whole text matches a regular expression
     fn matches(&self, x: &str, pattern: &str) -> String;
 

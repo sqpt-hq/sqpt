@@ -382,7 +382,9 @@ fn load(dir: &Path, docs: &HashMap<PathBuf, Doc>) -> Result<Input, String> {
         })
     });
     let files = files.collect::<Result<_, String>>()?;
-    Ok(Input::new(paths, files))
+    let mut input = Input::new(paths, files);
+    input.read_data(None);
+    Ok(input)
 }
 
 /// Checks in the same order as `check` in the CLI, and stops at the same points
@@ -685,7 +687,11 @@ fn describe(a: &Analysis, r: RelId) -> String {
         let grain = grain
             .as_ref()
             .map(|g| g.iter().map(|c| rel.cols[*c].name.as_str()).collect::<Vec<_>>().join(", "));
-        s += &format!("\ntable `{}`, grain `{}`\n", table.join("."), grain.unwrap_or("unknown".into()));
+        let from = match rel.csv() {
+            Some(f) => format!("file `{}` (rows: {})", f.path, f.rows.len()),
+            None => format!("table `{}`", table.join(".")),
+        };
+        s += &format!("\n{from}, grain `{}`\n", grain.unwrap_or("unknown".into()));
         s += "\n| column | type | | |\n|---|---|---|---|\n";
         for (i, ((c, n), x)) in rel.cols.iter().zip(not_null).zip(references).enumerate() {
             let mut notes: Vec<String> = n.then(|| "not null".into()).into_iter().collect();

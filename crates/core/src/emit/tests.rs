@@ -11,6 +11,8 @@ pub struct SourceTest {
     pub is_type: bool,
     /// For a test that looks at single rows, the condition that is true for a violation
     pub violated: Option<String>,
+    /// The other table that it reads
+    pub other: Option<RelId>,
 }
 
 /// SQL that checks one contract (0 rows means it passes)
@@ -119,11 +121,13 @@ impl Emitter<'_> {
         out
     }
 
-    /// SQL that checks the declarations of a source, which the proofs assume. The type checks come first
+    /// SQL that checks the declarations of a source, which the proofs assume. The type checks come first.
+    /// For a source with a file, only the declarations that were not already compared with the file
     pub fn source_tests(&self, r: RelId) -> Vec<SourceTest> {
         let rel = &self.p.rels[r];
         let RelKind::Source {
             table,
+            csv,
             grain,
             not_null,
             checks,
@@ -135,7 +139,8 @@ impl Emitter<'_> {
         };
         let from = self.physical(r);
         let mut out = vec![];
-        for (i, c) in rel.cols.iter().enumerate() {
+        let in_database = csv.is_none();
+        for (i, c) in rel.cols.iter().enumerate().filter(|_| in_database) {
             let sql = self.d.type_test(table, &from, &self.ident(&c.name), c.ty, digits[i]);
             out.push(SourceTest {
                 name: format!("{}_type", c.name),
@@ -143,9 +148,10 @@ impl Emitter<'_> {
                 sql,
                 is_type: true,
                 violated: None,
+                other: None,
             });
         }
-        if let Some(g) = grain {
+        if let Some(g) = grain.as_ref().filter(|_| in_database) {
             let k = ClaimKind::Grain(g.clone());
             let text = self.p.claim_text(
                 r,
@@ -161,10 +167,11 @@ impl Emitter<'_> {
                 sql: self.claim_test_sql(r, r, &k),
                 is_type: false,
                 violated: None,
+                other: None,
             });
         }
         for (i, c) in rel.cols.iter().enumerate() {
-            if not_null[i] {
+            if not_null[i] && in_database {
                 let is_set = Expr::IsNull(Box::new(Expr::Col(0, i)), true);
                 let violated = format!("not ({})", self.row_expr(r, &is_set));
                 out.push(SourceTest {
@@ -173,21 +180,26 @@ impl Emitter<'_> {
                     sql: format!("select * from {from} where {violated}"),
                     is_type: false,
                     violated: Some(violated),
+                    other: None,
                 });
             }
         }
         for (i, x) in references.iter().enumerate() {
-            if let Some((t, j)) = x {
+            if let Some((t, j)) = x
+                && (in_database || self.p.rels[*t].csv().is_none())
+            {
                 out.push(SourceTest {
                     name: format!("{}_references", rel.cols[i].name),
                     text: self.p.reference_text(&rel.cols[i].name, *t, *j),
                     sql: self.claim_test_sql(r, r, &ClaimKind::References(i, *t, *j)),
                     is_type: false,
                     violated: None,
+                    other: Some(*t),
                 });
             }
         }
-        for (i, e) in checks.iter().enumerate() {
+        let decided = |i: &usize| csv.as_ref().is_some_and(|f| !f.undecided.contains(i));
+        for (i, e) in checks.iter().enumerate().filter(|(i, _)| !decided(i)) {
             let text = self.p.condition_text(r, e).replace(['\n', '\r'], " ");
             // Like a CHECK constraint, check is violated only when it is false (NULL passes)
             let violated = format!("not ({})", self.row_expr(r, e));
@@ -197,6 +209,7 @@ impl Emitter<'_> {
                 sql: format!("select * from {from} where {violated}"),
                 is_type: false,
                 violated: Some(violated),
+                other: None,
             });
         }
         for t in &mut out {

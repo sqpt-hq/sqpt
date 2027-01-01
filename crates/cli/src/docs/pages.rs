@@ -61,7 +61,7 @@ fn statements<'a>(list: impl Iterator<Item = &'a Statement>) -> String {
 const LEGEND: &str = "<p class=\"note\"><b>Proven</b>: holds for any data that matches the declarations of the sources. \
 <b>Proven if tests pass</b>: the proof uses a statement that is only checked by a test. \
 <b>Checked by a test</b>: held for the data when the test ran. \
-<b>Declared</b>: stated about a table of the database, and checked by <code>sqpt run</code>.</p>\n";
+<b>Declared</b>: stated about a table of the database, and checked by <code>sqpt run</code>, or about a file, and checked by <code>sqpt check</code>.</p>\n";
 
 /// The id of a query in `with` on the page of its model. No column has a colon in its name
 fn with_id(name: &str) -> String {
@@ -236,6 +236,10 @@ impl Pages<'_> {
                 escape(&t.database_name),
                 t.storage.map_or(String::new(), |s| format!(" ({s})"))
             ),
+        );
+        row(
+            "Created from",
+            t.data.as_ref().map_or(String::new(), |f| format!("<code>{}</code>", escape(f))),
         );
         row("Defined in", format!("<code>{}</code>", escape(&t.file)));
         row("Reads", self.tables(&t.reads));

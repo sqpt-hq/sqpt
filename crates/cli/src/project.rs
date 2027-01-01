@@ -2,10 +2,11 @@
 
 use sqpt_core::dialect::{self, Dialect};
 use sqpt_core::ir::{Program, RelKind};
-use sqpt_core::{EXTENSION, NAME, resolve, resolve_project};
+use sqpt_core::{EXTENSION, NAME, csv, resolve, resolve_project};
+use sqpt_syntax::ast::Item;
 use sqpt_syntax::{Diagnostic, SourceFile, Span, parse};
-use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::{Component, Path, PathBuf};
 use std::{fs, io};
 use toml::Spanned;
 use toml::de::{DeTable, DeValue};
@@ -82,7 +83,7 @@ The quick start explains each part: https://github.com/sqpt-hq/sqpt/blob/main/do
     )
 }
 
-/// The files that are checked together
+/// The files that are checked together. The CSV files of sources come after the .sqpt files
 #[derive(Default)]
 pub struct Input {
     pub paths: Vec<PathBuf>,
@@ -92,6 +93,8 @@ pub struct Input {
     pub sqls: PathBuf,
     /// None outside a project
     layout: Option<Layout>,
+    /// For each place in a .sqpt file that names a CSV file, its index in `files`, or why it cannot be read
+    data: HashMap<Span, Result<usize, String>>,
     /// Problems with the settings or directories. If there are any, `files` may contain only the settings
     errors: Vec<Diagnostic>,
 }
@@ -174,7 +177,7 @@ impl Input {
             return Err(self.errors.clone());
         }
         let (mut items, mut errors) = (vec![], vec![]);
-        for (i, f) in self.files.iter().enumerate() {
+        for (i, f) in self.files.iter().enumerate().filter(|(i, _)| !self.is_data(*i)) {
             match parse(i, &f.text) {
                 Ok(v) => items.extend(v),
                 Err(e) => errors.push(e),
@@ -183,11 +186,111 @@ impl Input {
         if !errors.is_empty() {
             return Err(errors);
         }
-        let Some(layout) = &self.layout else { return resolve(items) };
-        let mut program = resolve_project(items, &layout.dirs, &layout.tables)?;
-        program.files = layout.origins.clone();
-        Ok(program)
+        let mut program = match &self.layout {
+            None => resolve(items)?,
+            Some(layout) => {
+                let mut program = resolve_project(items, &layout.dirs, &layout.tables)?;
+                program.files = layout.origins.clone();
+                program
+            }
+        };
+        let errors = csv::load(&mut program, |f| match self.data.get(&f.span) {
+            Some(Ok(i)) => Ok((*i, self.files[*i].text.as_str())),
+            Some(Err(e)) => Err(e.clone()),
+            None => Err(format!("cannot read `{}`", f.path)),
+        });
+        if errors.is_empty() { Ok(program) } else { Err(errors) }
     }
+
+    fn is_data(&self, file: usize) -> bool {
+        self.data.values().any(|i| *i == Ok(file))
+    }
+
+    /// Reads the CSV files that the sources name. They must be in `root`, or next to or below the .sqpt file if there is no project
+    pub fn read_data(&mut self, root: Option<&Path>) {
+        let mut found: HashMap<PathBuf, usize> = HashMap::new();
+        for i in 0..self.files.len() {
+            // `compile` reports the syntax errors
+            let Ok(items) = parse(i, &self.files[i].text) else { continue };
+            for item in items {
+                let Item::Source(s) = item else { continue };
+                let Some((name, span)) = s.file else { continue };
+                let dir = self.paths[i].parent().unwrap_or(Path::new("")).to_path_buf();
+                let path = join(&dir, &name);
+                let index = match found.get(&path) {
+                    Some(i) => Ok(*i),
+                    None => read_csv(&name, &path, root.unwrap_or(&dir)).map(|text| {
+                        let shown = path.strip_prefix("./").unwrap_or(&path);
+                        // Like the .sqpt files, whose names can be relative to the directory that is checked
+                        let shown = match self.paths[i].to_string_lossy().strip_suffix(self.files[i].name.as_str()) {
+                            Some(start) => path.strip_prefix(start).unwrap_or(shown),
+                            None => shown,
+                        };
+                        let name = shown.display().to_string();
+                        self.files.push(SourceFile { name, text });
+                        self.paths.push(path.clone());
+                        found.insert(path, self.files.len() - 1);
+                        self.files.len() - 1
+                    }),
+                };
+                self.data.insert(span, index);
+            }
+        }
+    }
+}
+
+/// Adds a path to a directory, without `.` and `..` if possible, so that the same file always has the same path
+fn join(dir: &Path, name: &str) -> PathBuf {
+    let mut out = dir.to_path_buf();
+    for c in Path::new(name).components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir if matches!(out.components().next_back(), Some(Component::Normal(_))) => {
+                out.pop();
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Reads a CSV file, if it is inside `root`. A project from someone else must not show other files of this computer
+fn read_csv(name: &str, path: &Path, root: &Path) -> Result<String, String> {
+    if name.contains(['\\', ':']) || name.starts_with('/') {
+        return Err(format!(
+            "`{name}` must be a path from the directory of this file, with `/` between the names"
+        ));
+    }
+    if !path.extension().is_some_and(|x| x.eq_ignore_ascii_case("csv")) {
+        return Err(format!("`{name}` is not a .csv file"));
+    }
+    let failed = |e: io::Error| match e.kind() {
+        io::ErrorKind::NotFound => format!("there is no file `{name}` in the directory of this file"),
+        _ => format!("cannot read `{name}`: {e}"),
+    };
+    let root = if root.as_os_str().is_empty() { Path::new(".") } else { root };
+    let real = fs::canonicalize(path).map_err(failed)?;
+    if !real.starts_with(fs::canonicalize(root).map_err(failed)?) {
+        return Err(format!(
+            "`{name}` is outside the project, or outside the directory of this file if there is no project"
+        ));
+    }
+    let meta = fs::metadata(&real).map_err(failed)?;
+    if !meta.is_file() {
+        return Err(format!("`{name}` is not a file"));
+    }
+    if meta.len() > csv::MAX_BYTES as u64 {
+        return Err(format!(
+            "`{name}` has {} bytes, but the limit is {}. Load larger data into the database with another tool",
+            meta.len(),
+            csv::MAX_BYTES
+        ));
+    }
+    String::from_utf8(fs::read(&real).map_err(failed)?).map_err(|e| {
+        let start = &e.as_bytes()[..e.utf8_error().valid_up_to()];
+        let line = start.iter().filter(|b| **b == b'\n').count() + 1;
+        format!("`{name}` is not UTF-8 (line {line}). Save it again as UTF-8")
+    })
 }
 
 pub fn is_project(dir: &Path) -> bool {
@@ -351,6 +454,7 @@ pub fn load(root: &Path, read: &dyn Fn(&Path) -> io::Result<String>, unsaved: &[
         input.paths.push(path);
     }
     input.layout = Some(layout);
+    input.read_data(Some(root));
     Ok(input)
 }
 

@@ -1,0 +1,27 @@
+-- A small table that people edit by hand, in a file next to this one.
+-- `sqpt check` compares the file with this declaration, and `sqpt run` turns it into a table
+source tax_rates from 'tax_rates.csv' (
+  category text not null,
+  rate     decimal(4, 2) not null check (rate between 0 and 1)
+)
+grain category;
+
+source sales from raw.sales (
+  sale_id  int not null,
+  category text not null references tax_rates,
+  amount   decimal(12, 2) not null check (amount >= 0)
+)
+grain sale_id;
+
+model taxed_sales
+grain sale_id
+ensures tax >= 0
+-- No sale is lost in the join
+ensures sum(amount) = sum(sales.amount)
+as
+select
+  s.sale_id,
+  s.amount,
+  s.amount * t.rate as tax
+from sales as s
+join tax_rates as t on s.category = t.category;

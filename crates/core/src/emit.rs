@@ -8,7 +8,7 @@ pub use tests::{ClaimTest, SourceTest};
 use crate::NAME;
 use crate::dialect::{Dialect, DuckDb};
 use crate::digits::{self, Digits};
-use crate::eval::convert_constant;
+use crate::eval::{Value, convert_constant};
 use crate::ir::*;
 use sqpt_syntax::ast::{AggFunc, BinOp, Frame, JoinKind, SetOp, Type};
 use sqpt_syntax::time::format_timestamp;
@@ -364,10 +364,10 @@ impl Emitter<'_> {
     /// The name used in SQL (the table in the database for a source, its own name for the others)
     pub fn physical(&self, r: RelId) -> String {
         match &self.p.rels[r].kind {
-            RelKind::Source { table, .. } => table.iter().map(|p| self.ident(p)).collect::<Vec<_>>().join("."),
+            RelKind::Source { table, csv: None, .. } => table.iter().map(|p| self.ident(p)).collect::<Vec<_>>().join("."),
             RelKind::Part { .. } => unreachable!("nothing refers to one of several SELECTs"),
             RelKind::Cte { .. } => self.ident(&self.p.rels[r].name),
-            RelKind::Model { .. } => {
+            RelKind::Model { .. } | RelKind::Source { .. } => {
                 let schema: String = self.schema.iter().flat_map(|s| s.split('.')).map(|s| self.ident(s) + ".").collect();
                 schema + &self.ident(&self.p.rels[r].sql_name())
             }
@@ -497,8 +497,73 @@ impl Emitter<'_> {
         format!("with {}\n", parts.join(",\n"))
     }
 
-    /// The SELECT statement of a model
+    /// A SELECT statement with the values of a file
+    fn file_sql(&self, r: RelId, file: &CsvFile) -> String {
+        let rel = &self.p.rels[r];
+        let RelKind::Source { digits, .. } = &rel.kind else {
+            unreachable!("only sources have files")
+        };
+        let columns: Vec<_> = rel
+            .cols
+            .iter()
+            .zip(digits)
+            .map(|(c, digits)| (self.ident(&c.name), self.d.column_type(c.ty, *digits)))
+            .collect();
+        let items = |value: &dyn Fn(&str) -> String| {
+            let items = columns
+                .iter()
+                .map(|(name, ty)| format!("  cast({} as {ty}) as {name}", value(name)));
+            items.collect::<Vec<_>>().join(",\n")
+        };
+        // No column of a file can hide it
+        let mut name = "sqpt_file".to_string();
+        while rel.cols.iter().any(|c| c.name == name) {
+            name += "_";
+        }
+        if file.rows.is_empty() {
+            return format!(
+                "select\n{}\nfrom (select 1 as one) as {name}\nwhere 1 = 0",
+                items(&|_| "null".to_string())
+            );
+        }
+        let value = |first: bool, c: usize, v: &Value| match v {
+            // Gives the column its type even if it has no other value
+            Value::Null if first => format!("cast(null as {})", columns[c].1),
+            Value::Null => "null".into(),
+            Value::Num(n) if rel.cols[c].ty == Type::Decimal => self.d.decimal(*n),
+            Value::Num(n) => n.to_string(),
+            Value::Text(s) => self.d.text_value(s),
+            Value::Date(s) => format!("date '{s}'"),
+            Value::Bool(b) => b.to_string(),
+            Value::Float(_) | Value::Timestamp(_) | Value::TimestampTz(_) => unreachable!("not in a file"),
+        };
+        let row = |(i, row): (usize, &Vec<Value>)| {
+            let values = row.iter().enumerate().map(|(c, v)| value(i == 0, c, v));
+            values.collect::<Vec<_>>().join(", ")
+        };
+        let rows: Vec<String> = file.rows.iter().enumerate().map(row).collect();
+        let items = items(&|name| name.to_string());
+        format!("select\n{items}\nfrom {}", self.d.values(&columns, &rows, &name))
+    }
+
+    /// The start of a statement that can read these files without their tables. Use it with an `Emitter` without a schema
+    pub fn with_files(&self, rels: &[RelId]) -> String {
+        let files = rels.iter().filter_map(|r| Some((*r, self.p.rels[*r].csv()?)));
+        let parts: Vec<_> = files
+            .map(|(r, f)| format!("{} as (\n{}\n)", self.physical(r), self.file_sql(r, f)))
+            .collect();
+        if parts.is_empty() {
+            String::new()
+        } else {
+            format!("with {}\n", parts.join(",\n"))
+        }
+    }
+
+    /// The SELECT statement of a model, or of a source with a file
     pub fn model_sql(&self, r: RelId) -> String {
+        if let Some(f) = self.p.rels[r].csv() {
+            return self.file_sql(r, f);
+        }
         let RelKind::Model { ctes, .. } = &self.p.rels[r].kind else {
             panic!("not a model")
         };
@@ -521,7 +586,7 @@ impl Emitter<'_> {
             .p
             .upstream(r)
             .into_iter()
-            .filter(|x| matches!(self.p.rels[*x].kind, RelKind::Model { .. }))
+            .filter(|x| self.p.rels[*x].is_created())
             .map(|x| format!("{} as (\n{}\n)", sql.physical(x), sql.model_sql(x)))
             .collect();
         format!("{}with {}\nselect * from {}", self.origin(r), models.join(",\n"), sql.physical(r))
@@ -535,7 +600,7 @@ impl Emitter<'_> {
             s += &format!("-- {}\n", self.p.claim_text(r, c));
         }
         let (name, select) = (self.physical(r), self.origin(r) + &self.model_sql(r));
-        if rel.is_materialized() {
+        if rel.is_created_as_table() {
             return s + &self.d.create_table(&name, &select);
         }
         s + &format!("create or replace view {name} as\n{select};\n")

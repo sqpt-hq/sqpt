@@ -112,7 +112,9 @@ pub struct TableDoc {
     pub kind: &'static str,
     /// The name in the database
     pub database_name: String,
-    /// `view` or `table`. None for a source
+    /// The CSV file of a source
+    pub data: Option<String>,
+    /// `view` or `table`. None for a source, unless it has a file
     pub storage: Option<&'static str>,
     pub file: String,
     pub description: Option<String>,
@@ -256,7 +258,8 @@ fn table_doc(sql: &Emitter, proof: &Proof, files: &[SourceFile], r: RelId) -> Ta
         name: rel.name.clone(),
         kind,
         database_name: sql.physical(r),
-        storage: (!rel.is_source()).then_some(if rel.is_materialized() { "table" } else { "view" }),
+        data: rel.csv().map(|f| f.path.clone()),
+        storage: rel.is_created().then_some(if rel.is_created_as_table() { "table" } else { "view" }),
         file: file_name(p, files, rel.span),
         description: rel.docs.table.clone(),
         grain: grain_names(p, r, grain.as_ref()),

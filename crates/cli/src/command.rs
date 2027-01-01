@@ -7,6 +7,7 @@ use crate::args;
 use crate::docs::Catalog;
 use crate::project::{self, Env, Input, Output};
 use crate::report::Unit;
+use crate::sql_files::Written;
 use crate::{ERROR, UNPROVEN, docs, exec, render, report, sql_files};
 use sqpt_core::dialect::{self, Dialect};
 use sqpt_core::emit::Emitter;
@@ -109,11 +110,16 @@ impl Command for Build {
     }
 
     fn execute(&self, Proven { sql, .. }: &Proven) -> u8 {
-        let (models, tests) = match sql_files::write(sql, &self.out, self.combine) {
+        let Written { files, models, tests } = match sql_files::write(sql, &self.out, self.combine) {
             Ok(n) => n,
             Err(e) => return error(&format!("cannot write the SQL: {e}")),
         };
-        println!("wrote SQL to {} (models: {models}, tests: {tests})", self.out.display());
+        let files = if files > 0 {
+            format!("tables from files: {files}, ")
+        } else {
+            String::new()
+        };
+        println!("wrote SQL to {} ({files}models: {models}, tests: {tests})", self.out.display());
         if let Some(s) = sql.schema {
             println!("the SQL creates the views and tables in the schema {s}");
         }
@@ -462,5 +468,7 @@ fn load_files(paths: &[PathBuf]) -> Result<Input, String> {
             })
         })
         .collect::<Result<_, String>>()?;
-    Ok(Input::new(found, files))
+    let mut input = Input::new(found, files);
+    input.read_data(None);
+    Ok(input)
 }

@@ -793,12 +793,163 @@ fn syntax_reference_examples_pass() {
         .step_by(2)
         .filter_map(|b| b.strip_prefix("sql\n"))
         .collect();
-    assert_eq!(blocks.len(), 28);
+    assert_eq!(blocks.len(), 29);
     let d = Dir::new("syntax_reference");
     d.write("a.sqpt", &blocks.concat());
+    let csv = doc.split("```csv\n").nth(1).unwrap().split("```").next().unwrap();
+    d.write("foods.csv", csv);
     let (code, out) = d.run(&["check"]);
     assert_eq!(code, 0, "{out}");
     assert!(!out.contains("warning"), "{out}");
+    // The error in the same section
+    d.write(
+        "foods.csv",
+        &format!("{csv}RI,Rice,0.10\n").replace("TE,\"Tea, green\",0.08\n", "TE,Tea,0.08\n"),
+    );
+    let (code, out) = d.run(&["check"]);
+    let error = doc.split("```text\nerror: more than").nth(1).unwrap().split("```").next().unwrap();
+    assert!(code == 2 && out.contains(error), "{out}");
+}
+
+const RATES: &str =
+    "source rates from 'rates.csv' (code text not null, n int check (n > 0), d decimal(4, 2), day date, ok bool) grain code;
+    model m grain code as select code, n from rates;";
+
+#[test]
+fn files_are_compared_with_their_declarations() {
+    let d = Dir::new("csv");
+    d.write("a.sqpt", RATES);
+    // The order of the columns does not matter, and others are ignored
+    let good = "\u{feff}memo,OK,day,d,n,code\r\n\"x\ny\",TRUE,2024-02-29,-12.50,1,a\r\n,,,,,\"\"\r\n";
+    d.write("rates.csv", good);
+    let (code, out) = d.run(&["check"]);
+    assert_eq!(code, 0, "{out}");
+    for (text, at, message) in [
+        ("", "1:1", "the file is empty"),
+        ("code,n,d,day\n", "1:1", "no column `ok`"),
+        ("code;n;d;day;ok\n", "1:1", "not separated with commas"),
+        ("code,n,d,day,ok,Code\n", "1:17", "in the header twice"),
+        ("code,n,d,day,ok\na,1,1,,\n\n", "3:1", "this line is empty"),
+        ("code,n,d,day,ok\na,1,1,5,,\n", "2:1", "has 6 values, but the header has 5"),
+        ("code,n,d,day,ok\n,1,1,,\n", "2:1", "declared `not null`"),
+        ("code,n,d,day,ok\na, 1,1,,\n", "2:3", "not int: ' 1'"),
+        ("code,n,d,day,ok\na,0,1,,\n", "2:3", "`check (n > 0)`"),
+        ("code,n,d,day,ok\na,1,123.5,,\n", "2:5", "not decimal(4, 2): '123.5'"),
+        ("code,n,d,day,ok\na,1,1.505,,\n", "2:5", "not decimal(4, 2)"),
+        ("code,n,d,day,ok\na,1,1,2023-02-29,\n", "2:7", "not date"),
+        ("code,n,d,day,ok\na,1,1,,yes\n", "2:8", "not bool"),
+        (
+            "code,n,d,day,ok\n\"a\nb\",1,1,,\na,1,1,,\na,2,1,,\n",
+            "5:1",
+            "the first of these rows is on line 4",
+        ),
+    ] {
+        d.write("rates.csv", text);
+        let (code, out) = d.run(&["check"]);
+        assert!(
+            code == 2 && out.contains(&format!("rates.csv:{at}\n")) && out.contains(message),
+            "{text}: {out}"
+        );
+    }
+    // Only the first problems are listed
+    d.write("rates.csv", &format!("code,n,d,day,ok\n{}", ",1,1,,\n".repeat(50)));
+    let (_, out) = d.run(&["check"]);
+    assert!(
+        out.contains("the file has 30 more problems") && out.contains("failed: 20 errors"),
+        "{out}"
+    );
+    let rows = |n: usize| (0..n).fold("code,n,d,day,ok\n".to_string(), |s, i| s + &format!("{i},,,,\n"));
+    for (n, want) in [(10_000, 0), (10_001, 2)] {
+        d.write("rates.csv", &rows(n));
+        let (code, out) = d.run(&["check"]);
+        assert!(code == want && (want == 0 || out.contains("the limit is 10000")), "{out}");
+    }
+    d.write("rates.csv", &"x".repeat(1_000_001));
+    let (code, out) = d.run(&["check"]);
+    assert!(code == 2 && out.contains("the limit is 1000000"), "{out}");
+}
+
+#[test]
+fn files_that_cannot_be_read() {
+    let d = Dir::new("csv_paths");
+    d.write("out.csv", "a\n");
+    d.write("p/sub/x.csv", "a\n");
+    d.write("p/sub/dir.csv/x", "");
+    fs::write(d.0.join("p/sub/latin.csv"), b"a\n\xe9\n").unwrap();
+    let source = |path: &str| d.write("p/sub/q.sqpt", &format!("source q from '{path}' (a int) grain unknown;"));
+    for (path, message) in [
+        ("none.csv", "there is no file"),
+        ("dir.csv", "is not a file"),
+        ("q.sqpt", "is not a .csv file"),
+        ("../../out.csv", "outside"),
+        ("/etc/x.csv", "must be a path from"),
+        ("c:\\\\x.csv", "must be a path from"),
+        ("latin.csv", "not UTF-8 (line 2)"),
+    ] {
+        source(path);
+        let (code, out) = d.run(&["check", "p"]);
+        assert!(code == 2 && out.contains(message) && out.contains("q.sqpt:1:15"), "{path}: {out}");
+    }
+    // A project can have the file in another directory
+    source("../../out.csv");
+    d.write("sqpt.toml", "sqls = \"p\"");
+    let (code, out) = d.run(&["check"]);
+    assert_eq!(code, 0, "{out}");
+    d.write("p/sub/q.sqpt", "source q from 'x.csv' (a timestamp) grain unknown;");
+    let (code, out) = d.run(&["check"]);
+    assert!(code == 2 && out.contains("type timestamp yet"), "{out}");
+    // The table would have the same name as another one
+    for other in [
+        "model q grain unknown as select 1 as a from s;",
+        "source t from sub__q (a int) grain a;",
+        "model n grain a as with sub__q grain a as (select a from s) select a from sub__q;",
+    ] {
+        d.write("p/sub/q.sqpt", "source q from 'x.csv' (a int) grain unknown;");
+        d.write(
+            "p/b.sqpt",
+            &format!(
+                "source s from s (a int) grain a; {}",
+                other.replace("model q", "model sub__q").replace("grain unknown as", "grain a as")
+            ),
+        );
+        let (code, out) = d.run(&["check"]);
+        assert!(code == 2 && out.contains("sub__q"), "{other}: {out}");
+    }
+}
+
+#[test]
+fn files_become_sql() {
+    let d = Dir::new("csv_sql");
+    d.write("a.sqpt", RATES);
+    d.write("rates.csv", "code,n,d,day,ok\n\"it's\n\\\",,1,2024-01-01,true\n\"\",5,,,\n");
+    for (dialect, parts) in [
+        (
+            "duckdb",
+            &[
+                "('it''s' || chr(10) || '\\', cast(null as bigint), 1.0, date '2024-01-01', true)",
+                "cast(d as decimal(4, 2)) as d",
+            ][..],
+        ),
+        ("postgres", &["drop table if exists x.rates;", "  ('', 5, null, null, null)\n"]),
+        ("snowflake", &["'it''s' || chr(10) || '\\\\'", "number(4, 2)"]),
+        (
+            "bigquery",
+            &["from unnest(array<struct<code string, n int64, d numeric, day date, ok bool>>[\n  ('it\\'s\\n\\\\', "],
+        ),
+    ] {
+        let (code, out) = d.run(&["build", "--dialect", dialect, "--schema", "x"]);
+        assert!(code == 0 && out.contains("(tables from files: 1, models: 1, tests: 0)"), "{out}");
+        let sql = fs::read_to_string(d.0.join("sqpt-out/models/001_rates.sql")).unwrap();
+        for part in parts {
+            assert!(sql.contains(part), "{part}\n{sql}");
+        }
+        assert_eq!(d.files("models"), ["001_rates.sql", "002_m.sql"]);
+    }
+    // What only the database can decide is a warning, and becomes a test
+    d.write("a.sqpt", &RATES.replace("day date", "day date check (day <= today('UTC'))"));
+    let (code, out) = d.run(&["build"]);
+    assert!(code == 0 && out.contains("only the database can decide"), "{out}");
+    assert_eq!(d.files("tests"), ["source_rates__check_2.sql"]);
 }
 
 #[test]
