@@ -181,6 +181,14 @@ fn references_are_checked_on_the_real_data() {
     assert!(out.contains("`k references dim (id)`") && out.contains("  3  | 7"), "{out}");
 }
 
+/// The line without the time at its end, which differs on each run
+fn any_time(line: &str) -> String {
+    match line.trim_end_matches(')').strip_suffix(" s") {
+        Some(start) => start.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.').to_string(),
+        None => line.to_string(),
+    }
+}
+
 #[test]
 fn combined_checks_find_the_same_violations() {
     let db = Db::new("combined");
@@ -190,7 +198,10 @@ fn combined_checks_find_the_same_violations() {
         "source t from raw.t (id int not null, a int not null, b int check (b >= 0)) grain id; model m grain id as select id from t;",
     )
     .unwrap();
-    let run = |more: &[&str]| db.sqpt(&[&["run", "--database", "t.db"], more].concat());
+    let run = |more: &[&str]| {
+        let (code, out) = db.sqpt(&[&["run", "--database", "t.db"], more].concat());
+        (code, out.lines().map(any_time).collect::<Vec<_>>().join("\n"))
+    };
     let (code, separate) = run(&[]);
     assert_eq!(code, 1, "{separate}");
     assert!(
@@ -375,11 +386,6 @@ fn quickstart_works_as_written() {
             continue;
         }
         assert_eq!(kind, "text");
-        // Times differ on each run
-        let any_time = |line: &str| match line.trim_end_matches(')').strip_suffix(" s") {
-            Some(start) => start.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.').to_string(),
-            None => line.to_string(),
-        };
         // The order of rows is not fixed, so compare line by line
         for line in body.lines().filter(|l| !l.is_empty() && *l != "...") {
             assert!(
