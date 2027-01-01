@@ -38,12 +38,58 @@ sqls = "sqls"
 # "facts/daily" = "view"
 "#;
 
+const README: &str = "\
+Write what you know about the tables of your database, and the queries that use them, in the `.sqpt` files below `sqls`:
+
+- `raw`: each table of the database, and a view that gives its columns clear names
+- `facts`: what happened, such as orders or payments
+- `dimensions`: what the facts are about, such as customers or products
+
+The directories are only a suggestion.
+
+```sh
+sqpt check                          # prove the contracts
+sqpt build                          # write the SQL to sqpt-out
+sqpt run --database my.duckdb       # create the views and tables
+sqpt docs                           # write a website about the tables to sqpt-out/docs
+```
+
+See the [documentation of sqpt](https://github.com/sqpt-hq/sqpt#documentation).
+";
+
+/// Where `build` and `docs` write
+const IGNORED: &str = "/sqpt-out/";
+
+/// What to write first in a project, with the directory of the .sqpt files
+pub fn first_step(sqls: &Path) -> String {
+    format!(
+        "To start, describe a table of your database. For example, in {}:
+
+  source src_orders from orders (
+    order_id int not null,
+    amount   int check (amount >= 0)
+  )
+  grain order_id;
+
+  model orders
+  grain order_id
+  as
+  select order_id, amount
+  from src_orders;
+
+The quick start explains each part: https://github.com/sqpt-hq/sqpt/blob/main/docs/quickstart.md",
+        sqls.join("raw").join(format!("orders.{EXTENSION}")).display()
+    )
+}
+
 /// The files that are checked together
 #[derive(Default)]
 pub struct Input {
     pub paths: Vec<PathBuf>,
     pub files: Vec<SourceFile>,
     pub output: Output,
+    /// The directory with the .sqpt files of a project
+    pub sqls: PathBuf,
     /// None outside a project
     layout: Option<Layout>,
     /// Problems with the settings or directories. If there are any, `files` may contain only the settings
@@ -276,6 +322,7 @@ pub fn load(root: &Path, read: &dyn Fn(&Path) -> io::Result<String>, unsaved: &[
 
     let mut input = Input {
         output: s.output,
+        sqls: sqls.strip_prefix("./").unwrap_or(&sqls).into(),
         ..Input::default()
     };
     let mut layout = Layout::default();
@@ -474,13 +521,22 @@ pub fn init(dir: &Path) -> Result<(), String> {
             create(d.join(".gitkeep"), "")?;
         }
     }
-    create(dir.join("README.md"), "")?;
+    create(dir.join("README.md"), README)?;
+    let ignore = dir.join(".gitignore");
+    create(ignore.clone(), &format!("{IGNORED}\n"))?;
+    let lists_output = |text: String| text.lines().any(|l| l.trim().trim_matches('/') == IGNORED.trim_matches('/'));
+    let ignored = fs::read_to_string(&ignore).is_ok_and(lists_output);
     // Last, so that a failure above does not leave something that looks like a complete project
     create(dir.join(CONFIG), TEMPLATE)?;
-    println!(
-        "\nAdd .{EXTENSION} files below {}, and then run `{NAME} check` there",
-        dir.join(SQLS).display()
-    );
+    if !ignored {
+        println!(
+            "\nAdd this line to {}, to keep the generated files out of Git: {IGNORED}",
+            ignore.display()
+        );
+    }
+    println!("\n{}", first_step(&dir.join(SQLS)));
+    let check = format!("{NAME} check {}", dir.display());
+    println!("\nThen run `{}`", check.trim_end());
     Ok(())
 }
 

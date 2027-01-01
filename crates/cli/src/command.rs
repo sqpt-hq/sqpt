@@ -364,7 +364,10 @@ fn load(args: &args::Input) -> Result<Input, String> {
     };
     let input = project::load(root, &|p| fs::read_to_string(p), &[])?;
     if input.files.is_empty() {
-        return Err(format!("the project has no .{EXTENSION} files yet"));
+        return Err(format!(
+            "the project has no .{EXTENSION} files yet\n\n{}",
+            project::first_step(&input.sqls)
+        ));
     }
     Ok(input)
 }
