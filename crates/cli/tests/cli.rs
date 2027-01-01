@@ -137,6 +137,19 @@ fn links_in_the_output_are_not_followed() {
 }
 
 #[test]
+fn control_characters_are_not_printed() {
+    let d = Dir::new("control");
+    d.write(
+        "a.sqpt",
+        "model m grain id as select id from nowhere where k = '\u{1b}]0;title\u{7}\u{1b}[2J\u{9b}1m\u{202e}\r売上';",
+    );
+    let (code, out) = d.run(&["check"]);
+    assert_eq!(code, 2);
+    assert!(out.contains("売上") && out.contains('\u{fffd}'), "{out}");
+    assert!(!out.contains(['\u{1b}', '\u{7}', '\u{9b}', '\u{202e}', '\r']), "{out:?}");
+}
+
+#[test]
 fn never_overwrites_user_files() {
     let d = Dir::new("overwrite");
     d.write("a.sqpt", &format!("{SOURCE}model m grain id as select id from orders;"));
