@@ -49,6 +49,7 @@ pub(super) fn page(root: &str, title: &str, site: &str, body: &str) -> String {
 <meta name=\"generator\" content=\"{NAME}\">
 <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">
 <title>{}</title>
+<link rel=\"icon\" type=\"image/svg+xml\" href=\"{root}icon.svg\">
 <link rel=\"stylesheet\" href=\"{root}style.css\">
 </head>
 <body>
