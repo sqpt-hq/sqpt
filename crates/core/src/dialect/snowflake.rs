@@ -6,6 +6,9 @@ impl Dialect for Snowflake {
     fn name(&self) -> &'static str {
         "snowflake"
     }
+    fn has_qualify(&self) -> bool {
+        true
+    }
     fn verified(&self) -> bool {
         false
     }

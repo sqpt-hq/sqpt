@@ -69,6 +69,11 @@ pub trait Dialect: Sync {
         "union"
     }
 
+    /// Whether it has `qualify`
+    fn has_qualify(&self) -> bool {
+        false
+    }
+
     /// A column of a union that is only NULL
     fn null(&self, _: Type) -> String {
         "null".into()

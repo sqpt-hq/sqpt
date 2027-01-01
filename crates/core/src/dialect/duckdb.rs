@@ -10,6 +10,9 @@ impl Dialect for DuckDb {
     fn verified(&self) -> bool {
         true
     }
+    fn has_qualify(&self) -> bool {
+        true
+    }
     fn default_schema(&self) -> Option<&'static str> {
         Some("main")
     }

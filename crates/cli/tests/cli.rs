@@ -669,7 +669,7 @@ fn syntax_reference_examples_pass() {
         .step_by(2)
         .filter_map(|b| b.strip_prefix("sql\n"))
         .collect();
-    assert_eq!(blocks.len(), 23);
+    assert_eq!(blocks.len(), 24);
     let d = Dir::new("syntax_reference");
     d.write("a.sqpt", &blocks.concat());
     let (code, out) = d.run(&["check"]);
@@ -1112,4 +1112,41 @@ fn help_and_version() {
     let (code, _, err) = run(&["check", "--nope"]);
     assert!(code == 2 && err.contains("sqpt check --help"), "{err}");
     assert_eq!(run(&[]).0, 2);
+}
+
+#[test]
+fn not_in_with_null_writes_nothing() {
+    let d = Dir::new("not_in");
+    let sources = "source a from raw.a (id int not null, k int) grain id; source b from raw.b (x int) grain unknown;";
+    d.write(
+        "a.sqpt",
+        &format!("{sources} model m grain id as select id from a where k not in (select x from b);"),
+    );
+    let (code, out) = d.run(&["build"]);
+    assert_eq!(code, 1, "{out}");
+    assert!(d.files("models").is_empty());
+    for want in [
+        "`b.x` can be NULL, and with one NULL, `not in` removes all rows",
+        "`a.k` can be NULL, and `not in` removes those rows",
+        "`not exists (select 1 from b where a.k = b.x)`",
+    ] {
+        assert!(out.contains(want), "{out}");
+    }
+    let fixed = "where k is not null and k not in (select x from b where x is not null)";
+    d.write("a.sqpt", &format!("{sources} model m grain id as select id from a {fixed};"));
+    let (code, out) = d.run(&["build"]);
+    assert_eq!(code, 0, "{out}");
+}
+
+#[test]
+fn ties_in_qualify_are_a_warning() {
+    let d = Dir::new("qualify_ties");
+    d.write(
+        "a.sqpt",
+        "source a from raw.a (id int not null, k int) grain id;
+        model m grain k as select k, id from a qualify row_number() over (partition by k order by k) = 1;",
+    );
+    let (code, out) = d.run(&["check"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("the order of QUALIFY in `m` can have ties"), "{out}");
 }

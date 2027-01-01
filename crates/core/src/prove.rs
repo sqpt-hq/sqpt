@@ -23,6 +23,7 @@ use crate::eval::{compare_constants, convert_constant};
 use crate::ir::*;
 use sqpt_syntax::ast::{AggFunc, BinOp, JoinKind, Type};
 use sqpt_syntax::{Dec, Round, Span};
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
@@ -33,6 +34,7 @@ use facts::*;
 pub use fault::Fault;
 pub use keys::grain_candidates;
 use keys::*;
+pub use nulls::BadNotIn;
 use nulls::*;
 use range::*;
 use values::Domain;
@@ -99,6 +101,21 @@ impl<'a> Context<'a> {
     }
 }
 
+/// Answers that a prover already found. They only hold while it learns nothing new, so a copy, which usually learns more, starts without them.
+/// Without this, the time multiplies with each level of nesting, because the same parts are checked again from several places
+#[derive(Default)]
+struct Found {
+    truth: RefCell<HashMap<Expr, rows::Truth>>,
+    non_null: RefCell<HashMap<Expr, Option<Deps>>>,
+    range: RefCell<HashMap<Expr, Range>>,
+}
+
+impl Clone for Found {
+    fn clone(&self) -> Self {
+        Found::default()
+    }
+}
+
 #[derive(Clone)]
 struct Prover<'a> {
     p: &'a Program,
@@ -121,6 +138,8 @@ struct Prover<'a> {
     /// Conditions that are true, and conditions that are not true
     truths: Vec<(Expr, bool, Deps)>,
     fds: Rc<Vec<Fd>>,
+    /// How many of `fds`, from the start, also hold for the rows that QUALIFY removes
+    before_qualify: usize,
     /// Whether this is part of a proof that a text can be converted
     converting: bool,
     /// In an aggregate query, whether this is about one row and not about its group
@@ -130,6 +149,8 @@ struct Prover<'a> {
     /// This can enter the branches of a `case` in A, where the same conditions are known. Checking them again there would multiply the
     /// time with each level, so they are not used. Knowing less there is safe
     choosing: bool,
+    /// Has to be emptied when anything above changes
+    found: Found,
 }
 
 impl<'a> Prover<'a> {
@@ -137,7 +158,7 @@ impl<'a> Prover<'a> {
         let mut s = Prover::unfiltered(cx.p, q, cx.facts);
         s.product_scale = cx.product_scale;
         s.fault = cx.fault;
-        for e in s.row_conditions().into_iter().chain(&q.having) {
+        for e in s.row_conditions().into_iter().chain(&q.having).chain(&q.qualify) {
             s.assume(e, &Deps::new());
         }
         s.apply_upstream();
@@ -161,9 +182,11 @@ impl<'a> Prover<'a> {
             values: HashMap::new(),
             truths: vec![],
             fds: Rc::new(vec![]),
+            before_qualify: 0,
             converting: false,
             one_row: false,
             choosing: false,
+            found: Found::default(),
         }
     }
 
@@ -171,8 +194,11 @@ impl<'a> Prover<'a> {
         e.ty(&self.p.query_col_ty(self.q))
     }
 
+    /// Whether the row of this table can be missing, so that its columns are NULL.
+    ///
+    /// The proofs treat `exists` as an INNER JOIN with one of the matching rows, and `not exists` as a LEFT JOIN that found no match
     fn is_left(&self, t: usize) -> bool {
-        self.q.tables[t].join == Some(JoinKind::Left)
+        matches!(self.q.tables[t].join, Some(JoinKind::Left | JoinKind::NotExists))
     }
 
     /// Conditions that are true for all remaining rows (not the ON of a LEFT JOIN)
@@ -181,6 +207,7 @@ impl<'a> Prover<'a> {
         q.tables
             .iter()
             .filter(|t| t.join != Some(JoinKind::Left))
+            .filter(|t| t.join != Some(JoinKind::NotExists) || self.fault == Fault::NotExistsMeansMatch)
             .filter_map(|t| t.on.as_ref())
             .chain(&q.where_)
             .flat_map(Expr::conjuncts)
@@ -207,6 +234,15 @@ impl<'a> Prover<'a> {
 
     /// 4.3: the range of the value when it is not NULL
     fn range(&self, e: &Expr) -> Range {
+        if let Some(r) = self.found.range.borrow().get(e) {
+            return r.clone();
+        }
+        let r = self.find_range(e);
+        self.found.range.borrow_mut().insert(e.clone(), r.clone());
+        r
+    }
+
+    fn find_range(&self, e: &Expr) -> Range {
         let ty = self.ty(e);
         if !ty.is_some_and(Type::is_numeric) {
             return Range {
@@ -319,18 +355,33 @@ impl<'a> Prover<'a> {
         let from_head = closure([Attr::Row(0)], &self.fds);
         for t in 1..q.tables.len() {
             let name = self.label(t);
+            let test = q.tables[t].is_test();
+            if test && self.fault == Fault::ExistsKeepsRows {
+                continue;
+            }
+            if q.tables[t].join == Some(JoinKind::NotExists) {
+                why.push(format!("the `not exists` or `not in` with {name} can remove rows of {head}"));
+                continue;
+            }
             if !self.is_left(t) {
                 if self.fault == Fault::SumIgnoresInnerJoin {
                     continue;
                 }
                 let Some(d) = self.always_matched(t) else {
-                    why.push(format!("the INNER / CROSS JOIN with {name} can remove or repeat rows of {head}"));
+                    why.push(if test {
+                        format!("the `exists` or `in` with {name} can remove rows of {head}")
+                    } else {
+                        format!("the INNER / CROSS JOIN with {name} can remove or repeat rows of {head}")
+                    });
                     if let Some(hint) = self.reference_hint(t) {
                         why.push(hint);
                     }
                     continue;
                 };
                 deps.extend(d);
+            }
+            if test {
+                continue;
             }
             if let Some(d) = from_head.get(&Attr::Row(t)) {
                 deps.extend(d.iter().copied());
@@ -369,6 +420,9 @@ impl<'a> Prover<'a> {
         }
         if q.having.is_some() && self.fault != Fault::SumIgnoresFilter {
             why.push("HAVING can remove groups, which changes the total".into());
+        }
+        if q.qualify.is_some() && self.fault != Fault::SumIgnoresFilter {
+            why.push("QUALIFY can remove rows, which changes the total".into());
         }
         if q.distinct && self.fault != Fault::SumIgnoresDistinct {
             why.push("DISTINCT can merge equal rows, which changes the total".into());
@@ -457,6 +511,8 @@ pub struct Proof {
     pub casts: Vec<BadCast>,
     /// `row_number()` whose order can have ties (warnings)
     pub ties: Vec<Tie>,
+    /// `not in` where a NULL could remove all rows
+    pub not_in: Vec<BadNotIn>,
     facts: Vec<Facts>,
 }
 
@@ -477,6 +533,7 @@ pub fn prove_with(p: &Program, product_scale: Option<u32>, fault: Fault) -> Proo
         gaps: vec![],
         casts: vec![],
         ties: vec![],
+        not_in: vec![],
         facts: vec![],
     };
     // For each table, the query with LEFT JOINs that always find a match as INNER JOINs
@@ -522,6 +579,7 @@ pub fn prove_with(p: &Program, product_scale: Option<u32>, fault: Fault) -> Proo
         proof.ties.extend(ties);
         if let Some(q) = rel.query() {
             proof.gaps.extend(values::find_gaps(cx, id, q));
+            proof.not_in.extend(nulls::find_not_in(cx, id, q));
             // The arguments of a function are known only where it is called, and its calls are already expanded there
             if !p.is_function {
                 let inner = inner[id].as_ref().filter(|(_, d)| d.is_empty()).map(|(q, _)| q);

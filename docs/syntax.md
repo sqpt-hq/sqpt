@@ -18,6 +18,8 @@ A `.sqpt` file is SQL with a few additions. This page describes the additions. T
 | [`function`](#function) | Name a calculation, with its own contracts |
 | [`description`](#description) | Explain a table or column to people. Shown by [`sqpt docs`](documentation.md) |
 | [`cast`, `try_cast`](#converting-types-cast) | Convert a type, with proof that no value is lost |
+| [`qualify`](#keeping-only-the-latest-row) | Keep one row per key, such as the latest order |
+| [`exists`, `in (select ...)`](#keeping-rows-with-a-match-exists-in) | Keep rows with or without a match in another table |
 | [`at time zone`, `today`, `start_of_day`, `date_trunc`](#dates-and-times) | Say which time zone decides the date, select days, and group by month or week |
 
 In the patterns below, `[ ]` marks an optional part and `...` marks a part that can be repeated.
@@ -818,29 +820,55 @@ group by date_trunc('month', day);
 
 ### Keeping only the latest row
 
-If you number rows with `row_number()` and keep only number 1, sqpt can prove a grain such as "one row per customer".
+`qualify` keeps rows by their `row_number()`. If it keeps only one number, sqpt can prove a grain such as "one row per customer".
 
 ```sql
 model latest_orders
 grain customer_id
 as
-with numbered
-grain order_id
-as (
-  select order_id, customer_id, amount,
-    row_number() over (partition by customer_id order by order_id desc) as n
-  from orders
-)
 select customer_id, order_id, amount
-from numbered
-where n = 1;
+from orders
+qualify row_number() over (partition by customer_id order by order_id desc) = 1;
 ```
 
+- `qualify` can only compare one `row_number()` with a whole number. It can also use the name of a column, as in `row_number() over (...) as n` and `qualify n = 1`
+- PostgreSQL has no `qualify`. There, the output uses a SELECT inside a SELECT, which means the same
+- You can also number the rows in a `with`, and write `where n = 1` in the next SELECT
+- `row_number()` cannot be used in any other place, or in a SELECT with aggregates
 - sqpt warns you if the order may have ties, because it is then undefined which row is kept and the result can change between runs. The exit code does not change
 - NULLs come last, even with `desc`. Write `nulls first` to put them first. The output SQL always states the position, so that dialects do not differ
-- `row_number()` is only allowed as a column of a SELECT
 
 Example: `sqpt check examples/latest`
+
+### Keeping rows with a match (`exists`, `in`)
+
+Unlike a join, `exists` and `in` never repeat a row, so the grain stays the same.
+
+```sql
+source customers from raw.customers (customer_id int not null)
+grain customer_id;
+
+model customers_with_orders
+grain customer_id
+ensures customer_id references orders (customer_id)
+as
+select customer_id
+from customers c
+where exists (select 1 from orders o where o.customer_id = c.customer_id and o.amount >= 100);
+
+model customers_without_orders
+grain customer_id
+as
+select customer_id
+from customers
+where customer_id not in (select customer_id from orders where customer_id is not null);
+```
+
+- They can only be used in `where`, next to other conditions with `and`. To use the result elsewhere, use a `left join`
+- The SELECT inside reads one table, with an optional `where`. Put joins and aggregates into a `with`, and read that
+- Inside, a column without a table name belongs to the table inside. A column of the outer SELECT always needs its table name. In many databases, a wrong column name inside can silently mean a column of the outer SELECT, which keeps all rows. Here it is an error
+- After `where a in (select b from t)`, sqpt knows that `a` is not NULL and that it `references t (b)`. It also knows the conditions inside
+- **`not in` with a NULL removes all rows.** sqpt therefore only accepts `not in` if it can prove that neither side is NULL. Otherwise, add `is not null`, or write `not exists`
 
 ### Combining tables (`union all`)
 
@@ -876,13 +904,13 @@ Example: `sqpt check examples/union`
 |---|---|
 | `select *` | The column names |
 | A calculated column without a name | `calculation as name` |
-| Subqueries, and `with` inside `with` | Another query in the same `with` |
+| Subqueries except for [`exists` and `in`](#keeping-rows-with-a-match-exists-in), and `with` inside `with` | Another query in the same `with` |
 | `schema.table` in `from` | A [`source`](#source), and its name |
 | `right join`, `full join` | `left join` |
 | `natural join`, joining with a comma | `join ... on`, or `join ... using` |
 | `group by 1`, `group by all` | The column names |
 | `order by`, `limit` in a query | Nothing. The rows of a model have no order |
-| Window functions other than `row_number()`, `qualify` | For the latest row, [`row_number()`](#keeping-only-the-latest-row) |
+| Window functions other than `row_number()` | For the latest row, [`row_number()`](#keeping-only-the-latest-row) |
 | `distinct on` | [`row_number()`](#keeping-only-the-latest-row) |
 | `concat(a, b)` | `a \|\| b` |
 | `intersect`, `except`, `with recursive` | No direct replacement |

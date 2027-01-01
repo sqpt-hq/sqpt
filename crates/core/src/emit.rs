@@ -346,21 +346,40 @@ impl Emitter<'_> {
                 format!("  {value} as {}", self.ident(&c.name))
             })
             .collect();
-        let mut s = format!("select{}\n{}", if q.distinct { " distinct" } else { "" }, items.join(",\n"));
-        for t in &q.tables {
+        let distinct = if q.distinct { " distinct" } else { "" };
+        // Without QUALIFY in the dialect, an outer SELECT filters by the number
+        let numbered = q.kept_number().filter(|_| !self.d.has_qualify()).map(|(number, _)| {
+            let mut name = "row_number".to_string();
+            while cols.iter().any(|c| c.name == name) {
+                name += "_";
+            }
+            (self.query_expr(q, number), self.ident(&name))
+        });
+        let mut s = match &numbered {
+            Some((number, name)) => format!("select\n{},\n  {number} as {name}", items.join(",\n")),
+            None => format!("select{distinct}\n{}", items.join(",\n")),
+        };
+        for t in q.tables.iter().filter(|t| !t.is_test()) {
             let kw = match t.join {
                 None => "from",
                 Some(JoinKind::Inner) => "join",
                 Some(JoinKind::Left) => "left join",
                 Some(JoinKind::Cross) => "cross join",
+                Some(JoinKind::Exists | JoinKind::NotExists) => unreachable!("left out above"),
             };
             s += &format!("\n{kw} {} as {}", self.physical(t.rel), self.ident(&t.alias));
             if let Some(on) = &t.on {
                 s += &format!(" on {}", self.query_expr(q, on));
             }
         }
-        if let Some(w) = &q.where_ {
-            s += &format!("\nwhere {}", self.query_expr(q, w));
+        let tests: Vec<_> = q.tables.iter().filter(|t| t.is_test()).map(|t| self.test_sql(q, t)).collect();
+        let own = q.where_.as_ref().map(|w| match w {
+            Expr::Bin(BinOp::Or, ..) if !tests.is_empty() => format!("({})", self.query_expr(q, w)),
+            _ => self.query_expr(q, w),
+        });
+        let conditions: Vec<_> = own.into_iter().chain(tests).collect();
+        if !conditions.is_empty() {
+            s += &format!("\nwhere {}", conditions.join("\n  and "));
         }
         if !q.group_by.is_empty() {
             let keys: Vec<_> = q.group_by.iter().map(|k| self.query_expr(q, k)).collect();
@@ -369,7 +388,33 @@ impl Emitter<'_> {
         if let Some(h) = &q.having {
             s += &format!("\nhaving {}", self.query_expr(q, h));
         }
-        s
+        match (&q.qualify, numbered) {
+            (Some(Expr::Bin(op, _, n)), Some((_, name))) => {
+                let names: Vec<_> = cols.iter().map(|c| format!("  {}", self.ident(&c.name))).collect();
+                format!(
+                    "select{distinct}\n{}\nfrom (\n  {}\n) as numbered\nwhere {name} {} {}",
+                    names.join(",\n"),
+                    s.replace('\n', "\n  "),
+                    op.sql(),
+                    self.query_expr(q, n)
+                )
+            }
+            (Some(e), _) => s + &format!("\nqualify {}", self.query_expr(q, e)),
+            _ => s,
+        }
+    }
+
+    /// An `exists` or `in`. sqpt has proven that `not in` means the same as `not exists` here
+    fn test_sql(&self, q: &Query, t: &Table) -> String {
+        let not = if t.join == Some(JoinKind::NotExists) { "not " } else { "" };
+        let on =
+            t.on.as_ref()
+                .map_or(String::new(), |on| format!(" where {}", self.query_expr(q, on)));
+        format!(
+            "{not}exists (select 1 from {} as {}{on})",
+            self.physical(t.rel),
+            self.ident(&t.alias)
+        )
     }
 
     fn with_sql(&self, ctes: &[RelId]) -> String {

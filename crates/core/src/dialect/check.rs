@@ -77,8 +77,7 @@ pub fn check(p: &Program, d: &dyn Dialect, schema: Option<&str>) -> Vec<Diagnost
             _ => {
                 // For a union, the SELECTs in it are checked instead
                 let Some(query) = rel.query() else { continue };
-                exprs.extend(query.tables.iter().filter_map(|t| t.on.as_ref()));
-                exprs.extend(query.items.iter().chain(&query.where_).chain(&query.group_by).chain(&query.having));
+                exprs.extend(query.exprs());
                 for e in exprs {
                     if d.wide_decimal(0).is_some() && digits::has_too_many(e, &|t, c| p.digits[query.tables[t].rel][c]) {
                         errors.push(too_many_places(rel, format!("`{}`", p.show(query, e))));
@@ -159,14 +158,11 @@ pub fn warnings(p: &Program, d: &dyn Dialect) -> Vec<Diagnostic> {
             .filter(|(e, _)| rounds(e))
             .map(|(_, c)| format!("the values of column `{}`", c.name))
             .collect();
-        let conditions = q
-            .tables
-            .iter()
-            .filter_map(|t| t.on.as_ref())
-            .chain(&q.where_)
-            .chain(&q.group_by)
-            .chain(&q.having);
-        places.extend(conditions.filter(rounds).map(|e| format!("the rows decided by `{}`", p.show(q, e))));
+        places.extend(
+            q.conditions()
+                .filter(rounds)
+                .map(|e| format!("the rows decided by `{}`", p.show(q, e))),
+        );
         if !places.is_empty() {
             out.push(
                 Diagnostic::new(

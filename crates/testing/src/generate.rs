@@ -64,7 +64,10 @@ fn shape(p: &Program) -> String {
         r.span = Default::default();
         r.claims.iter_mut().for_each(|c| c.span = Default::default());
         if let Some(query) = r.query_mut() {
-            query.tables.iter_mut().for_each(|t| t.span = Default::default());
+            for t in &mut query.tables {
+                t.span = Default::default();
+                t.not_in.iter_mut().for_each(|n| n.span = Default::default());
+            }
         }
     }
     format!("{p:?}")
@@ -706,6 +709,62 @@ impl Gen<'_> {
         }
     }
 
+    /// An `exists` or `in`. Mostly on the first column of the other table, which is often its grain
+    fn test(&mut self, cols: &[Column], scope: &[Table]) -> String {
+        // Inside `exists`, a column that `using` combined needs its table name too
+        let cols: Vec<Column> = cols.iter().filter(|c| c.0.contains('.')).cloned().collect();
+        let cols = &cols[..];
+        let t = scope[self.rng.below(scope.len())].clone();
+        let mine: Vec<Column> = t.cols.iter().map(|(c, ty)| (format!("x.{c}"), *ty)).collect();
+        let right = if self.rng.chance(70) {
+            mine[0].clone()
+        } else {
+            self.rng.pick(&mine).clone()
+        };
+        let filter = self.rng.chance(35).then(|| self.condition(&mine));
+        let left = if self.rng.chance(60) {
+            let first: Vec<Column> = cols.iter().filter(|c| c.0.starts_with("t0.")).cloned().collect();
+            self.column(&first, Some(right.1))
+        } else {
+            self.column(cols, Some(right.1))
+        };
+        let Some((left, _)) = left.or_else(|| self.column(cols, Some(right.1))) else {
+            let all: Vec<Column> = cols.iter().chain(&mine).cloned().collect();
+            let own = self.column(cols, None).unwrap().0;
+            return format!(
+                "exists (select * from {} x where {} and {own} is not null)",
+                t.name,
+                self.condition(&all)
+            );
+        };
+        let and = |f: &Option<String>| f.as_ref().map_or(String::new(), |f| format!(" and {f}"));
+        let only = |f: &Option<String>| f.as_ref().map_or(String::new(), |f| format!(" where {f}"));
+        let (name, right) = (&t.name, right.0);
+        match self.rng.below(10) {
+            0..=2 => format!("exists (select 1 from {name} x where x.{} = {left}{})", &right[2..], and(&filter)),
+            3 => format!(
+                "exists (select 1 from {name} x where {right} is not distinct from {left}{})",
+                and(&filter)
+            ),
+            4 | 5 => format!("not exists (select 1 from {name} x where {right} = {left}{})", and(&filter)),
+            6..=8 => format!("{left} in (select {right} from {name} x{})", only(&filter)),
+            _ => {
+                // Without the conditions, sqpt must notice if there can be a NULL
+                let set = if self.rng.chance(70) {
+                    Some(format!("{right} is not null{}", and(&filter)))
+                } else {
+                    filter
+                };
+                let known = if self.rng.chance(70) {
+                    format!("{left} is not null and ")
+                } else {
+                    String::new()
+                };
+                format!("{known}{left} not in (select {right} from {name} x{})", only(&set))
+            }
+        }
+    }
+
     fn row_number(&mut self, cols: &[Column], tables: usize) -> String {
         let keys: Vec<Column> = cols.iter().filter(|c| c.1 != Type::Float).cloned().collect();
         let mut partition = vec![];
@@ -908,6 +967,13 @@ impl Gen<'_> {
             if self.rng.chance(40) {
                 from += &format!(" and {}", self.condition(&cols));
             }
+            filter = " and";
+        }
+        if self.rng.chance(20) {
+            for _ in 0..*self.rng.pick(&[1, 1, 1, 2]) {
+                from += &format!("{filter} {}", self.test(&cols, scope));
+                filter = " and";
+            }
         }
         // A form where a case in the key returns the same value for different conditions, so one group has rows from different branches
         let ints: Vec<Column> = cols.iter().filter(|c| c.1 == Type::Int).cloned().collect();
@@ -930,6 +996,19 @@ impl Gen<'_> {
                 contract,
                 sql,
             );
+        }
+        // A product whose smallest value has more decimal places than its parts, so rounding it can break the contract
+        let decimals: Vec<Column> = cols.iter().filter(|c| c.1 == Type::Decimal).cloned().collect();
+        if !decimals.is_empty() && self.rng.chance(2) {
+            let (a, b) = (self.rng.pick(&decimals).0.clone(), self.rng.pick(&decimals).0.clone());
+            let table = Table {
+                name,
+                cols: vec![("c0".into(), Type::Decimal)],
+                bases: vec![],
+                ranks: vec![],
+            };
+            let sql = format!("select {a} * {b} as c0 {from}{filter} {a} >= 0.5 and {b} >= 0.5");
+            return (table, "grain c0 tested because 'random' ensures c0 >= 0.25".into(), sql);
         }
         // A joined key that can be NULL both in a real row and in a row without a match
         if n == 2 && self.rng.chance(4) {
@@ -1072,6 +1151,27 @@ impl Gen<'_> {
             let rank = self.row_number(&usable, n);
             items.push((rank, Type::Int));
         }
+        let ranked = items.last().filter(|i| i.0.starts_with("row_number")).map(|_| items.len() - 1);
+        if shape < 6 && self.rng.chance(12) {
+            let number = match ranked {
+                Some(i) if self.rng.chance(50) => format!("c{i}"),
+                _ => {
+                    let number = self.row_number(&usable, n);
+                    // The keys alone are the grain only if they are in the output
+                    if let Some((_, keys)) = number.split_once("(partition by ").filter(|_| self.rng.chance(60)) {
+                        let key = keys.split([' ', ',']).next().unwrap();
+                        if let Some(c) = usable.iter().find(|c| c.0 == key) {
+                            items.insert(0, c.clone());
+                        }
+                    }
+                    number
+                }
+            };
+            tail = format!(
+                " qualify {number} {}",
+                self.rng.pick(&["= 1", "= 1", "= 1", "<= 1", "<= 2", "< 3", "= 2", "> 1"])
+            );
+        }
         if items.iter().all(|i| is_inexact(&i.0)) {
             items.push(if shape < 6 {
                 usable[0].clone()
@@ -1098,7 +1198,7 @@ impl Gen<'_> {
         );
         let targets = self.targets(scope);
         let mut contract = self.contract(&out, &bases, &targets);
-        if !tail.contains(" having ") {
+        if !tail.contains(" having ") && !tail.contains(" qualify ") {
             let mut wanted = vec![String::new()];
             // A contract can only use columns of the first table
             wanted.extend(

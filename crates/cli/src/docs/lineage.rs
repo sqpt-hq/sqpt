@@ -124,14 +124,7 @@ pub(super) fn use_of_tables(p: &Program, tables: &mut BTreeMap<RelId, TableDoc>)
                 tables.get_mut(&r).expect("a table").reads.insert(t);
                 tables.get_mut(&t).expect("a table").read_by.insert(r);
             }
-            let rows = q
-                .tables
-                .iter()
-                .filter_map(|t| t.on.as_ref())
-                .chain(&q.where_)
-                .chain(&q.group_by)
-                .chain(&q.having);
-            let columns = rows.flat_map(Expr::columns).map(|(t, c)| (q.tables[t].rel, c)).collect();
+            let columns = q.conditions().flat_map(Expr::columns).map(|(t, c)| (q.tables[t].rel, c)).collect();
             for (t, c) in table_columns(p, columns) {
                 tables.get_mut(&t).expect("a table").columns[c].filters.insert(r);
             }

@@ -121,6 +121,53 @@ pub(super) struct Scope<'a> {
     pub(super) args: Option<Vec<(&'a str, Expr, Type)>>,
     /// Columns that `using` combined with a column of an earlier table. They are only found with the name of their table
     pub(super) merged: Vec<(usize, usize)>,
+    /// If set, a column without a table name belongs to this table: the one in an `exists` or `in`
+    pub(super) unnamed: Option<usize>,
+}
+
+/// An `exists` or `in` in a WHERE
+pub(super) struct Test<'a> {
+    pub(super) query: &'a ast::Subquery,
+    pub(super) negated: bool,
+    /// The left side of `in`
+    pub(super) value: Option<&'a ast::Expr>,
+    pub(super) span: Span,
+}
+
+impl<'a> Test<'a> {
+    pub(super) fn find(e: &'a ast::Expr) -> Option<Test<'a>> {
+        let (query, negated, value) = match &e.kind {
+            ExprKind::Not(x) => {
+                let t = Test::find(x)?;
+                return Some(Test {
+                    negated: !t.negated,
+                    span: e.span,
+                    ..t
+                });
+            }
+            ExprKind::Exists(q) => (q, false, None),
+            ExprKind::InQuery { expr, query, negated } => (query, *negated, Some(&**expr)),
+            _ => return None,
+        };
+        Some(Test {
+            query,
+            negated,
+            value,
+            span: e.span,
+        })
+    }
+}
+
+/// The parts of `a and b and c`
+pub(super) fn conjuncts(e: &ast::Expr) -> Vec<&ast::Expr> {
+    match &e.kind {
+        ExprKind::Binary(BinOp::And, a, b) => [conjuncts(a), conjuncts(b)].concat(),
+        _ => vec![e],
+    }
+}
+
+pub(super) fn all_of(l: impl IntoIterator<Item = Expr>) -> Option<Expr> {
+    l.into_iter().reduce(|a, b| Expr::Bin(BinOp::And, Box::new(a), Box::new(b)))
 }
 
 // Lets a reference to Vec<Col> be passed directly
@@ -173,6 +220,121 @@ impl<'a> Scope<'a> {
         Ok(Expr::RowNumber {
             partition: parts,
             order: keys,
+        })
+    }
+
+    /// The condition in QUALIFY. `items` are the output columns, which it can use by name
+    pub(super) fn qualify(&self, e: &ast::Expr, items: &[(String, Expr)]) -> Result<Expr> {
+        let wrong = || {
+            Diagnostic::new(e.span, "QUALIFY can only compare a `row_number()` with a number")
+                .note("write `qualify row_number() over (...) = 1`, or use the name of a column that is a `row_number()`")
+        };
+        let ExprKind::Binary(op, a, b) = &e.kind else {
+            return Err(wrong());
+        };
+        let ExprKind::Number { value, decimal: false } = b.kind else {
+            return Err(wrong());
+        };
+        let number = match &a.kind {
+            ExprKind::RowNumber { partition, order } => self.row_number(partition, order)?,
+            ExprKind::Column { table: None, name } => {
+                let found = items.iter().find(|(n, x)| *n == name.name && matches!(x, Expr::RowNumber { .. }));
+                found.map(|(_, x)| x.clone()).ok_or_else(wrong)?
+            }
+            _ => return Err(wrong()),
+        };
+        if !op.is_comparison() {
+            return Err(wrong());
+        }
+        Ok(Expr::Bin(*op, Box::new(number), Box::new(Expr::Num { value, decimal: false })))
+    }
+
+    /// The table of an `exists` or `in`, which will be table number `at` of the query. `self` has the tables of the outer SELECT
+    pub(super) fn test(&self, t: &Test, rel: RelId, cols: &'a [Col], at: usize) -> Result<Table> {
+        let alias = &t.query.table.alias;
+        if self.tables.iter().any(|(a, _)| *a == alias.name) {
+            return Err(Diagnostic::new(
+                alias.span,
+                format!("table name `{}` is used twice. Give one of them an alias", alias.name),
+            ));
+        }
+        let own = self.tables.len();
+        let mut tables = self.tables.clone();
+        tables.push((alias.name.clone(), cols));
+        let inner = Scope {
+            tables,
+            fns: self.fns,
+            args: None,
+            merged: self.merged.clone(),
+            unnamed: Some(own),
+        };
+        let place = |e: &Expr| {
+            e.replace(&|x| {
+                if let Expr::Col(t, c) = x {
+                    (*t == own).then_some(Expr::Col(at, *c))
+                } else {
+                    None
+                }
+            })
+        };
+        let mut on = vec![];
+        for e in t.query.where_.iter().flat_map(conjuncts) {
+            no_agg(e, "WHERE")?;
+            on.push(place(&inner.boolean(e, "WHERE")?.0));
+        }
+        let filter = all_of(on.clone());
+        let mut not_in = None;
+        if let Some(value) = t.value {
+            let Some(item) = &t.query.item else {
+                return Err(Diagnostic::new(
+                    t.span,
+                    "`in (select * ...)` is not supported. Write the column name",
+                ));
+            };
+            no_agg(value, "WHERE")?;
+            no_agg(item, "WHERE")?;
+            let ((x, ty), (y, other)) = (self.typed(value)?, inner.typed(item)?);
+            same_kind(value, ty, item, other)?;
+            if !y.columns().iter().any(|(t, _)| *t == own) {
+                return Err(Diagnostic::new(
+                    item.span,
+                    format!("this does not use a column of `{}`, the table in this `in`", alias.name),
+                ));
+            }
+            let y = place(&y);
+            on.insert(0, Expr::Bin(BinOp::Eq, Box::new(x.clone()), Box::new(y.clone())));
+            not_in = t.negated.then(|| {
+                Box::new(NotIn {
+                    value: x,
+                    of: y,
+                    filter,
+                    span: t.span,
+                })
+            });
+        } else {
+            if let Some(item) = t.query.item.as_ref().filter(|i| !matches!(i.kind, ExprKind::Null)) {
+                no_agg(item, "`exists`")?;
+                inner.typed(item)?;
+            }
+            // Otherwise it keeps either all rows or none, which is most likely a forgotten table name
+            if !on.iter().flat_map(Expr::columns).any(|(t, _)| t < own) {
+                return Err(
+                    Diagnostic::new(t.span, "the WHERE in this `exists` does not use a table of the outer SELECT")
+                        .note("compare a column with one of the outer SELECT, such as `where o.customer_id = c.customer_id`"),
+                );
+            }
+        }
+        Ok(Table {
+            rel,
+            alias: alias.name.clone(),
+            span: t.query.table.name.span.to(alias.span),
+            join: Some(if t.negated {
+                ast::JoinKind::NotExists
+            } else {
+                ast::JoinKind::Exists
+            }),
+            on: all_of(on),
+            not_in,
         })
     }
 
@@ -437,6 +599,7 @@ impl<'a> Scope<'a> {
             fns: self.fns,
             args: Some(values),
             merged: vec![],
+            unnamed: None,
         };
         let (x, t) = inner.typed(&f.body)?;
         check_size(&x, span)?;
@@ -450,7 +613,7 @@ impl<'a> Scope<'a> {
             .enumerate()
             .filter(|(_, (a, _))| table.is_none_or(|t| t.name == *a))
             .filter_map(|(i, (_, cols))| cols.iter().position(|c| c.name == name.name).map(|j| (i, j)))
-            .filter(|at| table.is_some() || !self.merged.contains(at))
+            .filter(|at| table.is_some() || self.unnamed.map_or(!self.merged.contains(at), |t| t == at.0))
             .collect();
         Ok(match hits[..] {
             [(i, j)] => (Expr::Col(i, j), Some(self.tables[i].1[j].ty)),
@@ -463,11 +626,22 @@ impl<'a> Scope<'a> {
                 let known: Vec<_> = self
                     .tables
                     .iter()
-                    .filter(|(a, _)| table.is_none_or(|t| t.name == *a))
-                    .flat_map(|(_, c)| c.iter().map(|c| c.name.as_str()))
+                    .enumerate()
+                    .filter(|(i, (a, _))| table.map_or(self.unnamed.is_none_or(|t| t == *i), |t| t.name == *a))
+                    .flat_map(|(_, (_, c))| c.iter().map(|c| c.name.as_str()))
                     .collect();
-                return Err(Diagnostic::new(name.span, format!("there is no column `{}`", name.name))
-                    .note(format!("available columns: {}", known.join(", "))));
+                let mut d = Diagnostic::new(name.span, format!("there is no column `{}`", name.name))
+                    .note(format!("available columns: {}", known.join(", ")));
+                if table.is_none()
+                    && self.unnamed.is_some()
+                    && let Some((t, _)) = self.tables.iter().find(|(_, c)| c.iter().any(|c| c.name == name.name))
+                {
+                    d = d.note(format!(
+                        "inside `exists` and `in`, a column of the outer SELECT needs its table name: `{t}.{}`",
+                        name.name
+                    ));
+                }
+                return Err(d);
             }
             _ => {
                 let c: Vec<_> = hits.iter().map(|(i, _)| format!("{}.{}", self.tables[*i].0, name.name)).collect();
@@ -604,7 +778,14 @@ impl<'a> Scope<'a> {
                     e.span,
                     "`row_number()` can only be a column of a SELECT, in the form `row_number() over (...) as name`",
                 )
-                .note("to filter by the number, add it in a WITH and then use `where name = 1` in the next SELECT"));
+                .note("to filter by the number, write `qualify row_number() over (...) = 1`"));
+            }
+            ExprKind::Exists(_) | ExprKind::InQuery { .. } => {
+                return Err(Diagnostic::new(
+                    e.span,
+                    "`exists` and `in (select ...)` can only be used in WHERE, joined to other conditions with `and`",
+                )
+                .note("elsewhere, use a LEFT JOIN with a table that has one row per key, and `is not null`"));
             }
             ExprKind::Agg {
                 func,

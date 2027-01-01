@@ -46,6 +46,12 @@ fn emitter(p: &Program) -> Emitter<'_> {
     }
 }
 
+/// Whether DuckDB refuses a product because of too many decimal places. For a query in `with` that no other query reads, it does so only
+/// when a contract is tested
+pub fn is_refusal(error: &str) -> bool {
+    error.contains("Out of Range Error: Needed scale")
+}
+
 /// An internal error in DuckDB, not wrong SQL or a different result
 pub fn is_internal_error(e: &str) -> bool {
     e.starts_with("INTERNAL Error") || e.starts_with("Invalid Error: unordered_map")
@@ -84,7 +90,7 @@ impl Duck {
         sql += &create_tables(&emitter(p));
         match self.c.execute_batch(&at_fixed_time(&sql)) {
             Ok(()) => true,
-            Err(e) if e.to_string().contains("Out of Range Error: Needed scale") => false,
+            Err(e) if is_refusal(&e.to_string()) => false,
             Err(e) => panic!("DuckDB cannot run this SQL: {e}\n{sql}"),
         }
     }

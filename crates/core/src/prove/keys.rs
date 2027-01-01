@@ -10,7 +10,7 @@ pub(super) enum Attr {
     Row(usize),
     /// A GROUP BY key
     Key(usize),
-    /// A PARTITION BY key of a `row_number()` in an output column
+    /// A PARTITION BY key of a `row_number()` in an output column, or after the last column, in QUALIFY
     Part(usize, usize),
     /// An output column
     Out(usize),
@@ -66,7 +66,8 @@ impl Prover<'_> {
         // Equations that hold for all remaining rows
         let mut equalities: Vec<&Expr> = self.row_conditions();
         if self.fault == Fault::LeftOnAsInner {
-            equalities.extend(self.q.tables.iter().filter_map(|t| t.on.as_ref()).flat_map(Expr::conjuncts));
+            let left = self.q.tables.iter().filter(|t| t.join == Some(JoinKind::Left));
+            equalities.extend(left.filter_map(|t| t.on.as_ref()).flat_map(Expr::conjuncts));
         }
         if self.fault == Fault::EqualityInsideOr {
             let ors: Vec<&Expr> = equalities
@@ -92,6 +93,11 @@ impl Prover<'_> {
             }
         }
 
+        // For `exists`, the proofs take one of the matching rows for each row, and for `not exists` a row of NULLs
+        let joined = self.q.tables.iter().take_while(|t| !t.is_test()).count();
+        for t in joined..self.q.tables.len() {
+            fd((0..joined).map(Attr::Row).collect(), Attr::Row(t), Deps::new());
+        }
         for (t, table) in self.q.tables.iter().enumerate() {
             for c in 0..self.facts[t].cols.len() {
                 fd(vec![Attr::Row(t)], Attr::Col(t, c), Deps::new());
@@ -170,11 +176,10 @@ impl Prover<'_> {
         }
         for (i, e) in self.q.items.iter().enumerate() {
             computed(e, Attr::Out(i));
-            if let Expr::RowNumber { partition, .. } = e {
-                partition.iter().enumerate().for_each(|(k, x)| computed(x, Attr::Part(i, k)));
-            }
         }
-        self.window_fds(&mut fds);
+        for (i, partition) in self.partitions() {
+            partition.iter().enumerate().for_each(|(k, x)| computed(x, Attr::Part(i, k)));
+        }
         for (i, e) in self.q.items.iter().enumerate() {
             if let Some(((t, c), deps)) = self.original(e) {
                 fds.push(Fd {
@@ -196,6 +201,10 @@ impl Prover<'_> {
                 });
             }
         }
+        // Last, because some of them do not hold for all rows that are numbered
+        let mut before_qualify = usize::MAX;
+        self.window_fds(&mut fds, &mut before_qualify);
+        self.before_qualify = before_qualify.min(fds.len());
         self.fds = Rc::new(fds);
     }
 

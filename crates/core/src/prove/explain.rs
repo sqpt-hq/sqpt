@@ -73,7 +73,12 @@ impl Prover<'_> {
             .enumerate()
             .filter(|(u, _)| *u != t)
             .filter_map(|(_, x)| x.on.as_ref());
-        on.chain(&q.items).chain(&q.where_).chain(&q.group_by).chain(&q.having).collect()
+        on.chain(&q.items)
+            .chain(&q.where_)
+            .chain(&q.group_by)
+            .chain(&q.having)
+            .chain(&q.qualify)
+            .collect()
     }
 
     /// The fix, and the dependency from the left columns to the row of this table that holds after it
@@ -183,7 +188,8 @@ impl Prover<'_> {
             return None;
         }
         let enough = |rows: &[usize]| self.rows_from(rows.iter().map(|t| Attr::Row(*t)).collect(), &self.fds);
-        minimal((0..q.tables.len()).collect(), enough).map(Unit::Rows)
+        // `exists` and `in` do not add rows
+        minimal((0..q.tables.len()).filter(|t| !q.tables[*t].is_test()).collect(), enough).map(Unit::Rows)
     }
 
     /// The columns that form a grain if they are added to the output

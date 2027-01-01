@@ -174,7 +174,17 @@ pub struct Select {
     pub where_: Option<Expr>,
     pub group_by: Vec<Expr>,
     pub having: Option<Expr>,
+    pub qualify: Option<Expr>,
     pub span: Span,
+}
+
+/// `select item from table where ...` in an `exists` or `in`
+#[derive(Debug, Clone)]
+pub struct Subquery {
+    /// None for `*`
+    pub item: Option<Expr>,
+    pub table: TableRef,
+    pub where_: Option<Expr>,
 }
 
 #[derive(Debug, Clone)]
@@ -194,6 +204,10 @@ pub enum JoinKind {
     Inner,
     Left,
     Cross,
+    /// Not written as a join. Keeps the rows that have a match, once each (`exists`, `in`)
+    Exists,
+    /// Keeps the rows without a match (`not exists`, `not in`)
+    NotExists,
 }
 
 #[derive(Debug, Clone)]
@@ -336,6 +350,12 @@ pub enum ExprKind {
         list: Vec<Expr>,
         negated: bool,
     },
+    Exists(Box<Subquery>),
+    InQuery {
+        expr: Box<Expr>,
+        query: Box<Subquery>,
+        negated: bool,
+    },
     Between {
         expr: Box<Expr>,
         lo: Box<Expr>,
@@ -429,6 +449,8 @@ impl Expr {
             ExprKind::Binary(_, a, b) => vec![a, b],
             ExprKind::In { expr, list, .. } => std::iter::once(&**expr).chain(list).collect(),
             ExprKind::Between { expr, lo, hi, .. } => vec![expr, lo, hi],
+            ExprKind::Exists(q) => q.item.iter().chain(&q.where_).collect(),
+            ExprKind::InQuery { expr, query, .. } => std::iter::once(&**expr).chain(&query.item).chain(&query.where_).collect(),
             ExprKind::Coalesce(l) | ExprKind::Call { args: l, .. } => l.iter().collect(),
             ExprKind::Case { whens, else_ } => whens.iter().flat_map(|(a, b)| [a, b]).chain(else_.as_deref()).collect(),
             ExprKind::Agg { arg, filter, .. } => arg.as_deref().into_iter().chain(filter.as_deref()).collect(),

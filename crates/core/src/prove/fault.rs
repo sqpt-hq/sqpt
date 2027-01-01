@@ -53,6 +53,16 @@ pub enum Fault {
     LeftIsNull,
     /// Treats a part of `or` in a `check` as true when the other part is false, although it can be NULL
     CheckOrIgnoresNull,
+    /// Assumes that `exists`, `in` and their negations keep all rows
+    ExistsKeepsRows,
+    /// Assumes that the condition in `not exists` is true
+    NotExistsMeansMatch,
+    /// Assumes that QUALIFY keeps one row of each group, whatever the number
+    QualifyKeepsOne,
+    /// Uses equations in the ON of a LEFT JOIN to prove `references`
+    ReferenceThroughLeftJoin,
+    /// Uses the ON of a join to prove that the join finds a match
+    ReferenceUsesJoin,
     /// Assumes that a row with NULL in a column with `references` has a match
     ReferenceIgnoresNull,
     /// Assumes that a row has a match although the ON of the join has other conditions
@@ -158,6 +168,11 @@ impl Fault {
         Fault::ReferenceIgnoresFilter,
         Fault::ComparisonIgnoresNull,
         Fault::CoverageIgnoresNull,
+        Fault::ExistsKeepsRows,
+        Fault::NotExistsMeansMatch,
+        Fault::QualifyKeepsOne,
+        Fault::ReferenceThroughLeftJoin,
+        Fault::ReferenceUsesJoin,
         Fault::RowNumberIgnoresPartition,
         Fault::RowNumberIgnoresTies,
         Fault::UnionIgnoresOverlap,

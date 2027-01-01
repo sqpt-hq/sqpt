@@ -98,7 +98,7 @@ pub enum RelKind {
 
 #[derive(Debug, Clone)]
 pub enum Body {
-    Select(Query),
+    Select(Box<Query>),
     /// `parts` are `RelKind::Part`. If `all` is true, duplicates are kept
     Union {
         parts: Vec<RelId>,
@@ -133,8 +133,8 @@ impl Rel {
             RelKind::Model {
                 body: Body::Select(query), ..
             }
-            | RelKind::Cte { body: Body::Select(query) }
-            | RelKind::Part { query } => Some(query),
+            | RelKind::Cte { body: Body::Select(query) } => Some(query),
+            RelKind::Part { query } => Some(query),
             _ => None,
         }
     }
@@ -143,8 +143,8 @@ impl Rel {
             RelKind::Model {
                 body: Body::Select(query), ..
             }
-            | RelKind::Cte { body: Body::Select(query) }
-            | RelKind::Part { query } => Some(query),
+            | RelKind::Cte { body: Body::Select(query) } => Some(query),
+            RelKind::Part { query } => Some(query),
             _ => None,
         }
     }
@@ -185,17 +185,50 @@ pub struct Query {
     pub where_: Option<Expr>,
     pub group_by: Vec<Expr>,
     pub having: Option<Expr>,
+    /// Keeps only rows where this is true: a `row_number()` compared with a number. Not in a query with aggregates
+    pub qualify: Option<Expr>,
 }
 
 impl Query {
     pub fn exprs(&self) -> impl Iterator<Item = &Expr> {
+        self.items.iter().chain(self.conditions())
+    }
+    /// All expressions that decide which rows there are
+    pub fn conditions(&self) -> impl Iterator<Item = &Expr> {
         let on = self.tables.iter().filter_map(|t| t.on.as_ref());
-        self.items
-            .iter()
-            .chain(on)
-            .chain(&self.where_)
+        on.chain(&self.where_)
             .chain(&self.group_by)
             .chain(&self.having)
+            .chain(&self.qualify)
+    }
+    pub fn exprs_mut(&mut self) -> impl Iterator<Item = &mut Expr> {
+        let tables = self.tables.iter_mut().flat_map(|t| {
+            let not_in = t
+                .not_in
+                .iter_mut()
+                .flat_map(|n| [&mut n.value, &mut n.of].into_iter().chain(&mut n.filter));
+            t.on.iter_mut().chain(not_in)
+        });
+        tables
+            .chain(&mut self.items)
+            .chain(&mut self.where_)
+            .chain(&mut self.group_by)
+            .chain(&mut self.having)
+            .chain(&mut self.qualify)
+    }
+    /// The `row_number()` in `qualify`, and whether the condition keeps at most one row of each group
+    pub fn kept_number(&self) -> Option<(&Expr, bool)> {
+        let Some(Expr::Bin(op, number, n)) = &self.qualify else {
+            return None;
+        };
+        let Expr::Num { value, .. } = **n else { return None };
+        let one = match op {
+            BinOp::Eq => true,
+            BinOp::Le => value <= Dec::ONE,
+            BinOp::Lt => value <= Dec::int(2),
+            _ => false,
+        };
+        Some((number, one))
     }
     /// The rows of the first table in FROM that this query is calculated from, before grouping. `cols` is its number of columns
     pub fn used_rows(&self, cols: usize) -> Query {
@@ -204,6 +237,7 @@ impl Query {
             items: (0..cols).map(|c| Expr::Col(0, c)).collect(),
             group_by: vec![],
             having: None,
+            qualify: None,
             ..self.clone()
         }
     }
@@ -217,9 +251,27 @@ pub struct Table {
     pub rel: RelId,
     pub alias: String,
     pub span: Span,
-    /// None for the first table in FROM
+    /// None for the first table in FROM. The tables of `exists` and `in` come last, and only their own `on` uses their columns
     pub join: Option<JoinKind>,
     pub on: Option<Expr>,
+    /// If this is written as `not in`
+    pub not_in: Option<Box<NotIn>>,
+}
+
+impl Table {
+    /// Whether it only decides which rows to keep, for `exists` and `in`
+    pub fn is_test(&self) -> bool {
+        matches!(self.join, Some(JoinKind::Exists | JoinKind::NotExists))
+    }
+}
+
+/// `value not in (select of from ... where filter)`. With a NULL on either side this is never true, unlike for `not exists`
+#[derive(Debug, Clone)]
+pub struct NotIn {
+    pub value: Expr,
+    pub of: Expr,
+    pub filter: Option<Expr>,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone)]

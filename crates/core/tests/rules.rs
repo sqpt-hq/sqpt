@@ -1796,3 +1796,210 @@ fn errors_in_like_using_and_filter() {
         assert!(found.contains(want), "{q}: {found}");
     }
 }
+
+#[test]
+fn exists_and_in() {
+    for (query, contract, proven) in [
+        // Several matches do not repeat the row
+        ("select id from a where exists (select 1 from c where x = a.id)", "grain id", true),
+        ("select id from a where id in (select x from c)", "grain id", true),
+        (
+            "select id from a where not exists (select * from c where x = a.id)",
+            "grain id",
+            true,
+        ),
+        ("select k from a where k in (select id from b)", "grain k", false),
+        // What holds for the match holds for the row
+        ("select id, k from a where k in (select id from b)", "ensures k is not null", true),
+        (
+            "select id, k from a where k in (select id from b)",
+            "ensures k references b (id)",
+            true,
+        ),
+        (
+            "select id, k from a where k in (select id from b where w > 1)",
+            "ensures k references b (id)",
+            true,
+        ),
+        (
+            "select id, k from a where exists (select 1 from b where b.id = a.k)",
+            "ensures k references b (id)",
+            true,
+        ),
+        (
+            "select id, k from a where exists (select 1 from b where b.id = a.k and a.k > 1)",
+            "ensures k > 1",
+            true,
+        ),
+        (
+            "select id, k from a where exists (select 1 from b where b.id >= a.k)",
+            "ensures k references b (id)",
+            false,
+        ),
+        (
+            "select id, v from a where v in (select w from b where w > 3)",
+            "ensures v > 3",
+            true,
+        ),
+        (
+            "select id, v from a where v in (select w from b where w > 3)",
+            "ensures v > 4",
+            false,
+        ),
+        // Nothing is known about rows without a match
+        (
+            "select id, k from a where not exists (select 1 from b where b.id = a.k)",
+            "ensures k is not null",
+            false,
+        ),
+        (
+            "select id, k from a where not exists (select 1 from b where b.id = a.k and a.k > 1)",
+            "ensures k is null or k <= 1",
+            false,
+        ),
+        // They remove rows
+        (
+            "select id, v from a where id in (select x from c)",
+            "ensures sum(v) = sum(a.v)",
+            false,
+        ),
+        (
+            "select id, v from a where not exists (select 1 from c where x = a.id)",
+            "ensures sum(v) = sum(a.v)",
+            false,
+        ),
+        ("select id from a where id in (select x from c)", "ensures all a", false),
+        ("select id from a where id in (select x from c)", "ensures id covers a (id)", false),
+        (
+            "select id from a where not exists (select 1 from c where x = a.id)",
+            "ensures id covers a (id)",
+            false,
+        ),
+        // The same is known from a join
+        ("select a.id, a.k from a join b on a.k = b.id", "ensures k references b (id)", true),
+        (
+            "select a.id, a.k from a left join b on a.k = b.id",
+            "ensures k references b (id)",
+            false,
+        ),
+    ] {
+        check(query, contract, proven);
+    }
+    // With a declared reference, every row has a match, so none is removed
+    let sources = "source p from raw.p (id int not null) grain id;
+        source q from raw.q (id int not null, p int not null references p, n int references p, v int) grain id;";
+    for (column, proven) in [("p", true), ("n", false)] {
+        let (_, o) = last(&format!(
+            "{sources} model m grain id ensures sum(v) = sum(q.v) as select id, v from q where {column} in (select id from p);"
+        ));
+        assert_eq!(matches!(o, Outcome::Proven(_)), proven, "{column}: {o:?}");
+    }
+}
+
+#[test]
+fn not_in_needs_proof_that_there_is_no_null() {
+    for (condition, value, of) in [
+        ("id not in (select x from c)", false, false),
+        ("not id in (select x from c)", false, false),
+        ("k not in (select x from c)", true, false),
+        ("id not in (select y from c)", false, true),
+        ("k not in (select y from c)", true, true),
+        ("k is not null and k not in (select y from c where y is not null)", false, false),
+        ("k not in (select y from c where y > 1) and k > 0", false, false),
+        // The comparison itself must not count as a condition
+        ("id not in (select y from c where x = 1)", false, true),
+        ("id not in (select coalesce(y, 0) from c)", false, false),
+    ] {
+        let p = compile(&format!("model m grain id as select id from a where {condition};"));
+        let found = prove(&p).not_in.first().map_or((false, false), |n| (n.value, n.of));
+        assert_eq!(found, (value, of), "{condition}");
+    }
+}
+
+#[test]
+fn qualify_keeps_some_rows() {
+    let n = "row_number() over (partition by k order by v desc, id)";
+    for (query, contract, proven) in [
+        (format!("select k, v from a qualify {n} = 1"), "grain k", true),
+        (format!("select k, v from a qualify {n} <= 1"), "grain k", true),
+        (format!("select k, v from a qualify {n} < 2"), "grain k", true),
+        (format!("select k, v from a qualify {n} = 2"), "grain k", true),
+        (format!("select k, v from a qualify {n} <= 2"), "grain k", false),
+        (format!("select id, k from a qualify {n} > 1"), "grain id", true),
+        (format!("select k, {n} as n from a qualify n = 1"), "ensures n = 1", true),
+        (
+            format!("select k, {n} as n from a qualify n <= 3"),
+            "ensures n between 1 and 3",
+            true,
+        ),
+        (format!("select k, {n} as n from a qualify n <= 3"), "grain k, n", true),
+        (format!("select id, v from a qualify {n} = 1"), "ensures sum(v) = sum(a.v)", false),
+        (format!("select id, v from a qualify {n} = 1"), "ensures id covers a (id)", false),
+    ] {
+        check(&query, contract, proven);
+    }
+    // The keys alone are also known to be the grain in the next query, without a contract
+    let (_, o) = last(&format!(
+        "model r grain k as select k, v from a qualify {n} = 1;
+        model m grain id as select a.id, r.v from a left join r on a.k = r.k;"
+    ));
+    assert!(matches!(o, Outcome::Proven(_)), "{o:?}");
+    // The one row that is left says nothing about the order of those that were numbered
+    let p = compile("model m grain k as select k, v from a qualify row_number() over (partition by k order by v) = 1;");
+    let ties = prove(&p).ties;
+    assert_eq!(
+        ties.iter().map(|t| (t.column, t.add.clone())).collect::<Vec<_>>(),
+        [(None, vec![(0, 0)])]
+    );
+}
+
+#[test]
+fn errors_in_exists_in_and_qualify() {
+    for (q, want) in [
+        (
+            "select id from a where id = 1 or exists (select 1 from c where x = a.id)",
+            "can only be used in WHERE",
+        ),
+        (
+            "select exists (select 1 from c where x = a.id) as e from a",
+            "can only be used in WHERE",
+        ),
+        (
+            "select a.id from a join b on a.id in (select x from c)",
+            "can only be used in WHERE",
+        ),
+        (
+            "select id from a where exists (select 1 from c where x = 1)",
+            "does not use a table of the outer SELECT",
+        ),
+        // A column of the outer query by mistake, which would keep all rows
+        ("select id from a where id in (select id from c)", "`a.id`"),
+        ("select id from a where id in (select a.id from c)", "does not use a column of `c`"),
+        ("select id from a where id in (select id from a)", "used twice"),
+        ("select id from a where id in (select * from c)", "Write the column name"),
+        (
+            "select id from a where cast(v as text) in (select x from c)",
+            "cannot compare different types",
+        ),
+        ("select id from a where id in (select max(x) from c)", "aggregate functions"),
+        ("select id from a where id in (select x from nowhere)", "nowhere"),
+        ("select id from a qualify id = 1", "only compare a `row_number()`"),
+        (
+            "select id from a qualify row_number() over (order by id) = k",
+            "only compare a `row_number()`",
+        ),
+        (
+            "select id from a qualify row_number() over (order by id) = 1 and id > 1",
+            "only compare a `row_number()`",
+        ),
+        (
+            "select k, count(*) as n from a group by k qualify row_number() over (order by k) = 1",
+            "aggregate",
+        ),
+    ] {
+        let src = SOURCES.replace(" (", " from raw.t (").replace("check from raw.t (", "check (");
+        let items = sqpt_syntax::parse(0, &format!("{src}model m grain id as {q};")).unwrap_or_else(|d| panic!("{q}: {d:?}"));
+        let found = format!("{:?}", sqpt_core::resolve(items).unwrap_err());
+        assert!(found.contains(want), "{q}: {found}");
+    }
+}

@@ -546,12 +546,47 @@ fn row_numbers(partition: &[Expr], order: &[Order], rows: &[Vec<&Row>], rounding
     Ok(out)
 }
 
+/// For `exists` and `in`, whether the row has a match. For `not in`, whether something is equal or could be: NULL can be any value
+fn has_match(t: &Table, l: &[&Row], right: &[Row], rounding: Rounding) -> R<bool> {
+    for r in right {
+        let mut row = l.to_vec();
+        row.push(r);
+        let env = Env {
+            rounding,
+            row: &row,
+            group: None,
+        };
+        let is_true = |e: &Option<Expr>| e.as_ref().map_or(Ok(true), |e| Ok(as_bool(eval(e, &env)?) == Some(true)));
+        let found = match &t.not_in {
+            None => is_true(&t.on)?,
+            Some(n) => is_true(&n.filter)? && cmp_op(BinOp::Eq, &eval(&n.value, &env)?, &eval(&n.of, &env)?) != Some(false),
+        };
+        if found {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Calculates one CTE or model
 fn run(p: &Program, db: &Db, q: &Query, rounding: Rounding) -> R<Vec<Row>> {
     let nulls: Vec<Row> = q.tables.iter().map(|t| vec![Value::Null; p.rels[t.rel].cols.len()]).collect();
     let mut rows: Vec<Vec<&Row>> = vec![vec![]];
     for (i, t) in q.tables.iter().enumerate() {
         let right = db[t.rel].as_ref().expect("calculated in dependency order");
+        if t.is_test() {
+            let mut kept = vec![];
+            for mut l in rows {
+                let found = has_match(t, &l, right, rounding)?;
+                // Only the `on` of this table uses its columns
+                l.push(&nulls[i]);
+                if found == (t.join == Some(JoinKind::Exists)) {
+                    kept.push(l);
+                }
+            }
+            rows = kept;
+            continue;
+        }
         let mut next = vec![];
         for l in &rows {
             let mut matched = false;
@@ -655,7 +690,26 @@ fn run(p: &Program, db: &Db, q: &Query, rounding: Rounding) -> R<Vec<Row>> {
                 _ => Ok(vec![]),
             })
             .collect::<R<Vec<_>>>()?;
-        for (i, r) in rows.iter().enumerate() {
+        let kept = match &q.qualify {
+            Some(Expr::Bin(op, number, n)) => {
+                let Expr::RowNumber { partition, order } = &**number else {
+                    unreachable!("checked when resolving")
+                };
+                let n = eval(
+                    n,
+                    &Env {
+                        rounding,
+                        row: &[],
+                        group: None,
+                    },
+                )?;
+                let all = row_numbers(partition, order, &rows, rounding)?;
+                let keep = |x: &i64| cmp_op(*op, &Value::Num(Dec::int(*x)), &n) == Some(true);
+                Some(all.iter().map(keep).collect::<Vec<_>>())
+            }
+            _ => None,
+        };
+        for (i, r) in rows.iter().enumerate().filter(|(i, _)| kept.as_ref().is_none_or(|k| k[*i])) {
             let env = Env {
                 rounding,
                 row: r,

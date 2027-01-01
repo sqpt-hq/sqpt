@@ -253,6 +253,7 @@ impl Builder<'_> {
             fns: &self.fns,
             args: None,
             merged: vec![],
+            unnamed: None,
         };
         for c in &s.columns {
             if let Some(e) = &c.check {
@@ -465,7 +466,7 @@ impl Builder<'_> {
             });
         }
         if selects.len() == 1 {
-            return Ok((Body::Select(selects.remove(0).0), out));
+            return Ok((Body::Select(Box::new(selects.remove(0).0)), out));
         }
         let mut parts = vec![];
         for (k, ((query, cols), s)) in selects.into_iter().zip(&b.selects).enumerate() {
@@ -493,11 +494,20 @@ impl Builder<'_> {
         for (t, ..) in &refs {
             ids.push(self.lookup(&t.name, ctes)?);
         }
+        // Each `exists` and `in` becomes a table that only tests the rows, and the rest stays in WHERE
+        let (mut tests, mut rest) = (vec![], vec![]);
+        for e in s.where_.iter().flat_map(conjuncts) {
+            match Test::find(e) {
+                Some(t) => tests.push((self.lookup(&t.query.table.name, ctes)?, t)),
+                None => rest.push(e),
+            }
+        }
         let mut scope = Scope {
             tables: vec![],
             fns: &self.fns,
             args: None,
             merged: vec![],
+            unnamed: None,
         };
         let mut tables = vec![];
         for ((t, join, on, using), rel) in refs.into_iter().zip(ids) {
@@ -522,7 +532,7 @@ impl Builder<'_> {
                 scope.merged.extend(y.columns());
                 equal.push(Expr::Bin(BinOp::Eq, Box::new(x), Box::new(y)));
             }
-            let equal = equal.into_iter().reduce(|a, b| Expr::Bin(BinOp::And, Box::new(a), Box::new(b)));
+            let equal = all_of(equal);
             let on = match on {
                 None if equal.is_some() => equal,
                 None => None,
@@ -537,12 +547,16 @@ impl Builder<'_> {
                 span: t.name.span.to(t.alias.span),
                 join,
                 on,
+                not_in: None,
             });
         }
-        let mut where_ = None;
-        if let Some(e) = &s.where_ {
+        let mut where_ = vec![];
+        for e in rest {
             no_agg(e, "WHERE")?;
-            where_ = Some(scope.boolean(e, "WHERE")?.0);
+            where_.push(scope.boolean(e, "WHERE")?.0);
+        }
+        for (rel, t) in &tests {
+            tables.push(scope.test(t, *rel, &self.program.rels[*rel].cols, tables.len())?);
         }
         let mut group_by = vec![];
         for e in &s.group_by {
@@ -586,22 +600,25 @@ impl Builder<'_> {
             items.push(e);
         }
         let having = s.having.as_ref().map(|e| scope.boolean(e, "HAVING").map(|x| x.0)).transpose()?;
+        let named: Vec<_> = cols.iter().map(|c| c.name.clone()).zip(items.iter().cloned()).collect();
+        let qualify = s.qualify.as_ref().map(|e| scope.qualify(e, &named)).transpose()?;
         let q = Query {
             distinct: s.distinct,
             items,
             tables,
-            where_,
+            where_: all_of(where_),
             group_by,
             having,
+            qualify,
         };
         if q.is_aggregate() {
-            if let Some(it) = s.items.iter().find(|i| matches!(i.expr.kind, ExprKind::RowNumber { .. })) {
+            let mut exprs = s.items.iter().map(|i| &i.expr).chain(&s.qualify);
+            if let Some(e) =
+                exprs.find(|e| matches!(e.kind, ExprKind::RowNumber { .. }) || s.qualify.as_ref().is_some_and(|q| q.span == e.span))
+            {
                 return Err(Some(
-                    Diagnostic::new(
-                        it.expr.span,
-                        "`row_number()` cannot be in the same SELECT as an aggregate or GROUP BY",
-                    )
-                    .note("aggregate in a WITH first, and then number its rows"),
+                    Diagnostic::new(e.span, "`row_number()` cannot be in the same SELECT as an aggregate or GROUP BY")
+                        .note("aggregate in a WITH first, and then number its rows"),
                 ));
             }
             for (e, a) in q
