@@ -15,11 +15,32 @@ pub(super) fn instead(name: &str) -> Option<&'static str> {
         "mod" => "write `a % b`",
         "substr" | "left" => "write `substring(text, start, length)`",
         "datediff" | "date_diff" => "subtract the dates: `a - b` is the number of days",
-        "year" | "quarter" | "month" | "day" | "date_part" | "datepart" => "write `extract(month from date)`",
+        "year" => "write `extract(year from date)`",
+        "day" => "write `extract(day from date)`",
+        "quarter" => "write `extract(quarter from date)`",
+        "month" | "date_part" | "datepart" => "write `extract(month from date)`",
         "dayofweek" | "weekday" => "write `extract(isodow from date)`, which is 1 for Monday",
         "dateadd" | "date_add" => "write `date + 1`, or `interval` for months",
-        "now" | "getdate" | "current_date" => "write `today('Asia/Tokyo')`",
+        "now" | "getdate" | "curdate" | "sysdate" => "write `today('Asia/Tokyo')`",
         "ceil" | "ceiling" | "floor" => "only `round` is supported",
+        "trunc" | "truncate" => "write `round(number)`, or `date_trunc('month', day)` for a date",
+        "date" => "write `cast(value as date)`. For a `timestamptz`, write `cast(value at time zone 'Asia/Tokyo' as date)`",
+        "to_date" | "parse_date" | "str_to_date" | "strptime" => "write `cast(value as date)`, for a text such as '2026-01-31'",
+        "to_char" | "strftime" | "format_date" | "date_format" => {
+            "keep the date, and format it where it is shown. For the start of the month, write `date_trunc('month', day)`"
+        }
+        "safe_divide" | "div0" | "div0null" => "write `a / nullif(b, 0)`, which is NULL where `b` is 0",
+        "countif" | "count_if" => "write `count(*) filter (where condition)`",
+        "sumif" | "sum_if" => "write `sum(amount) filter (where condition)`",
+        "group_concat" | "listagg" => "write `string_agg(name, ', ' order by name)`",
+        "power" | "pow" => "for a square, write `a * a`",
+        "concat_ws" => "write `a || ', ' || b`",
+        "bool_or" | "logical_or" | "boolor_agg" => "write `max(condition)`. True is larger than false",
+        "bool_and" | "logical_and" | "booland_agg" | "every" => "write `min(condition)`. False is smaller than true",
+        "any_value" | "arbitrary" => "write `min(value)`, which is the same on each run",
+        "first" | "last" | "max_by" | "min_by" | "arg_max" | "arg_min" | "argmax" | "argmin" => {
+            "to keep one row for each customer, write `qualify row_number() over (partition by customer_id order by day desc) = 1`"
+        }
         _ => return None,
     })
 }

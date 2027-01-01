@@ -191,7 +191,10 @@ pub(super) fn find(cx: Context, id: RelId, q: &Query, inner: Option<&Query>) -> 
     };
     let look = |q: &Query, e: &Expr| {
         let mut found = vec![];
-        Prover::new(cx, q).bad_casts(e, &mut found);
+        let mut prover = Prover::new(cx, q);
+        // The database may move a condition such as `b.id is not null` below the join, and calculate the `cast` there
+        prover.matched = None;
+        prover.bad_casts(e, &mut found);
         found
     };
     let has = |e: &&Expr| e.strict_cast().is_some();

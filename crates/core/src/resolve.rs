@@ -209,7 +209,11 @@ impl Builder<'_> {
         let key = self.fns.paths.full(n)?;
         let Some(&i) = self.names.get(&key) else {
             let d = Diagnostic::new(n.span, format!("there is no source / model / CTE named `{}`", n.name));
-            return Err(Some(elsewhere(&key, self.names.keys(), d)));
+            let near = sqpt_syntax::nearest(&n.name, ctes.iter().map(|c| self.program.rels[*c].short_name()));
+            return Err(Some(match near {
+                Some(near) => d.note(format!("did you mean `{near}`?")),
+                None => elsewhere(&key, self.names.keys(), d),
+            }));
         };
         if matches!(self.items[i], Item::Function(_)) {
             return Err(Some(Diagnostic::new(
@@ -257,6 +261,7 @@ impl Builder<'_> {
             either: vec![],
             unnamed: None,
             windows: false,
+            given: Given::none(),
         };
         for c in &s.columns {
             if let Some(e) = &c.check {
@@ -552,6 +557,7 @@ impl Builder<'_> {
             either: vec![],
             unnamed: None,
             windows: false,
+            given: Given::Later(s.items.iter().filter_map(|i| Some(i.alias.as_ref()?.name.as_str())).collect()),
         };
         let mut tables: Vec<Table> = vec![];
         for ((t, join, on, using), rel) in refs.into_iter().zip(ids) {
@@ -623,15 +629,6 @@ impl Builder<'_> {
         for (rel, t) in &tests {
             tables.push(scope.test(t, *rel, &self.program.rels[*rel].cols, tables.len())?);
         }
-        let mut group_by = vec![];
-        for e in &s.group_by {
-            no_agg(e, "GROUP BY")?;
-            let k = scope.typed(e)?.0;
-            if k.columns().is_empty() {
-                return Err(Some(Diagnostic::new(e.span, "GROUP BY cannot contain a constant")));
-            }
-            group_by.push(k);
-        }
         let mut items = vec![];
         let mut cols: Vec<Output> = vec![];
         scope.windows = true;
@@ -665,6 +662,27 @@ impl Builder<'_> {
             items.push(e);
         }
         scope.windows = false;
+        let given: Vec<_> = cols
+            .iter()
+            .zip(&items)
+            .filter_map(|(c, e)| Some((c.name.clone(), e.clone(), c.ty?)))
+            .collect();
+        scope.given = Given::Known(&given);
+        let mut group_by = vec![];
+        for e in &s.group_by {
+            no_agg(e, "GROUP BY")?;
+            let k = scope.typed(e)?.0;
+            if k.has_agg() || !k.windows().is_empty() {
+                return Err(Some(Diagnostic::new(
+                    e.span,
+                    "GROUP BY cannot use the result of an aggregate or of a function with `over`",
+                )));
+            }
+            if k.columns().is_empty() {
+                return Err(Some(Diagnostic::new(e.span, "GROUP BY cannot contain a constant")));
+            }
+            group_by.push(k);
+        }
         let having = s.having.as_ref().map(|e| scope.boolean(e, "HAVING").map(|x| x.0)).transpose()?;
         let named: Vec<_> = cols.iter().map(|c| c.name.clone()).zip(items.iter().cloned()).collect();
         let qualify = s.qualify.as_ref().map(|e| scope.qualify(e, &named)).transpose()?;
@@ -702,10 +720,14 @@ impl Builder<'_> {
             {
                 if let Some((t, c)) = ungrouped(e, &q.group_by) {
                     let name = format!("{}.{}", scope.tables[t].0, scope.tables[t].1[c].name);
-                    return Err(Some(Diagnostic::new(
-                        a.span,
-                        format!("`{name}` is neither in GROUP BY nor aggregated"),
-                    )));
+                    let d = Diagnostic::new(a.span, format!("`{name}` is neither in GROUP BY nor aggregated"));
+                    return Err(Some(if q.group_by.is_empty() {
+                        d.note("an aggregate makes one row of all rows. For a total next to each row, write `sum(amount) over ()`")
+                    } else {
+                        d.note(format!(
+                            "add it to GROUP BY, or choose one value of each group, such as `max({name})`"
+                        ))
+                    }));
                 }
             }
         }
@@ -715,10 +737,9 @@ impl Builder<'_> {
 
 fn column(n: &ast::Ident, cols: &[Col]) -> Result<usize> {
     cols.iter().position(|c| c.name == n.name).ok_or_else(|| {
-        Diagnostic::new(n.span, format!("there is no column `{}`", n.name)).note(format!(
-            "available columns: {}",
-            cols.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(", ")
-        ))
+        let names: Vec<_> = cols.iter().map(|c| c.name.as_str()).collect();
+        let d = Diagnostic::new(n.span, format!("there is no column `{}`", n.name));
+        did_you_mean(&n.name, names.iter().copied(), d).note(format!("available columns: {}", names.join(", ")))
     })
 }
 

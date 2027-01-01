@@ -86,16 +86,33 @@ pub fn lex(file: usize, src: &str) -> Result<Vec<Token>> {
                 }
             }
             Tok::Str(s)
+        } else if rest.starts_with("==") {
+            return Err(Diagnostic::new(span(i, i + 2), "`==` is not supported. Write `=`"));
         } else if let Some(s) = SYMBOLS.iter().find(|s| rest.starts_with(**s)) {
             i += s.len();
             Tok::Sym(if *s == "!=" { "<>" } else { s })
         } else {
-            let msg = match c {
-                '"' | '`' | '[' => "quoted names are not supported".to_string(),
-                '{' => "templates are not supported. Refer to other tables by their source / model name".to_string(),
-                _ => format!("unsupported character `{c}`"),
+            let (len, msg) = match c {
+                '"' | '`' | '[' => (1, "quoted names are not supported".to_string()),
+                '{' => (
+                    1,
+                    "templates are not supported. Refer to other tables by their source / model name".to_string(),
+                ),
+                ':' if rest.starts_with("::") => (2, "`::` is not supported".to_string()),
+                '~' => (1, "regular expressions are not supported".to_string()),
+                _ => (c.len_utf8(), format!("unsupported character `{c}`")),
             };
-            return Err(Diagnostic::new(span(i, i + c.len_utf8()), msg));
+            let d = Diagnostic::new(span(i, i + len), msg);
+            return Err(match c {
+                '"' => d.note("write the name without quotes. A text has single quotes, such as 'paid'"),
+                '`' => d.note("write the name without quotes"),
+                ':' => d.note("write `cast(value as date)`, or `date '2026-01-31'` for a constant"),
+                '~' => d.note("for simple patterns, write `like`, such as `email like '%@example.com'`"),
+                '!' => d.note("write `not`"),
+                '&' => d.note("write `and`"),
+                '|' => d.note("write `or`"),
+                _ => d,
+            });
         };
         out.push(Token { tok, span: span(start, i) });
     }

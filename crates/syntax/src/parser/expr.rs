@@ -274,7 +274,10 @@ impl Parser<'_> {
             "year" => 12,
             "day" | "week" => {
                 return Err(Diagnostic::new(span, "an `interval` can only have months or years")
-                    .note("for days, write the number itself, such as `today('Asia/Tokyo') - 7`"));
+                    .note("for days, write the number itself, such as `day + 7` or `today('Asia/Tokyo') - 7`"));
+            }
+            "hour" | "minute" | "second" => {
+                return Err(Diagnostic::new(span, "an `interval` can only have months or years"));
             }
             _ => 0,
         };
@@ -344,6 +347,7 @@ impl Parser<'_> {
                 if self.at("select") || self.at("with") {
                     return Err(
                         Diagnostic::new(start, "subqueries are not supported here. Give it a name with WITH")
+                            .note("to use one value in every row, such as a total, join it with CROSS JOIN")
                             .note("only `exists (select ...)` and `in (select ...)` can be used, in WHERE"),
                     );
                 }
@@ -375,6 +379,7 @@ impl Parser<'_> {
                 "select" => {
                     return Err(
                         Diagnostic::new(start, "subqueries are not supported here. Give it a name with WITH")
+                            .note("to use one value in every row, such as a total, join it with CROSS JOIN")
                             .note("only `exists (select ...)` and `in (select ...)` can be used, in WHERE"),
                     );
                 }
@@ -401,7 +406,7 @@ impl Parser<'_> {
                     self.next();
                     self.timestamp(&w, start)?
                 }
-                _ if *self.peek_at(1) == Tok::Sym("(") && unsupported(&w).is_none() => {
+                _ if *self.peek_at(1) == Tok::Sym("(") && (w == "right" || unsupported(&w).is_none()) => {
                     self.next();
                     self.next();
                     self.call(&w, start)?

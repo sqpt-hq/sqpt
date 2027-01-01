@@ -177,6 +177,8 @@ struct Prover<'a> {
     /// This can enter the branches of a `case` in A, where the same conditions are known. Checking them again there would multiply the
     /// time with each level, so they are not used. Knowing less there is safe
     choosing: bool,
+    /// The tables of LEFT JOINs that are known to have a row here. None if this is not about rows after the joins, such as in an ON
+    matched: Option<BTreeSet<usize>>,
     /// What is known about all rows of the query, for the arguments of functions with `over`
     every_row: Option<Rc<Prover<'a>>>,
     /// Has to be emptied when anything above changes
@@ -189,11 +191,13 @@ impl<'a> Prover<'a> {
         let mut s = Prover::unfiltered(cx.p, q, cx.facts);
         s.product_scale = cx.product_scale;
         s.fault = cx.fault;
+        s.matched = Some(BTreeSet::new());
         for e in s.row_conditions().into_iter().chain(&q.having).chain(&q.qualify) {
             s.assume(e, &Deps::new());
         }
         s.apply_upstream();
         s.apply_upstream();
+        s.apply_matches();
         s.collect_fds();
         if q.items.iter().chain(&q.qualify).any(|e| !e.windows().is_empty()) {
             s.every_row = Some(Rc::new(s.clone()));
@@ -221,6 +225,7 @@ impl<'a> Prover<'a> {
             converting: false,
             one_row: false,
             choosing: false,
+            matched: None,
             every_row: None,
             found: Found::default(),
             work: Work::new(),

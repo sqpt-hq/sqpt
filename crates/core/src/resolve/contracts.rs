@@ -30,6 +30,7 @@ impl Builder<'_> {
                     either: vec![],
                     unnamed: None,
                     windows: false,
+                    given: Given::none(),
                 };
                 let cond = scope.boolean(&cl.expr, "`where`")?.0;
                 no_strict_cast(&cond, cl.expr.span, "a contract")?;
@@ -80,6 +81,7 @@ impl Builder<'_> {
                         either: vec![],
                         unnamed: None,
                         windows: false,
+                        given: Given::none(),
                     };
                     let when = scope.boolean(a, "the left side of `implies`")?.0;
                     no_strict_cast(&when, a.span, "a contract")?;
@@ -165,7 +167,8 @@ impl Builder<'_> {
         if has_agg(e) {
             return Err(Some(
                 Diagnostic::new(e.span, "this kind of contract on aggregates is not supported")
-                    .note("the supported form is `sum(output_column) = sum(source_table.column)`"),
+                    .note("the supported form is `sum(output_column) = sum(source_table.column)`")
+                    .note("for other totals, calculate them in a model, and write a contract on its columns"),
             ));
         }
         let scope = Scope {
@@ -176,6 +179,7 @@ impl Builder<'_> {
             either: vec![],
             unnamed: None,
             windows: false,
+            given: Given::none(),
         };
         let (x, _) = scope.boolean(e, "a contract")?;
         no_strict_cast(&x, e.span, "a contract")?;

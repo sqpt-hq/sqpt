@@ -218,22 +218,29 @@ impl<'a> Prover<'a> {
         let mut out: Vec<Known> = vec![];
         let set: Vec<&Expr> = sum.atoms.iter().map(|(e, _)| e).collect();
         let mut said = self.said(&set);
-        for e in &set {
-            let Some((x, more, deps)) = self.beyond_current(e) else { continue };
+        let beyond = set.iter().filter_map(|e| {
+            let (x, more, deps) = self.beyond_current(e)?;
+            let (x, d) = self.taken(x)?;
+            Some((*e, x, more, &deps | &d))
+        });
+        let beyond: Vec<_> = beyond.collect();
+        for (e, x, more, deps) in &beyond {
             // Where the value of the current row is NULL, nothing is known
             let known = match self.non_null(x) {
                 Some(d) => d,
                 None if set.iter().any(|y| strict(y).contains(x)) => Deps::new(),
                 None => continue,
             };
-            said.push((if more { BinOp::Ge } else { BinOp::Le }, e, x, &deps | &known));
+            said.push((if *more { BinOp::Ge } else { BinOp::Le }, e, x, deps | &known));
         }
         for (op, a, b, deps) in said {
             // Already in the ranges
             if matches!((a, b), (Expr::Col(..) | Expr::Agg(..), Expr::Num { .. })) {
                 continue;
             }
-            if !self.is_exact(a) || !self.is_exact(b) || needs_comparison(a) || needs_comparison(b) {
+            // The argument of a function with `over` has no such function in it, so finding its range comes to an end
+            let total = beyond.iter().any(|(e, ..)| *e == a);
+            if !self.is_exact(a) || !self.is_exact(b) || (!total && needs_comparison(a)) || needs_comparison(b) {
                 continue;
             }
             let mut push = |large: &Expr, small: &Expr, mut strict: bool| {

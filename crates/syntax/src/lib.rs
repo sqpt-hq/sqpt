@@ -10,6 +10,7 @@ pub mod time;
 
 pub use dec::{Dec, Round};
 pub use parser::{parse, valid_date};
+pub use time::nearest;
 
 /// One source file.
 #[derive(Debug, Clone)]

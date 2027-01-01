@@ -293,6 +293,7 @@ impl<'a> Prover<'a> {
         if self.choosing {
             return self.apply_upstream();
         }
+        self.apply_matches();
         // `A or B` is true, so where A is not true, B is true
         let ors: Vec<_> = self
             .truths
@@ -312,11 +313,38 @@ impl<'a> Prover<'a> {
         self.apply_upstream();
     }
 
+    /// Where a column of a table in a LEFT JOIN is not NULL, the join found a row. So its ON is true, and what is known about the table holds
+    pub(super) fn apply_matches(&mut self) {
+        let Some(matched) = self.matched.clone() else { return };
+        for (t, table) in self.q.tables.iter().enumerate() {
+            if table.join != Some(JoinKind::Left) || matched.contains(&t) {
+                continue;
+            }
+            let of_t = |e: &Expr| strict(e).iter().any(|x| matches!(x, Expr::Col(u, _) if *u == t));
+            // Fewer assumptions first, so that the result does not depend on the order of the map
+            let found = self.not_null.iter().filter(|(e, _)| of_t(e)).map(|(_, d)| d);
+            let found = found.min_by(|a, b| a.len().cmp(&b.len()).then_with(|| a.cmp(b))).cloned();
+            let found = found.or_else(|| (self.fault == Fault::LeftAlwaysMatches).then(Deps::new));
+            let Some(deps) = found else { continue };
+            self.matched.iter_mut().for_each(|m| _ = m.insert(t));
+            self.found = Found::default();
+            for c in table.on.iter().flat_map(Expr::conjuncts) {
+                self.assume(c, &deps);
+            }
+            for (c, col) in self.facts[t].cols.iter().enumerate() {
+                if let Some(d) = &col.not_null {
+                    self.know_not_null(Expr::Col(t, c), &(&deps | d));
+                }
+            }
+        }
+    }
+
     /// Applies upstream contracts on single rows to the rows of the referenced tables
     pub(super) fn apply_upstream(&mut self) {
         for t in 0..self.facts.len() {
             // A row without a match in a LEFT JOIN is all NULL and may not satisfy the upstream contracts
-            if !self.is_left(t) || self.fault == Fault::LeftKeepsRowContracts {
+            let matched = self.matched.as_ref().is_some_and(|m| m.contains(&t));
+            if !self.is_left(t) || matched || self.fault == Fault::LeftKeepsRowContracts {
                 self.apply_facts(t);
             }
         }
@@ -420,6 +448,41 @@ impl<'a> Prover<'a> {
             }
         }
         out
+    }
+
+    /// Whether `A or B` is true because B is true wherever A is not
+    fn either(&self, e: &Expr) -> Option<Deps> {
+        let Expr::Bin(BinOp::Or, a, b) = e else { return None };
+        [(a, b), (b, a)].into_iter().find_map(|(a, b)| {
+            let mut p = self.clone();
+            p.assume_not_true(a, &Deps::new());
+            p.settle();
+            p.settle();
+            let truth = p.truth(b);
+            truth.certain().then_some(truth.deps)
+        })
+    }
+
+    /// What a `case` or `coalesce` is in this row, if it is known which branch it takes
+    pub(super) fn taken(&self, e: &Expr) -> Option<(Expr, Deps)> {
+        let mut deps = Deps::new();
+        match e {
+            Expr::Case(whens, els) => {
+                for (c, v) in whens {
+                    let truth = self.truth(c);
+                    deps.extend(truth.deps.iter().copied());
+                    if truth.certain() {
+                        return Some((v.clone(), deps));
+                    }
+                    if truth.t {
+                        return None;
+                    }
+                }
+                Some((els.as_deref().cloned().unwrap_or(Expr::Null), deps))
+            }
+            Expr::Coalesce(l) => Some((l[0].clone(), self.non_null(&l[0])?)),
+            _ => Some((e.clone(), deps)),
+        }
     }
 
     /// The possible values of a condition. Allows more values if they are not known
@@ -764,6 +827,9 @@ impl<'a> Prover<'a> {
                 let truth = p.truth(value);
                 if truth.certain() {
                     return Ok(truth.deps);
+                }
+                if let Some(d) = p.either(value) {
+                    return Ok(d);
                 }
                 let compared = match value {
                     Expr::Bin(op, ..) => op.is_comparison(),

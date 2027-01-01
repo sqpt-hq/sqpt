@@ -192,6 +192,16 @@ impl<'a> Prover<'a> {
         if let Expr::Window(_) = e {
             return self.in_arguments(e, &mut |p, x| p.gaps(x, out));
         }
+        // `count(case when c then 1 end)` counts some of the rows, like `filter`. With several conditions, one may be missing
+        if let Expr::Agg(_, _, Some(x)) = e
+            && let Expr::Case(whens, None) = &**x
+            && let [(cond, value)] = &whens[..]
+        {
+            self.gaps(cond, out);
+            let mut here = self.clone();
+            here.assume(cond, &Deps::new());
+            return here.gaps(value, out);
+        }
         let Expr::Case(whens, els) = e else {
             return e.children().into_iter().for_each(|c| self.gaps(c, out));
         };

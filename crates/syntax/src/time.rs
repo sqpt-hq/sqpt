@@ -208,8 +208,13 @@ pub fn check_zone(name: &str) -> Result<(), Option<&'static str>> {
     if zones().any(|(z, _)| z == name) {
         return Ok(());
     }
-    let near = zones().map(|(z, _)| (edits(z, name), z)).min();
-    Err(near.filter(|(n, _)| n * 4 <= name.len()).map(|(_, z)| z))
+    Err(nearest(name, zones().map(|(z, _)| z)))
+}
+
+/// The most similar one of the names, if there is one that the writer may have meant
+pub fn nearest<'a>(name: &str, known: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
+    let near = known.into_iter().map(|k| (edits(k, name), k)).min();
+    near.filter(|(n, _)| n * 3 <= name.chars().count()).map(|(_, k)| k)
 }
 
 /// How many letters to add, remove or change to turn one name into the other, ignoring case

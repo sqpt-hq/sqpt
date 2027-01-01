@@ -31,6 +31,7 @@ OtherRowsAreTheSame 8095
 FrameHasCurrentRow 1003
 ShiftFindsRow 95
 RankIsUnique 31
+LeftAlwaysMatches 5
 TotalIgnoresSign 1868
 ExistsKeepsRows 10
 NotExistsMeansMatch 19
