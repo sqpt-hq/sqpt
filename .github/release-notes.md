@@ -1,4 +1,8 @@
-This is the first alpha version of sqpt. Try it on a copy of your data, not in production.
+sqpt is an alpha version. Try it on a copy of your data, not in production.
+
+**New since 0.1.0-alpha.5**
+
+- The output also ends with `✗ failed` if an error stops the command, such as a database file that another program has open
 
 **What works**
 
