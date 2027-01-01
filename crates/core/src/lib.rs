@@ -1,5 +1,6 @@
 //! Name resolution, type checking, the prover, the counterexample search and SQL output.
 
+pub mod csv;
 pub mod dialect;
 pub mod digits;
 pub mod emit;

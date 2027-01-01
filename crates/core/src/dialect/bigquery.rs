@@ -49,6 +49,18 @@ impl Dialect for BigQuery {
             _ => unreachable!("checked when resolving"),
         }
     }
+    /// `numeric(38, 2)` is not allowed, and the values are already checked
+    fn column_type(&self, ty: Type, _: Option<(u32, u32)>) -> String {
+        if ty == Type::Bool { "bool" } else { self.cast_type(ty) }.into()
+    }
+    fn text_value(&self, s: &str) -> String {
+        self.string(s)
+    }
+    fn values(&self, columns: &[(String, String)], rows: &[String], name: &str) -> String {
+        let fields: Vec<_> = columns.iter().map(|(name, ty)| format!("{name} {ty}")).collect();
+        let rows: Vec<_> = rows.iter().map(|r| format!("  ({r})")).collect();
+        format!("unnest(array<struct<{}>>[\n{}\n]) as {name}", fields.join(", "), rows.join(",\n"))
+    }
     fn matches(&self, x: &str, pattern: &str) -> String {
         format!("regexp_contains({x}, r'^({pattern})$')")
     }

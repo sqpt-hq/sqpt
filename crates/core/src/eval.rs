@@ -215,7 +215,7 @@ fn number(s: &str, scale: usize) -> Option<Dec> {
 
 /// The value of a `cast`. NULL if it cannot be converted.
 /// Databases accept different texts, so the output SQL checks the form of the text first. See `Dialect::cast`
-fn convert(v: Value, to: Type) -> Value {
+pub(crate) fn convert(v: Value, to: Type) -> Value {
     let v = match (v, to) {
         (Value::Text(s), Type::Int) => number(&s, 0).map(Value::Num),
         (Value::Text(s), Type::Decimal) => number(&s, CAST_SCALE).map(Value::Num),
@@ -852,6 +852,21 @@ pub fn check_holds(db: &Db, r: RelId, check: &Expr) -> R<bool> {
         }
     }
     Ok(true)
+}
+
+/// Whether a row passes a check of its source. None if only the database can tell
+pub fn check_row(check: &Expr, row: &Row) -> Option<bool> {
+    // The date here is not the real one
+    if check.has_today() {
+        return None;
+    }
+    let env = Env {
+        rounding: None,
+        row: &[row],
+        group: None,
+        windows: None,
+    };
+    eval(check, &env).ok().map(|v| as_bool(v) != Some(false))
 }
 
 /// The value of a condition that has only constants. The outer None means it cannot be calculated

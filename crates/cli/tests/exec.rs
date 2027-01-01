@@ -549,3 +549,76 @@ fn digits_of_decimals() {
         assert!(code == 1 && !out.contains("Conversion Error"), "{ty}: {code} {out}");
     }
 }
+
+/// sqpt reads the same values from a CSV file as DuckDB, and the table and `show` have them too
+#[test]
+fn csv_files_become_tables() {
+    let db = Db::new("csv");
+    let csv = "code,name,n,d,day,ok\r\n\
+        a,\"Rice, \"\"brown\"\"\",1,0.10,2024-01-31,true\r\n\
+        b,\"x\r\ny\n.quit\n;\n/\ngo\n\\q 'é𠮷\",-999999999999999999,-123.45,0001-01-01,FALSE\r\n\
+        c,\"\",,,,\r\n\
+        d,, 5 ,,,\r\n"
+        .replace(" 5 ", "5");
+    fs::write(db.0.join("t.csv"), csv).unwrap();
+    let source = "source t from 't.csv' (code text not null, name text, n int, d decimal(5, 2), day date, ok bool) grain code;
+        source orders from raw.orders (id int not null, note text references t) grain id;";
+    let model =
+        "model m grain code as select code, name, n, d, day, ok from t; model v materialization table grain code as select code from m;";
+    fs::write(db.0.join("a.sqpt"), format!("{source}{model}")).unwrap();
+    db.sql("update raw.orders set note = 'b' where id = 2");
+    let expected =
+        "read_csv('t.csv', header = true, quote = '\"', escape = '\"', delim = ',', allow_quoted_nulls = false, parallel = false,
+        columns = {code: 'varchar', name: 'varchar', n: 'bigint', d: 'decimal(5, 2)', day: 'date', ok: 'boolean'})";
+    for args in [
+        &["run", "--database", "t.db"][..],
+        &["run", "--database", "t.db", "--verify", "--combine-checks"],
+    ] {
+        let (code, out) = db.sqpt(args);
+        assert!(code == 0 && out.contains("table t"), "{out}");
+        for name in ["t", "m"] {
+            assert_eq!(db.sql(&format!("select count(*) from {name}")), "4");
+            assert_eq!(db.sql(&format!("from {name} except from {expected}")), "", "{name}");
+        }
+    }
+    assert_eq!(
+        db.sql("select string_agg(typeof(columns(*)), '') from t where code = 'a'"),
+        "VARCHAR,VARCHAR,BIGINT,\"DECIMAL(5,2)\",DATE,BOOLEAN"
+    );
+    // `show` uses the file, not the table
+    fs::write(db.0.join("t.csv"), "code,name,n,d,day,ok\na,new,,,,\nb,,,,,\n").unwrap();
+    let (code, out) = db.sqpt(&["show", "--database", "t.db", "m"]);
+    assert!(code == 0 && out.contains("| new"), "{out}");
+    // A table of the database that refers to a value that is no longer in the file
+    fs::write(db.0.join("t.csv"), "code,name,n,d,day,ok\na,new,,,,\n").unwrap();
+    let (code, out) = db.run();
+    assert!(code == 1 && out.contains("`note references t (code)`"), "{out}");
+    assert_eq!(db.sql("select count(*) from t"), "4");
+    // A file without rows, and then a model in its place
+    db.sql("update raw.orders set note = null");
+    fs::write(db.0.join("t.csv"), "code,name,n,d,day,ok\n").unwrap();
+    let (code, out) = db.run();
+    assert!(code == 0 && db.sql("select count(*) from v") == "0", "{out}");
+    db.write("model t grain id as select id from orders;");
+    let (code, out) = db.run();
+    assert!(code == 0 && db.views().contains("main.t"), "{out}");
+}
+
+#[test]
+fn csv_files_and_other_tables() {
+    let db = Db::new("csv_other");
+    fs::write(db.0.join("t.csv"), "day\n2024-01-01\n9999-01-01\n").unwrap();
+    let source = "source t from 't.csv' (day date check (day <= today('UTC'))) grain day; model m grain day as select day from t;";
+    fs::write(db.0.join("a.sqpt"), source).unwrap();
+    for option in ["--verify", "--combine-checks"] {
+        let (code, out) = db.sqpt(&["run", "--database", "t.db", option]);
+        assert!(
+            code == 1 && out.contains("the data in t.csv does not match") && out.contains("9999-01-01"),
+            "{out}"
+        );
+    }
+    fs::write(db.0.join("t.csv"), "day\n2024-01-01\n").unwrap();
+    db.sql("create table t (x int)");
+    let (code, out) = db.run();
+    assert!(code == 2 && out.contains("table t already exists"), "{out}");
+}

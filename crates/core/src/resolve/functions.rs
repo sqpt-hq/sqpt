@@ -188,6 +188,7 @@ impl Builder<'_> {
             cols: params.clone(),
             kind: RelKind::Source {
                 table: vec![],
+                csv: None,
                 grain: None,
                 not_null: vec![false; params.len()],
                 checks: vec![],

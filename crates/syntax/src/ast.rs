@@ -56,8 +56,10 @@ impl Type {
 #[derive(Debug, Clone)]
 pub struct Source {
     pub name: Ident,
-    /// The table in the database, such as `raw.orders`
+    /// The table in the database, such as `raw.orders`. Empty if there is a file
     pub table: Vec<Ident>,
+    /// The path of a CSV file, as in `from 'foods.csv'`
+    pub file: Option<(String, Span)>,
     pub columns: Vec<ColumnDef>,
     /// None for `grain unknown`
     pub grain: Option<Vec<Ident>>,

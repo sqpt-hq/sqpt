@@ -127,6 +127,11 @@ pub fn models(p: &Program) -> impl Iterator<Item = RelId> {
     (0..p.rels.len()).filter(|r| matches!(p.rels[*r].kind, RelKind::Model { .. }))
 }
 
+/// What `run` creates: the tables of files, and then the models that can read them
+fn created(p: &Program) -> impl Iterator<Item = RelId> {
+    (0..p.rels.len()).filter(|r| p.rels[*r].csv().is_some()).chain(models(p))
+}
+
 fn create(sql: &Emitter, database: &OsStr, verify: bool, combine: bool, files: &[SourceFile]) -> Result<(), Failure> {
     let p = sql.p;
     let start = Instant::now();
@@ -139,8 +144,8 @@ fn create(sql: &Emitter, database: &OsStr, verify: bool, combine: bool, files: &
     println!("creating in {}:", db.place()?);
     db.drop_outdated(sql, &old)?;
     let shown = |r: RelId| format!("{} {}", label(kind(p, r)), sql.physical(r));
-    let width = models(p).map(|r| render::width(&shown(r))).max().unwrap_or(0);
-    for r in models(p) {
+    let width = created(p).map(|r| render::width(&shown(r))).max().unwrap_or(0);
+    for r in created(p) {
         let start = Instant::now();
         let (kind, name) = (kind(p, r), sql.physical(r));
         let failed = |e| format!("cannot create {} {name}\n{e}", label(kind));
@@ -209,7 +214,7 @@ fn time(t: Duration) -> String {
 
 /// What to create, as the SQL keyword
 fn kind(p: &Program, r: RelId) -> &'static str {
-    if p.rels[r].is_materialized() { "table" } else { "view" }
+    if p.rels[r].is_created_as_table() { "table" } else { "view" }
 }
 
 fn label(kind: &str) -> &'static str {
@@ -249,8 +254,15 @@ fn check_sources(db: &mut dyn Database, sql: &Emitter, sources: &[RelId], combin
         let rel = &sql.p.rels[r];
         let mut types_ok = true;
         // The type checks come first. If a type is wrong, the other checks may not even run
-        let tests = sql.source_tests(r);
-        let combined = sql.combined_source_test(r, &tests).filter(|_| combine);
+        // The tables of files do not exist yet, so the tests use the values instead
+        let inline = Emitter { schema: None, ..*sql };
+        let mut tests = inline.source_tests(r);
+        for t in &mut tests {
+            let files: Vec<_> = [r].into_iter().chain(t.other.filter(|x| *x != r)).collect();
+            t.sql.insert_str(0, &inline.with_files(&files));
+        }
+        let combined = inline.combined_source_test(r, &tests).filter(|_| combine);
+        let combined = combined.map(|s| inline.with_files(&[r]) + &s);
         // The names of the tests that the combined query found to pass
         let mut passed: Option<HashSet<&str>> = None;
         for t in &tests {
@@ -282,7 +294,7 @@ fn check_sources(db: &mut dyn Database, sql: &Emitter, sources: &[RelId], combin
                     rel.span,
                     &format!(
                         "the data in {} does not match the declaration in source {}: `{}`",
-                        sql.physical(r),
+                        rel.csv().map_or_else(|| sql.physical(r), |f| f.path.clone()),
                         rel.name,
                         t.text
                     ),
@@ -294,8 +306,11 @@ fn check_sources(db: &mut dyn Database, sql: &Emitter, sources: &[RelId], combin
     if violated {
         return Err(Failure::Violated);
     }
-    let time = time(start.elapsed());
-    println!("{GOOD} `source` declarations that match the real data: {n} ({time})");
+    // `check` already compared the files
+    if n > 0 {
+        let time = time(start.elapsed());
+        println!("{GOOD} `source` declarations that match the real data: {n} ({time})");
+    }
     Ok(())
 }
 
@@ -360,7 +375,7 @@ fn mark() -> String {
 /// What already exists with the same names. Fails if sqpt did not create it
 fn existing(db: &mut dyn Database, sql: &Emitter) -> Result<Vec<Existing>, String> {
     let mut out = vec![];
-    for r in models(sql.p) {
+    for r in created(sql.p) {
         let found = db.existing(sql, r)?;
         if let Some(other) = found.iter().find(|e| e.comment.as_deref() != Some(&mark())) {
             return Err(format!(
@@ -379,15 +394,15 @@ fn same_name(p: &Program, schema: &str) -> Result<(), String> {
     let schema = schema.rsplit('.').next().unwrap_or(schema);
     for rel in &p.rels {
         let RelKind::Source { table, .. } = &rel.kind else { continue };
-        let (name, parents) = table.split_last().expect("a table name");
+        let Some((name, parents)) = table.split_last() else { continue };
         let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
         // A table without a schema is assumed to be in the output schema
         if parents.last().is_some_and(|s| !same(s, schema)) {
             continue;
         }
-        if let Some(m) = models(p).find(|m| same(&p.rels[*m].sql_name(), name)) {
+        if let Some(m) = created(p).find(|m| same(&p.rels[*m].sql_name(), name)) {
             return Err(format!(
-                "the output of model {} would have the same name as the table of source {}, {}. Rename one of them, or choose another schema with --schema",
+                "the output of {} would have the same name as the table of source {}, {}. Rename one of them, or choose another schema with --schema",
                 p.rels[m].name,
                 rel.name,
                 table.join(".")

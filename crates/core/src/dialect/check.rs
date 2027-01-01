@@ -23,15 +23,10 @@ pub fn check(p: &Program, d: &dyn Dialect, schema: Option<&str>) -> Vec<Diagnost
                 errors.extend(problems(e, d).into_iter().map(|m| Diagnostic::new(c.span, m)));
             }
         }
-        if matches!(rel.kind, RelKind::Model { .. }) && rel.sql_name().len() > d.max_name() {
+        if rel.is_created() && rel.sql_name().len() > d.max_name() {
             errors.push(Diagnostic::new(
                 rel.span,
-                format!(
-                    "model `{}`: {} names can have at most {} bytes",
-                    rel.sql_name(),
-                    d.name(),
-                    d.max_name()
-                ),
+                format!("`{}`: {} names can have at most {} bytes", rel.sql_name(), d.name(), d.max_name()),
             ));
         }
         if rel.full_join().is_none()
@@ -53,7 +48,7 @@ pub fn check(p: &Program, d: &dyn Dialect, schema: Option<&str>) -> Vec<Diagnost
                 for m in checks.iter().flat_map(|e| problems(e, d)) {
                     errors.push(Diagnostic::new(rel.span, format!("check of source `{}`: {m}", rel.name)));
                 }
-                if d.requires_schema() && table.len() < 2 {
+                if d.requires_schema() && rel.csv().is_none() && table.len() < 2 {
                     errors.push(
                         Diagnostic::new(
                             rel.span,
@@ -65,15 +60,12 @@ pub fn check(p: &Program, d: &dyn Dialect, schema: Option<&str>) -> Vec<Diagnost
                 let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
                 if let [.., s, t] = &table[..]
                     && target.is_some_and(|x| same(x, s))
-                    && let Some(m) = p
-                        .rels
-                        .iter()
-                        .find(|m| matches!(m.kind, RelKind::Model { .. }) && same(&m.sql_name(), t))
+                    && let Some(m) = p.rels.iter().find(|m| m.is_created() && same(&m.sql_name(), t))
                 {
                     errors.push(Diagnostic::new(
                         m.span,
                         format!(
-                            "the output of model `{}` would have the same name as the table of source `{}`, {s}.{t}",
+                            "the output of `{}` would have the same name as the table of source `{}`, {s}.{t}",
                             m.name, rel.name
                         ),
                     ));
@@ -150,8 +142,8 @@ fn problems(e: &Expr, d: &dyn Dialect) -> Vec<String> {
 
 /// Places where the results may differ in this dialect even though the contracts hold
 pub fn warnings(p: &Program, d: &dyn Dialect) -> Vec<Diagnostic> {
-    let Some(scale) = d.product_scale() else { return vec![] };
-    let mut out = vec![];
+    let mut out = p.warnings.clone();
+    let Some(scale) = d.product_scale() else { return out };
     let split = p.parts_of_full_joins();
     for (_, rel) in p.rels.iter().enumerate().filter(|(r, _)| !split.contains(r)) {
         let Some(q) = rel.written() else { continue };

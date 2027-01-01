@@ -1,9 +1,11 @@
 //! The program after names and types are resolved. Only contracts keep their positions.
 
 use crate::digits::Digits;
+use crate::eval::Value;
 use sqpt_syntax::ast::{AggFunc, BinOp, Frame, JoinKind, SetOp, Type};
 use sqpt_syntax::time::{Part, Unit};
-use sqpt_syntax::{Dec, Span};
+use sqpt_syntax::{Dec, Diagnostic, Span};
+use std::sync::Arc;
 
 /// An index into `Program::rels`. Using indexes instead of names keeps CTEs with the same name in different models apart.
 pub type RelId = usize;
@@ -21,6 +23,8 @@ pub struct Program {
     pub is_function: bool,
     /// In a project, the path of each file. The SQL has it as a comment, so that a query in the history of the database can be traced back
     pub files: Vec<String>,
+    /// Found while reading the files of sources
+    pub warnings: Vec<Diagnostic>,
 }
 
 /// A user-defined function. Its calls are already replaced with its calculation
@@ -68,7 +72,9 @@ pub struct Col {
 #[derive(Debug, Clone)]
 pub enum RelKind {
     Source {
+        /// Empty if there is a file
         table: Vec<String>,
+        csv: Option<CsvFile>,
         /// None is `grain unknown`
         grain: Option<Vec<usize>>,
         not_null: Vec<bool>,
@@ -94,6 +100,18 @@ pub enum RelKind {
     Part {
         query: Query,
     },
+}
+
+/// A file that `run` turns into a table. The proofs use only the declarations, so that a new row cannot break the proof of a model
+#[derive(Debug, Clone)]
+pub struct CsvFile {
+    /// As written
+    pub path: String,
+    pub span: Span,
+    /// They match the declarations, except for `undecided`
+    pub rows: Arc<Vec<Vec<Value>>>,
+    /// The checks that only the database can decide
+    pub undecided: Vec<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -182,6 +200,21 @@ impl Rel {
     }
     pub fn is_materialized(&self) -> bool {
         matches!(self.kind, RelKind::Model { materialized: true, .. })
+    }
+    /// The file of a source
+    pub fn csv(&self) -> Option<&CsvFile> {
+        match &self.kind {
+            RelKind::Source { csv, .. } => csv.as_ref(),
+            _ => None,
+        }
+    }
+    /// Whether sqpt creates it as a table, not as a view
+    pub fn is_created_as_table(&self) -> bool {
+        self.is_materialized() || self.csv().is_some()
+    }
+    /// Whether sqpt creates it in the database
+    pub fn is_created(&self) -> bool {
+        matches!(self.kind, RelKind::Model { .. }) || self.csv().is_some()
     }
     pub fn is_source(&self) -> bool {
         matches!(self.kind, RelKind::Source { .. })

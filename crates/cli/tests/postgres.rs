@@ -340,3 +340,35 @@ fn yesterday() {
     db.write(&day_model(&raw, "and id <> 3", &tested));
     db.run(1);
 }
+
+#[test]
+fn csv_files_become_tables() {
+    let Some(db) = Db::new("csv") else { return };
+    let csv = "code,name,n,d,day,ok\r\na,,1,0.10,0001-01-01,true\nb,\"x\r\ny\n\\q :v 'é\",-999999999999999999,-123.45,,FALSE\nc,\"\",,,,\n";
+    fs::write(db.dir.join("t.csv"), csv).unwrap();
+    db.write(
+        "source t from 't.csv' (code text not null, name text, n int, d decimal(5, 2), day date, ok bool) grain code;
+         source notes from orders_notes (id int not null, code text references t) grain id;
+         model m grain code as select code, name from t;",
+    );
+    db.sql("create table orders_notes as select 1 as id, 'b' as code");
+    // The view that reads the table is created again too
+    for _ in 0..2 {
+        let out = db.run(0);
+        assert!(out.contains("table ") && out.contains("view "), "{out}");
+    }
+    assert_eq!(db.objects(), "v m, r orders_notes, r t");
+    let shown = db.sql("select string_agg(concat_ws('|', code, coalesce(encode(convert_to(name, 'UTF8'), 'escape'), 'NULL'), n, d, day, ok), ' / ' order by code) from t");
+    assert_eq!(
+        shown,
+        "a|NULL|1|0.10|0001-01-01|t / b|x\\r\ny\n\\\\q :v '\\303\\251|-999999999999999999|-123.45|f / c|".replace("\\r", "\r")
+    );
+    let (code, out) = db.sqpt(&["show", "m"]);
+    assert!(code == 0 && out.contains("NULL"), "{out}");
+    fs::write(db.dir.join("t.csv"), "code,name,n,d,day,ok\n").unwrap();
+    let out = db.run(1);
+    assert!(out.contains("`code references t (code)`"), "{out}");
+    db.sql("delete from orders_notes");
+    db.run(0);
+    assert_eq!(db.sql("select count(*) from m"), "0");
+}

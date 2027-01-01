@@ -124,7 +124,7 @@ The view or table of a model is named after its whole path, joined with `__`: `s
 
 - If two models would get the same name, sqpt reports an error
 - If you move a model to another directory, its name changes, and `run` creates it under the new name. The old view or table stays until you drop it
-- A `source` keeps the name of its table in the database
+- A `source` keeps the name of its table in the database. A source in a [CSV file](syntax.md#a-source-in-a-csv-file) is named like a model
 
 The SQL contains the path of the file as a comment, so that you can go from a query in the history of the database back to the file:
 

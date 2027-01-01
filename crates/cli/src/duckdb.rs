@@ -102,7 +102,7 @@ impl Database for DuckDb {
     /// Replacing cannot turn a view into a table or a table into a view
     fn drop_outdated(&mut self, sql: &Emitter, old: &[Existing]) -> Result<(), String> {
         for e in old {
-            if (e.kind == "table") != sql.p.rels[e.model].is_materialized() {
+            if (e.kind == "table") != sql.p.rels[e.model].is_created_as_table() {
                 self.execute(&format!("drop {} {}", e.kind, sql.physical(e.model)))?;
             }
         }

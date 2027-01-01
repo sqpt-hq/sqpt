@@ -26,7 +26,7 @@ Each statement says how sure it is:
 | Proven | Holds for any data that matches the declarations of the sources |
 | Proven if tests pass | The proof uses a statement that is only checked by a test |
 | Checked by a test | Written with `tested`, so it held for the data when the test ran. The reason is shown |
-| Declared | Stated about a table of the database in a `source`. `sqpt run` checks it |
+| Declared | Stated in a `source`. `sqpt run` checks it on the table of the database, and `sqpt check` on a CSV file |
 
 If a column has no statement about NULL, it may contain NULL.
 
@@ -57,7 +57,7 @@ sqpt docs --out docs
 
 ```text
 tables[]
-  name, kind (source / model), database_name, description, grain[]
+  name, kind (source / model), database_name, data_file (a CSV file), description, grain[]
   known[]            text, code, status (proven / conditional / tested / declared)
   reads[], read_by[], use_count, affects[]
   with[]             queries in `with`: name, description, grain[], known[], columns[]

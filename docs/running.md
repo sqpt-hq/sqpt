@@ -37,7 +37,7 @@ sqpt build examples/ok   # writes to sqpt-out
 
 The output of `build` has two kinds of SQL.
 
-- `models/`: SQL that creates views and tables. Run the files in numeric order
+- `models/`: SQL that creates views and tables, including those of [CSV files](syntax.md#a-source-in-a-csv-file). Run the files in numeric order
 - `tests/`: SQL that checks the `source` declarations and the `tested` contracts. A test passes when it returns 0 rows
 
 The proofs assume that the `source` declarations match the real data. Run `tests/` to check this, or let `sqpt run` do it for you (see below).
@@ -57,7 +57,7 @@ sqpt run --dialect postgres --database shop examples/ok       # the same on Post
 
 1. Prove the contracts. If any is unproven, it does not connect to the database
 2. Check that the real data matches the `source` declarations. If not, it shows rows that do not match
-3. Create the views and tables, in the schema given by `--schema` if there is one
+3. Create the tables of [CSV files](syntax.md#a-source-in-a-csv-file), and then the views and tables of the models, in the schema given by `--schema` if there is one
 4. Check the `tested` contracts on the real data. With `--verify`, check the proven contracts too
 
 `run` shows each view and table as soon as it is created, with the time it took, and the time of the checks. A view takes almost no time to create, because the database calculates it each time it is read. If a view is slow to read, [`materialization table`](syntax.md#materialization) saves its result.

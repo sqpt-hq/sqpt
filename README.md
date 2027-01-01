@@ -8,7 +8,7 @@ One wrong join, and sales are counted twice. No error, just a wrong number on a 
 
 Write down what must be true, and sqpt proves it before the query touches your data. If it can't, you get the reason, and no SQL.
 
-sqpt is a tool for the transform step: it turns the tables already in your analytical database into the tables you report from. It does not load data into the database.
+sqpt is a tool for the transform step: it turns the tables already in your analytical database into the tables you report from. It does not load data into the database, except small tables that you keep as [CSV files](docs/syntax.md#a-source-in-a-csv-file) next to your SQL.
 
 sqpt is an alpha version: the syntax and the commands may still change.
 

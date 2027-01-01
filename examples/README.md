@@ -14,5 +14,6 @@ Try `sqpt check examples/ok`. Each directory is an example of its own. Those mar
 | [`union`](union) | ✓ | Store orders and online orders in one table |
 | [`latest`](latest) | ✓ | The latest row of each customer, with `qualify` |
 | [`table`](table) | ✓ | A slow aggregate, saved as a table |
+| [`csv`](csv) | ✓ | A small table in a CSV file, next to the SQL |
 | [`docs`](docs) | ✓ | Descriptions. Write the website with `sqpt docs examples/docs` |
 | [`tax`](tax) | ✓ | Rounding. Compare the dialects with `sqpt check --dialect all examples/tax` |

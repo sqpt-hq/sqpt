@@ -293,9 +293,15 @@ impl Parser<'_> {
     fn source(&mut self) -> Result<Source> {
         let name = self.ident("a source name")?;
         self.expect("from")?;
-        let mut table = vec![self.ident("a table name")?];
-        while self.eat_sym(".") {
-            table.push(self.ident("a table name")?);
+        let (mut table, mut file) = (vec![], None);
+        if matches!(self.peek().tok, Tok::Str(_)) {
+            let path = self.string("a file")?;
+            file = Some((path, self.prev_span()));
+        } else {
+            table.push(self.ident("a table name, or a file such as 'foods.csv'")?);
+            while self.eat_sym(".") {
+                table.push(self.ident("a table name")?);
+            }
         }
         if table.len() > 3 {
             return Err(Diagnostic::new(
@@ -330,6 +336,7 @@ impl Parser<'_> {
         Ok(Source {
             name,
             table,
+            file,
             columns,
             grain,
             grain_span,

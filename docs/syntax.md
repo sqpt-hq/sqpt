@@ -5,6 +5,7 @@ A `.sqpt` file is SQL with a few additions. This page describes the additions. T
 | Syntax | What it is for |
 |---|---|
 | [`source`](#source) | Declare a table in the database and what you know about it |
+| [`source ... from 'file.csv'`](#a-source-in-a-csv-file) | Keep a small table, such as a list of foods, in a file next to your SQL |
 | [`model`](#model) | Name a query and its contracts. Creates a view |
 | [`materialization`](#materialization) | Choose whether a model is saved as a view or a table |
 | [`grain`](#grain) | Say what one row represents |
@@ -87,6 +88,49 @@ This matters in DuckDB, where every decimal has room for 38 digits. When `coales
 - If more than 18 decimal places would be needed, sqpt reports an error. Declare the digits, or use `round` first
 
 The digits can be declared only in a source. Elsewhere, write just `decimal`.
+
+### A source in a CSV file
+
+A small table that people edit by hand, such as food codes, tax rates or a list that groups other values, can be a CSV file next to your SQL. Write the path of the file in quotes instead of the name of a table.
+
+```sql
+source foods from 'foods.csv' (
+  code     text not null,
+  name     text not null,
+  tax_rate decimal not null check (tax_rate between 0 and 1)
+)
+grain code;
+```
+
+```csv
+code,name,tax_rate
+RI,Rice,0.08
+TE,"Tea, green",0.08
+```
+
+`sqpt check` compares the file with the declaration without a database, and shows the line of each problem:
+
+```text
+error: more than one row has code = 'RI'
+ --> foods.csv:4:1
+  |
+4 | RI,Rice,0.10
+  | ^^
+  = the grain is `code`, and the first of these rows is on line 2
+```
+
+`sqpt run` creates the table again each time, before the models. It gets a [name](projects.md#names-in-the-database) like a model. `sqpt show` uses the values without creating the table. `sqpt build` writes the values into the SQL.
+
+- The path starts at the directory of the `.sqpt` file. The file must be in the same project, or, without a project, in that directory or below it
+- The file follows [RFC 4180](https://www.rfc-editor.org/rfc/rfc4180): values are separated with commas, and a value that contains a comma, a line break or a `"` is in quotes, with each `"` in it written twice. Lines can end with LF or CRLF. The encoding is UTF-8
+- The first line has the names of the columns, in any order. Columns that are not declared are ignored
+- **An empty field is NULL, and `""` is an empty text.** Programs such as Excel do not keep this difference when they save a file. Add `not null` to notice it
+- Spaces are a part of the value
+- Numbers and dates have the same form as in [`cast`](#converting-types-cast), such as `1200.5` and `2024-01-31`. A `bool` is `true` or `false`, in upper or lower case. `timestamp` and `timestamptz` are not supported yet
+- A file can have up to 10,000 rows and 1 MB. Load larger data into the database with another tool
+- The proofs use only the declaration, not the values, so a new row cannot break the proof of a model. To use the possible values in a proof, write them in a `check`, such as `check (code in ('RI', 'TE'))`
+- A `check` that depends on the current date, or changes the case of letters outside ASCII, can only be decided by the database. `sqpt check` shows a warning, and `sqpt run` checks it
+- If you remove the source, the table stays until you drop it
 
 ## `model`
 
@@ -355,7 +399,7 @@ group by p.category;
 
 - If you leave out the column, it is the `grain` of the other table, which must then be a single column
 - NULL is not checked. Add `not null` if every row must have a match
-- In a `source`, the other table must be a `source` too. `sqpt run` checks it on the real data, which reads the column in both tables
+- In a `source`, the other table must be a `source` too. `sqpt run` checks it on the real data, which reads the column in both tables. If both are [CSV files](#a-source-in-a-csv-file), `sqpt check` compares them
 - In a model, sqpt proves it from the `references` of the sources, if the other table has not lost any rows, for example in a `where`. If it cannot be proven, use [`tested`](#tested)
 - `references` with several columns, and `implies` with `references`, are not supported
 

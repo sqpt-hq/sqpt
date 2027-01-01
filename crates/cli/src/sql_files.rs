@@ -56,7 +56,16 @@ pub fn generated_files(dir: &Path, is_generated: fn(&Path) -> io::Result<bool>) 
     Ok(out)
 }
 
-pub fn write(sql: &Emitter, out: &Path, combine: bool) -> io::Result<(usize, usize)> {
+/// The numbers of files that were written
+#[derive(Default)]
+pub struct Written {
+    /// Tables from the files of sources
+    pub files: usize,
+    pub models: usize,
+    pub tests: usize,
+}
+
+pub fn write(sql: &Emitter, out: &Path, combine: bool) -> io::Result<Written> {
     let p = sql.p;
     clean(out)?;
     for sub in SUBDIRS {
@@ -67,7 +76,16 @@ pub fn write(sql: &Emitter, out: &Path, combine: bool) -> io::Result<(usize, usi
         let mut f = fs::File::create_new(out.join(sub).join(&name)).map_err(|e| io::Error::new(e.kind(), format!("{sub}/{name}: {e}")))?;
         io::Write::write_all(&mut f, format!("{}\n{body}", emit::header()).as_bytes())
     };
-    let (mut models, mut tests) = (0, 0);
+    let Written {
+        mut files,
+        mut models,
+        mut tests,
+    } = Written::default();
+    // In numeric order, each file comes after the ones it refers to
+    for r in (0..p.rels.len()).filter(|r| p.rels[*r].csv().is_some()) {
+        files += 1;
+        write("models", format!("{files:03}_{}.sql", p.rels[r].sql_name()), sql.create_sql(r))?;
+    }
     for (r, rel) in p.rels.iter().enumerate() {
         match &rel.kind {
             RelKind::Source { .. } => {
@@ -101,8 +119,7 @@ pub fn write(sql: &Emitter, out: &Path, combine: bool) -> io::Result<(usize, usi
             RelKind::Cte { .. } | RelKind::Part { .. } => {}
             RelKind::Model { .. } => {
                 models += 1;
-                // In numeric order, each file comes after the ones it refers to
-                write("models", format!("{models:03}_{}.sql", rel.sql_name()), sql.create_sql(r))?;
+                write("models", format!("{:03}_{}.sql", files + models, rel.sql_name()), sql.create_sql(r))?;
                 for t in sql.claim_tests(r, true) {
                     tests += 1;
                     write(
@@ -114,5 +131,5 @@ pub fn write(sql: &Emitter, out: &Path, combine: bool) -> io::Result<(usize, usi
             }
         }
     }
-    Ok((models, tests))
+    Ok(Written { files, models, tests })
 }

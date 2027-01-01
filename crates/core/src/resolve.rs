@@ -18,6 +18,7 @@ use sqpt_syntax::time::{DAY, Part, Unit, add_months, clear_days_since, date_of, 
 use sqpt_syntax::{Diagnostic, Result, Span};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 /// Resolves the declarations of all files and puts them in dependency order.
 pub fn resolve(items: Vec<Item>) -> std::result::Result<Program, Vec<Diagnostic>> {
@@ -48,20 +49,24 @@ fn resolve_all(items: Vec<Item>, paths: Paths) -> std::result::Result<Program, V
     let mut models: HashMap<String, &String> = HashMap::new();
     let mut sources: HashMap<String, &String> = HashMap::new();
     for (it, key) in items.iter().zip(&keys) {
+        let name = sql_name(key);
         let seen = match it {
-            Item::Source(_) => &mut sources,
-            Item::Model(_) => &mut models,
+            // Becomes a table next to the models
+            Item::Source(s) if s.file.is_some() => vec![&mut sources, &mut models],
+            Item::Source(_) => vec![&mut sources],
+            Item::Model(_) => vec![&mut models],
             Item::Function(_) => continue,
         };
-        let name = sql_name(key);
-        match seen.get(&name) {
-            Some(other) if *other != key => errors.push(Diagnostic::new(
+        let other = seen.iter().find_map(|s| s.get(&name).filter(|other| **other != key));
+        if let Some(other) = other {
+            errors.push(Diagnostic::new(
                 item_name(it).span,
                 format!("`{key}` and `{other}` would both be named `{name}` in the output. Rename one of them"),
-            )),
-            _ => {
-                seen.insert(name, key);
-            }
+            ));
+            continue;
+        }
+        for s in seen {
+            s.insert(name.clone(), key);
         }
     }
     // Table names without a schema. If a CTE or view had the same name, the SQL would read the wrong table
@@ -73,17 +78,22 @@ fn resolve_all(items: Vec<Item>, paths: Paths) -> std::result::Result<Program, V
         })
         .collect();
     for (it, key) in items.iter().zip(&keys) {
-        let Item::Model(m) = it else { continue };
+        let what = match it {
+            Item::Model(_) => "model",
+            Item::Source(s) if s.file.is_some() => "source",
+            _ => continue,
+        };
         // Conflicts with tables that have a schema depend on the dialect and the destination, so dialect::check looks for them
         if bare.contains(&sql_name(key)) {
             errors.push(Diagnostic::new(
-                m.name.span,
+                item_name(it).span,
                 format!(
-                    "model `{}` has the same name as the table of a source, so its output would conflict with that table",
+                    "{what} `{}` has the same name as the table of a source, so its output would conflict with that table",
                     sql_name(key)
                 ),
             ));
         }
+        let Item::Model(m) = it else { continue };
         for c in &m.query.ctes {
             let same_dir = paths.full(&c.name).is_ok_and(|k| names.contains_key(&k));
             if same_dir || models.contains_key(&c.name.name) || bare.contains(&c.name.name) {
@@ -251,6 +261,14 @@ impl Builder<'_> {
                 )));
             }
         }
+        if s.file.is_some()
+            && let Some(c) = s.columns.iter().find(|c| matches!(c.ty, Type::Timestamp | Type::TimestampTz))
+        {
+            return Err(Some(
+                Diagnostic::new(c.name.span, format!("a file cannot have a column of the type {} yet", c.ty.name()))
+                    .note("declare it as `text`, or as `date` if the time does not matter"),
+            ));
+        }
         let grain = s.grain.as_ref().map(|g| columns(g, &cols)).transpose()?;
         let mut checks = vec![];
         let scope = Scope {
@@ -283,6 +301,12 @@ impl Builder<'_> {
             cols,
             kind: RelKind::Source {
                 table,
+                csv: s.file.as_ref().map(|(path, span)| CsvFile {
+                    path: path.clone(),
+                    span: *span,
+                    rows: Arc::default(),
+                    undecided: vec![],
+                }),
                 grain,
                 not_null,
                 checks,

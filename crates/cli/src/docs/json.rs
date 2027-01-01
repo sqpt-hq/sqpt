@@ -49,6 +49,7 @@ impl Catalog {
                 "kind": t.kind,
                 "database_name": t.database_name,
                 "storage": t.storage,
+                "data_file": t.data,
                 "description": t.description,
                 "grain": t.grain,
                 "known": known(&t.statements),

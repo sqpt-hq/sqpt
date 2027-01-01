@@ -49,7 +49,7 @@ impl Postgres {
 
     /// Whether `create or replace view` can replace it. That keeps the names and types of the old columns and can only add columns at the end
     fn replaceable(&mut self, sql: &Emitter, old: &Existing) -> Result<bool, String> {
-        if old.kind != "view" || sql.p.rels[old.model].is_materialized() {
+        if old.kind != "view" || sql.p.rels[old.model].is_created_as_table() {
             return Ok(false);
         }
         let before = self.lines(&format!(
@@ -136,7 +136,7 @@ impl Database for Postgres {
         Ok(())
     }
     fn create_sql(&self, sql: &Emitter, model: RelId) -> String {
-        if sql.p.rels[model].is_materialized() {
+        if sql.p.rels[model].is_created_as_table() {
             // The statement written by `build` cannot be used, because it begins and commits its own transaction
             return format!("create table {} as\n{}", sql.physical(model), sql.model_sql(model));
         }
