@@ -119,6 +119,23 @@ jobs:
       - name: Random tests (PostgreSQL)
         run: cargo run --locked --release -p sqpt-testing --no-default-features -- export 500 "$SEED" | node crates/testing/postgres/check.mjs
 
+  # Required for a merge. The random tests themselves cannot be, because GitHub waits forever for a skipped part
+  random-result:
+    name: Random tests passed or not needed
+    needs: [changes, random]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: |
+          echo "decision: $DECISION, needed: $NEEDED, random tests: $RANDOM_TESTS"
+          [ "$DECISION" = success ]
+          [ "$RANDOM_TESTS" = success ] || [ "$NEEDED/$RANDOM_TESTS" = false/skipped ]
+        env:
+          DECISION: ${{ needs.changes.result }}
+          NEEDED: ${{ needs.changes.outputs.random }}
+          RANDOM_TESTS: ${{ needs.random.result }}
+
   vscode:
     name: VS Code extension
     runs-on: ubuntu-latest
