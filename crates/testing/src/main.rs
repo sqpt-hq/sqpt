@@ -567,7 +567,7 @@ fn random(count: u64, seed: u64) -> bool {
                     match result {
                         Ok(n) => compared.fetch_add(n, Relaxed),
                         // An overflow is a runtime error, not a silently wrong value
-                        Err(e) if e.starts_with("Out of Range Error: Overflow") => overflowed.fetch_add(1, Relaxed),
+                        Err(e) if duck::is_overflow(&e) => overflowed.fetch_add(1, Relaxed),
                         Err(e) if duck::is_refusal(&e) => {
                             in_duck = DUCK;
                             refused.fetch_add(1, Relaxed)
@@ -691,6 +691,7 @@ fn mistake(text: &str, p: &Program, mut rng: Rng, good: &Proof, fault: Fault) ->
                     let result = duck.compare(p, &db, good, 100, &mut rng);
                     if let Err(e) = result.as_ref().map_err(|e| e.as_str())
                         && !duck::is_refusal(e)
+                        && !duck::is_overflow(e)
                     {
                         panic!("{e}\n{text}");
                     }

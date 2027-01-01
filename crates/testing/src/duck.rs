@@ -52,6 +52,12 @@ pub fn is_refusal(error: &str) -> bool {
     error.contains("Out of Range Error: Needed scale")
 }
 
+/// Whether a number does not fit its type. This can also happen when a comparison converts both sides to one type with many decimal places
+pub fn is_overflow(error: &str) -> bool {
+    let to_decimal = error.starts_with("Conversion Error: Casting value") && error.contains(" to type DECIMAL(");
+    error.starts_with("Out of Range Error: Overflow") || (to_decimal && error.contains("value is out of range!"))
+}
+
 /// An internal error in DuckDB, not wrong SQL or a different result
 pub fn is_internal_error(e: &str) -> bool {
     e.starts_with("INTERNAL Error") || e.starts_with("Invalid Error: unordered_map")
