@@ -13,7 +13,7 @@ mod pages;
 
 pub use catalog::Catalog;
 
-use crate::sql_files::generated_files;
+use crate::sql_files::{generated_files, no_link};
 use html::page;
 use pages::{Pages, index, lineage};
 use sqpt_core::NAME;
@@ -64,6 +64,10 @@ pub fn write(out: &Path, files: &BTreeMap<String, String>) -> std::io::Result<()
     // Look at everything first, so that nothing is changed if there is a problem
     for name in files.keys() {
         let path = out.join(name);
+        // Also the directories in `out`
+        for part in path.ancestors().take_while(|p| *p != out) {
+            no_link(part)?;
+        }
         if path.exists() && !is_generated(&path)? {
             let what = format!(
                 "{} was not written by {NAME}. Move it away, or choose another directory with --out",
@@ -74,6 +78,7 @@ pub fn write(out: &Path, files: &BTreeMap<String, String>) -> std::io::Result<()
     }
     let mut old = vec![];
     for dir in ["tables", "functions"] {
+        no_link(&out.join(dir))?;
         old.extend(generated_files(&out.join(dir), is_generated)?);
     }
     for path in old {

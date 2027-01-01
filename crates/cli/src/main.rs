@@ -1,3 +1,13 @@
+/// Every message goes through `plain`, because most contain something from a file or a database
+macro_rules! println {
+    () => { std::println!() };
+    ($($t:tt)*) => { std::println!("{}", $crate::render::plain(&format!($($t)*))) };
+}
+macro_rules! eprintln {
+    () => { std::eprintln!() };
+    ($($t:tt)*) => { std::eprintln!("{}", $crate::render::plain(&format!($($t)*))) };
+}
+
 mod args;
 mod command;
 mod docs;

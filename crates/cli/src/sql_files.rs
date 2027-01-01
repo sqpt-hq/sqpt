@@ -15,10 +15,23 @@ fn is_generated(path: &Path) -> io::Result<bool> {
     Ok(text.split(|b| *b == b'\n').next() == Some(emit::header().as_bytes()))
 }
 
+/// Fails if it is a symbolic link. It could come with a project from someone else, and lead out of it
+pub fn no_link(path: &Path) -> io::Result<()> {
+    if path.is_symlink() {
+        let what = format!(
+            "{} is a symbolic link, so nothing is written there. Remove it first",
+            path.display()
+        );
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, what));
+    }
+    Ok(())
+}
+
 /// Removes only files that have the header written by sqpt
 pub fn clean(out: &Path) -> io::Result<usize> {
     let mut old = vec![];
     for sub in SUBDIRS {
+        no_link(&out.join(sub))?;
         old.extend(generated_files(&out.join(sub), is_generated)?);
     }
     for path in &old {

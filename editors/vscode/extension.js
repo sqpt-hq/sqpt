@@ -1,7 +1,9 @@
 const vscode = require("vscode");
 const { LanguageClient } = require("vscode-languageclient/node");
+const { server } = require("./server");
 
 let client;
+let home;
 
 async function start() {
   const settings = vscode.workspace.getConfiguration("sqpt");
@@ -9,7 +11,7 @@ async function start() {
   client = new LanguageClient(
     "sqpt",
     "sqpt",
-    { command, args: ["lsp"] },
+    server(command, vscode.workspace.workspaceFolders?.[0]?.uri.fsPath, home),
     {
       documentSelector: [{ scheme: "file", language: "sqpt" }],
       synchronize: { fileEvents: vscode.workspace.createFileSystemWatcher("**/{*.sqpt,sqpt.toml}") },
@@ -40,6 +42,7 @@ function restart() {
 }
 
 exports.activate = async (context) => {
+  home = context.extensionPath;
   context.subscriptions.push(
     vscode.commands.registerCommand("sqpt.restart", restart),
     vscode.workspace.onDidChangeConfiguration((e) => {

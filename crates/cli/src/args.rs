@@ -1,6 +1,7 @@
 //! Reads the command line. `help::OPTIONS` says which command accepts which option
 
 use crate::command::{Build, Check, Command, Docs, Run, Show};
+use crate::sql_files::no_link;
 use crate::{help, project};
 use sqpt_core::NAME;
 use sqpt_core::dialect::{self, Dialect};
@@ -119,11 +120,11 @@ fn command(name: &str, mut args: impl Iterator<Item = OsString>) -> Result<Reque
     let out = |default: &str| output_directory(extra.out, project.as_deref(), default);
     let command: Box<dyn Command> = match name {
         "build" => Box::new(Build {
-            out: out(&format!("{NAME}-out")),
+            out: out(&format!("{NAME}-out"))?,
             combine,
         }),
         "docs" => Box::new(Docs {
-            out: out(&format!("{NAME}-out/docs")),
+            out: out(&format!("{NAME}-out/docs"))?,
             title: extra
                 .title
                 .or_else(|| directory_name(project.as_deref()?))
@@ -182,12 +183,18 @@ fn find_project(paths: &mut Vec<PathBuf>) -> Result<Option<PathBuf>, String> {
     Ok(None)
 }
 
-fn output_directory(out: Option<OsString>, project: Option<&Path>, default: &str) -> PathBuf {
-    match (out, project) {
-        (Some(o), _) => o.into(),
-        (None, Some(root)) if root != Path::new(".") => root.join(default),
-        _ => default.into(),
+fn output_directory(out: Option<OsString>, project: Option<&Path>, default: &str) -> Result<PathBuf, String> {
+    if let Some(o) = out {
+        return Ok(o.into());
     }
+    let root = project.filter(|r| *r != Path::new(".")).unwrap_or(Path::new(""));
+    let mut dir = root.to_path_buf();
+    // A link that the user did not name could come with the project
+    for part in Path::new(default) {
+        dir.push(part);
+        no_link(&dir).map_err(|e| format!("{e}, or give the directory with --out"))?;
+    }
+    Ok(dir)
 }
 
 fn directory_name(project: &Path) -> Option<String> {

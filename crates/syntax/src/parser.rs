@@ -72,6 +72,7 @@ pub fn parse(file: usize, src: &str) -> Result<Vec<Item>> {
         toks,
         pos: 0,
         depth: 0,
+        links: 0,
     };
     let mut items = vec![];
     while p.peek().tok != Tok::Eof {
@@ -85,6 +86,8 @@ struct Parser<'a> {
     toks: Vec<Token>,
     pos: usize,
     depth: usize,
+    /// The operators so far in the outermost expression. Each can make it one level deeper
+    links: usize,
 }
 
 /// SQL that is not supported: what is wrong, and what to write instead
@@ -989,6 +992,38 @@ mod tests {
     fn err(q: &str) -> String {
         let src = format!("model m grain id as {q};");
         parse(0, &src).expect_err(q).message
+    }
+
+    /// Long chains would use up the stack, also in the steps after the parser
+    #[test]
+    fn limits_long_expressions() {
+        // Tests have a smaller stack than the command
+        let thread = std::thread::Builder::new().stack_size(64 << 20).spawn(long_expressions);
+        thread.unwrap().join().unwrap();
+    }
+
+    fn long_expressions() {
+        let deep = "this expression is nested too deeply";
+        let long = "this expression is too long";
+        for (before, repeated, after, want) in [
+            ("", "(", "k = 1", deep),
+            ("", "not ", "k = 1", deep),
+            ("", "- ", "k = 1", deep),
+            ("", "k = 1 or ", "k = 1", long),
+            ("", "k = 1 and ", "k = 1", long),
+            ("", "k + ", "k = 1", long),
+            ("", "k * ", "k = 1", long),
+            ("", "k % ", "k = 1", long),
+            ("", "s || ", "s = 'a'", long),
+            ("t", " at time zone 'UTC'", " = t", long),
+        ] {
+            let q = format!("select id from a where {before}{}{after}", repeated.repeat(30_000));
+            assert_eq!(err(&q), want, "{repeated}");
+        }
+        // Each expression and each branch of a `case` has its own limit
+        let when = vec!["when k + 1 = 2 or not k = 3 then 1"; 400].join(" ");
+        let items = vec![format!("case {when} end as x"); 3].join(", ");
+        assert!(parse(0, &format!("model m grain id as select id, {items} from a;")).is_ok());
     }
 
     #[test]

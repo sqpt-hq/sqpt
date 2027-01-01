@@ -137,3 +137,15 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -yq xvfb "$RUNNER_TEMP/code.deb"
       - run: xvfb-run -a npm --prefix editors/vscode test
+
+  # Windows looks for commands in other places
+  windows:
+    name: VS Code extension on Windows
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+      - run: node editors/vscode/test/server.js

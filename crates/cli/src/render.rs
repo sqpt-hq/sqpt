@@ -2,6 +2,15 @@
 
 use sqpt_syntax::{Diagnostic, SourceFile, Span};
 
+/// Replaces the characters that could change the terminal or the order of the text, such as the start of an escape sequence
+pub fn plain(s: &str) -> String {
+    let hidden = |c: char| {
+        // The others change the direction of the text after them
+        (c.is_control() && !matches!(c, '\n' | '\t')) || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    };
+    s.chars().map(|c| if hidden(c) { '\u{fffd}' } else { c }).collect()
+}
+
 /// The width in a terminal. Full-width characters take 2 columns
 pub fn width(s: &str) -> usize {
     s.chars()
