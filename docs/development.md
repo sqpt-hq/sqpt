@@ -11,6 +11,7 @@ For people who change sqpt itself. [Architecture](architecture.md) explains how 
 | `crates/cli` | `init` / `check` / `build` / `docs` / `run` / `show` / `lsp` and error messages |
 | `crates/testing` | Random tests and fault tests |
 | `editors/vscode` | VS Code extension |
+| `assets` | The icon. `icon.svg` is the original of the two PNG files: `assets/avatar.png` for GitHub, and `editors/vscode/icon.png` |
 | `install.sh` | Installs a released `sqpt` on macOS and Linux |
 
 ## Testing

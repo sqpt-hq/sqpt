@@ -1,3 +1,5 @@
+<img src="assets/icon.svg" alt="" width="72">
+
 # sqpt (SQL Proof Tool)
 
 **Your SQL runs. But does it mean what you think?**

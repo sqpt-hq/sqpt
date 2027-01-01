@@ -5,6 +5,7 @@
   "version": "0.1.0-alpha.1",
   "publisher": "sqpt",
   "private": true,
+  "icon": "icon.png",
   "license": "Apache-2.0",
   "engines": { "vscode": "^1.90.0" },
   "categories": ["Programming Languages", "Linters"],
