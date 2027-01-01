@@ -756,7 +756,7 @@ Two things to keep in mind:
 | `timestamp` | What a clock shows, without saying where | `timestamp '2026-01-05 09:00:00'` |
 | `date` | A date | `date '2026-01-05'` |
 
-These are the types of the same name in DuckDB and PostgreSQL. BigQuery and Snowflake are [not supported yet](https://github.com/okoshi-f/sqpt/issues/32) for the two timestamps.
+These are the types of the same name in DuckDB and PostgreSQL. BigQuery and Snowflake are [not supported yet](https://github.com/sqpt-hq/sqpt/issues/32) for the two timestamps.
 
 An order at 20:00 on January 1 in UTC is an order on January 2 in Tokyo. If you convert a `timestamptz` to a date directly, databases use the time zone of the connection, so daily sales would depend on who runs the query. sqpt therefore requires the time zone. A function keeps the rule of your business in one place:
 

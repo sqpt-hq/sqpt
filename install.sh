@@ -1,7 +1,7 @@
 #!/bin/sh
 # Installs the sqpt command from a GitHub release (macOS and Linux).
 #
-#   SQPT_VERSION      version to install, such as 0.1.0 (default: the latest release)
+#   SQPT_VERSION      version to install, such as 0.1.0-alpha.1 (default: the latest release)
 #   SQPT_INSTALL_DIR  where to put the command (default: ~/.local/bin)
 #   SQPT_BASE_URL     where to download from (used by the tests)
 set -eu
@@ -25,7 +25,7 @@ main() {
   esac
   file="sqpt-$arch-$os.tar.gz"
   dir=${SQPT_INSTALL_DIR:-$HOME/.local/bin}
-  releases=https://github.com/okoshi-f/sqpt/releases
+  releases=https://github.com/sqpt-hq/sqpt/releases
   if [ -n "${SQPT_BASE_URL:-}" ]; then
     url=$SQPT_BASE_URL
   elif [ -n "${SQPT_VERSION:-}" ]; then

@@ -8,6 +8,8 @@ Write down what must be true, and sqpt proves it before the query touches your d
 
 sqpt is a tool for the transform step: it turns the tables already in your analytical database into the tables you report from. It does not load data into the database.
 
+sqpt is an alpha version: the syntax and the commands may still change.
+
 - **Prove**: sqpt checks the contracts without reading any data. If one cannot be proven, you get an error with the reason, and no SQL
 - **Run**: it checks that the real data matches your assumptions, and then creates the views and tables on DuckDB or PostgreSQL
 - **Explain**: it writes a website that shows what is known about each table and column, and where each value comes from
