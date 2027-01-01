@@ -123,7 +123,7 @@ impl Builder<'_> {
                 ty: *ty,
             });
         }
-        if BUILT_IN.contains(&f.name.name.as_str()) || f.name.name == "row_number" {
+        if BUILT_IN.contains(&f.name.name.as_str()) || WINDOWS.contains(&f.name.name.as_str()) {
             return Err(Some(Diagnostic::new(
                 f.name.span,
                 format!("`{}` is the name of a built-in function", f.name.name),
@@ -153,6 +153,7 @@ impl Builder<'_> {
             args: None,
             merged: vec![],
             unnamed: None,
+            windows: false,
         };
         let (body, ty) = scope.typed(&f.body)?;
         check_size(&body, f.body.span)?;

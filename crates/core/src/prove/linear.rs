@@ -217,7 +217,18 @@ impl<'a> Prover<'a> {
     fn comparisons(&self, sum: &Linear) -> Vec<Known> {
         let mut out: Vec<Known> = vec![];
         let set: Vec<&Expr> = sum.atoms.iter().map(|(e, _)| e).collect();
-        for (op, a, b, deps) in self.said(&set) {
+        let mut said = self.said(&set);
+        for e in &set {
+            let Some((x, more, deps)) = self.beyond_current(e) else { continue };
+            // Where the value of the current row is NULL, nothing is known
+            let known = match self.non_null(x) {
+                Some(d) => d,
+                None if set.iter().any(|y| strict(y).contains(x)) => Deps::new(),
+                None => continue,
+            };
+            said.push((if more { BinOp::Ge } else { BinOp::Le }, e, x, &deps | &known));
+        }
+        for (op, a, b, deps) in said {
             // Already in the ranges
             if matches!((a, b), (Expr::Col(..) | Expr::Agg(..), Expr::Num { .. })) {
                 continue;
@@ -294,6 +305,9 @@ impl<'a> Prover<'a> {
     /// Subtracts sums that are known to be at least 0, until the rest is at least 0 by its range
     fn combine(&self, sum: &Linear, strict: bool, known: &[Known], steps: usize, tries: &mut usize) -> Option<Deps> {
         *tries = tries.checked_sub(1)?;
+        if !self.work.step() {
+            return None;
+        }
         if steps == 0 {
             return self.enough(sum, strict);
         }
@@ -394,7 +408,7 @@ impl<'a> Prover<'a> {
             match self.enter(&case) {
                 Err(d) => deps.extend(d),
                 Ok(p) => {
-                    let put = |e: &Expr| e.replace(&|x| (*x == branch).then(|| case.result.clone()));
+                    let put = |e: &Expr| e.replace_here(&|x| (*x == branch).then(|| case.result.clone()));
                     let terms: Terms = terms.iter().map(|(n, e)| (*n, put(e))).collect();
                     deps.extend(p.each_case(&terms, strict, budget)?);
                 }
@@ -407,7 +421,7 @@ impl<'a> Prover<'a> {
     fn innermost(&self, e: &Expr) -> Option<Expr> {
         let itself = || (self.ty(e) != Some(Type::Float)).then(|| e.clone());
         match e {
-            Expr::Agg(..) | Expr::RowNumber { .. } => None,
+            Expr::Agg(..) | Expr::Window(_) => None,
             Expr::Case(whens, _) => whens.iter().find_map(|(c, _)| self.innermost(c)).or_else(itself),
             Expr::Coalesce(l) => l.iter().find_map(|x| self.innermost(x)).or_else(itself),
             e => e.children().into_iter().find_map(|x| self.innermost(x)),

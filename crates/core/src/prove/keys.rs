@@ -24,7 +24,7 @@ pub(super) struct Fd {
 
 /// Whether it has the same value in every row
 fn is_fixed(e: &Expr) -> bool {
-    e.is_const() || e.has_today() && e.columns().is_empty() && !e.has_agg()
+    e.is_const() || e.has_today() && e.columns().is_empty() && !e.has_agg() && e.windows().is_empty()
 }
 
 /// The two sides, if this says that they are the same: `a = b`, or `a is not distinct from b`. In the second, both can be NULL, which counts
@@ -166,7 +166,7 @@ impl Prover<'_> {
             let cols = e.columns();
             let float = |(t, c): &(usize, usize)| self.p.rels[self.q.tables[*t].rel].cols[*c].ty == Type::Float;
             // Floating-point values that count as equal do not always give the same result (0 and -0)
-            let counted = matches!(e, Expr::RowNumber { .. }) && self.fault != Fault::RowNumberIgnoresTies;
+            let counted = !e.windows().is_empty() && self.fault != Fault::RowNumberIgnoresTies;
             if !e.has_agg() && !counted && (matches!(e, Expr::Col(..)) || !cols.iter().any(float)) {
                 fd(cols.into_iter().map(|(t, c)| Attr::Col(t, c)).collect(), to, Deps::new());
             }
@@ -293,6 +293,11 @@ impl Prover<'_> {
                 _ => continue,
             };
             out.push(format!("`{}` is the same for everything in one {unit}", self.p.show(q, e)));
+        }
+        if let Some(Expr::Window(w)) = q.kept_number().map(|(e, _)| e)
+            && matches!(w.func, WindowFunc::Rank { .. })
+        {
+            out.push("rows with the same order have the same rank, so QUALIFY can keep several. To keep one, use `row_number()`".into());
         }
         if q.distinct {
             out.push("there is a DISTINCT, but the grain does not determine the other output columns".into());

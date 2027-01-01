@@ -19,6 +19,7 @@ A `.sqpt` file is SQL with a few additions. This page describes the additions. T
 | [`description`](#description) | Explain a table or column to people. Shown by [`sqpt docs`](documentation.md) |
 | [`cast`, `try_cast`](#converting-types-cast) | Convert a type, with proof that no value is lost |
 | [`qualify`](#keeping-only-the-latest-row) | Keep one row per key, such as the latest order |
+| [`sum() over`, `lag`, `rank`](#using-values-of-other-rows-over) | Running totals, shares, and the previous row |
 | [`exists`, `in (select ...)`](#keeping-rows-with-a-match-exists-in) | Keep rows with or without a match in another table |
 | [`at time zone`, `today`, `start_of_day`, `date_trunc`](#dates-and-times) | Say which time zone decides the date, select days, and group by month or week |
 
@@ -831,14 +832,52 @@ from orders
 qualify row_number() over (partition by customer_id order by order_id desc) = 1;
 ```
 
-- `qualify` can only compare one `row_number()` with a whole number. It can also use the name of a column, as in `row_number() over (...) as n` and `qualify n = 1`
+- `qualify` can only compare one `row_number()`, `rank()` or `dense_rank()` with a whole number. It can also use the name of a column, as in `row_number() over (...) as n` and `qualify n = 1`
+- `rank()` gives the same number to rows with the same order, so `rank() over (...) = 1` can keep several rows per customer
 - PostgreSQL has no `qualify`. There, the output uses a SELECT inside a SELECT, which means the same
 - You can also number the rows in a `with`, and write `where n = 1` in the next SELECT
-- `row_number()` cannot be used in any other place, or in a SELECT with aggregates
 - sqpt warns you if the order may have ties, because it is then undefined which row is kept and the result can change between runs. The exit code does not change
 - NULLs come last, even with `desc`. Write `nulls first` to put them first. The output SQL always states the position, so that dialects do not differ
 
 Example: `sqpt check examples/latest`
+
+### Using values of other rows (`over`)
+
+A function with `over` calculates a value from several rows without grouping them, so the grain stays the same.
+
+```sql
+model order_history
+grain order_id
+ensures total_so_far >= amount
+ensures share is null or share between 0 and 1
+ensures previous_amount is null or previous_amount >= 0
+as
+select
+  order_id,
+  amount,
+  sum(amount) over (partition by customer_id order by order_id) as total_so_far,
+  amount / nullif(sum(amount) over (partition by customer_id), 0) as share,
+  lag(amount) over (partition by customer_id order by order_id) as previous_amount,
+  avg(amount) over (order by order_id rows between 6 preceding and current row) as average_of_7,
+  rank() over (order by amount desc) as place
+from orders;
+```
+
+| Function | Result |
+|---|---|
+| `sum`, `count`, `min`, `max`, `avg` | Over the whole group. With `order by`, up to the current row |
+| The same with `rows between ... and ...` | Over some rows before or after the current one, such as `6 preceding`, `current row`, `1 following` or `unbounded preceding` |
+| `lag(x)`, `lead(x)` | The value in the previous or next row. `lag(x, 2)` goes back 2 rows, and `lag(x, 1, 0)` gives 0 if there is no such row |
+| `row_number()` | 1, 2, 3 and so on |
+| `rank()`, `dense_rank()` | The same number for rows with the same order. After two rows with 1, `rank` continues with 3 and `dense_rank` with 2 |
+
+- They can be part of a calculation, but only in the columns of a SELECT. To filter by the result, calculate it in a `with` first, or use [`qualify`](#keeping-only-the-latest-row)
+- They cannot be in the same SELECT as `group by` or an aggregate without `over`. Aggregate in a `with` first
+- `where` removes rows before they are calculated, and `qualify` after that
+- `lag` and `lead` are NULL in the first or last row. A contract has to allow that, or you can give a value for that case
+- `rows between 6 preceding and current row` counts rows, not days. If a day has no row, or several, it is not the last 7 days
+- In a running total such as `sum(amount) over (order by ordered_on)`, rows with the same date all get the total that includes that whole date
+- As with `row_number()`, sqpt warns you if the order may have ties, for `lag`, `lead` and `rows between`. The other results do not depend on the order of such rows
 
 ### Keeping rows with a match (`exists`, `in`)
 
@@ -910,9 +949,10 @@ Example: `sqpt check examples/union`
 | `natural join`, joining with a comma | `join ... on`, or `join ... using` |
 | `group by 1`, `group by all` | The column names |
 | `order by`, `limit` in a query | Nothing. The rows of a model have no order |
-| Window functions other than `row_number()` | For the latest row, [`row_number()`](#keeping-only-the-latest-row) |
+| `first_value`, `last_value` | For the latest row, [`qualify`](#keeping-only-the-latest-row) |
+| `ntile`, `range between`, a named `window` | `rows between`, or no direct replacement |
 | `distinct on` | [`row_number()`](#keeping-only-the-latest-row) |
 | `concat(a, b)` | `a \|\| b` |
 | `intersect`, `except`, `with recursive` | No direct replacement |
 
-The available functions are `sum`, `count`, `min`, `max`, `avg`, `coalesce`, `cast`, `try_cast`, `date_trunc`, `today`, `start_of_day`, `row_number`, those in [Functions and operators](#functions-and-operators), and your own.
+The available functions are `sum`, `count`, `min`, `max`, `avg`, `coalesce`, `cast`, `try_cast`, `date_trunc`, `today`, `start_of_day`, those with [`over`](#using-values-of-other-rows-over), those in [Functions and operators](#functions-and-operators), and your own.

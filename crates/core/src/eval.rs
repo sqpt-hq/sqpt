@@ -2,7 +2,7 @@
 //! The random tests check that its results match DuckDB.
 
 use crate::ir::*;
-use sqpt_syntax::ast::{AggFunc, BinOp, JoinKind, Type};
+use sqpt_syntax::ast::{AggFunc, BinOp, Frame, JoinKind, Type};
 use sqpt_syntax::time::{DAY, add_months, date_of, format_timestamp, from_local_time, in_range, local_time, start_of_date, truncate};
 use sqpt_syntax::{Dec, Round, valid_date};
 use std::cmp::Ordering;
@@ -102,13 +102,14 @@ pub const NOW: i64 = 1_709_236_800_000_000;
 
 /// The value of an expression without columns
 pub fn fixed_value(e: &Expr) -> Option<Value> {
-    if !e.columns().is_empty() || e.has_agg() {
+    if !e.columns().is_empty() || e.has_agg() || !e.windows().is_empty() {
         return None;
     }
     let env = Env {
         rounding: None,
         row: &[],
         group: None,
+        windows: None,
     };
     eval(e, &env).ok()
 }
@@ -358,11 +359,16 @@ fn call(f: &Func, v: Vec<Value>) -> R<Value> {
 /// The scale and the mode for rounding products. None means exact
 pub type Rounding = Option<(u32, Round)>;
 
+/// A window function and its result for each row
+type Calculated<'a> = (&'a Window, Vec<Value>);
+
 /// Where to evaluate. With `group`, aggregates are calculated over those rows
 struct Env<'a> {
     rounding: Rounding,
     row: &'a [&'a Row],
     group: Option<&'a [Vec<&'a Row>]>,
+    /// The results of the window functions, and the position of the current row in them
+    windows: Option<(&'a [Calculated<'a>], usize)>,
 }
 
 fn eval(e: &Expr, env: &Env) -> R<Value> {
@@ -455,7 +461,11 @@ fn eval(e: &Expr, env: &Env) -> R<Value> {
             els.as_ref().map_or(Ok(Value::Null), |x| ev(x))?
         }
         Expr::Func(f, l) => call(f, l.iter().map(ev).collect::<R<_>>()?)?,
-        Expr::RowNumber { .. } => unreachable!("only at the top of an output column, which `run` calculates"),
+        Expr::Window(w) => {
+            let (found, i) = env.windows.expect("window functions appear only in output columns");
+            let (_, values) = found.iter().find(|(x, _)| *x == &**w).expect("calculated before");
+            values[i].clone()
+        }
         Expr::Agg(f, distinct, arg) => {
             let rows = env.group.expect("aggregates appear only in aggregate queries");
             let Some(arg) = arg else {
@@ -469,6 +479,7 @@ fn eval(e: &Expr, env: &Env) -> R<Value> {
                         rounding: env.rounding,
                         row: r,
                         group: None,
+                        windows: None,
                     },
                 )?;
                 if v != Value::Null {
@@ -510,37 +521,74 @@ fn eval(e: &Expr, env: &Env) -> R<Value> {
     })
 }
 
-/// The number of each row. In a tie, the earlier row comes first
-fn row_numbers(partition: &[Expr], order: &[Order], rows: &[Vec<&Row>], rounding: Rounding) -> R<Vec<i64>> {
+/// The result of a window function for each row. In a tie, the earlier row comes first
+fn window(w: &Window, rows: &[Vec<&Row>], rounding: Rounding) -> R<Vec<Value>> {
+    let env = |row| Env {
+        rounding,
+        row,
+        group: None,
+        windows: None,
+    };
     let mut groups: HashMap<Row, Vec<(Row, usize)>> = HashMap::new();
     for (i, row) in rows.iter().enumerate() {
-        let env = Env {
-            rounding,
-            row,
-            group: None,
-        };
-        let part = partition.iter().map(|e| eval(e, &env)).collect::<R<Row>>()?;
-        let keys = order.iter().map(|o| eval(&o.expr, &env)).collect::<R<Row>>()?;
+        let env = env(row);
+        let part = w.partition.iter().map(|e| eval(e, &env)).collect::<R<Row>>()?;
+        let keys = w.order.iter().map(|o| eval(&o.expr, &env)).collect::<R<Row>>()?;
         groups.entry(part).or_default().push((keys, i));
     }
-    let mut out = vec![0; rows.len()];
-    for mut g in groups.into_values() {
-        g.sort_by(|(a, _), (b, _)| {
-            let each = order.iter().zip(a.iter().zip(b)).map(|(o, (a, b))| match (a, b) {
-                (Value::Null, Value::Null) => Ordering::Equal,
-                (Value::Null, _) if o.nulls_first => Ordering::Less,
-                (Value::Null, _) => Ordering::Greater,
-                (_, Value::Null) if o.nulls_first => Ordering::Greater,
-                (_, Value::Null) => Ordering::Less,
-                _ => {
-                    let c = compare(a, b).unwrap_or(Ordering::Equal);
-                    if o.desc { c.reverse() } else { c }
-                }
-            });
-            each.fold(Ordering::Equal, Ordering::then)
+    let order = |a: &Row, b: &Row| {
+        let each = w.order.iter().zip(a.iter().zip(b)).map(|(o, (a, b))| match (a, b) {
+            (Value::Null, Value::Null) => Ordering::Equal,
+            (Value::Null, _) if o.nulls_first => Ordering::Less,
+            (Value::Null, _) => Ordering::Greater,
+            (_, Value::Null) if o.nulls_first => Ordering::Greater,
+            (_, Value::Null) => Ordering::Less,
+            _ => {
+                let c = compare(a, b).unwrap_or(Ordering::Equal);
+                if o.desc { c.reverse() } else { c }
+            }
         });
-        for (n, (_, i)) in g.iter().enumerate() {
-            out[*i] = n as i64 + 1;
+        each.fold(Ordering::Equal, Ordering::then)
+    };
+    let mut out = vec![Value::Null; rows.len()];
+    for mut g in groups.into_values() {
+        g.sort_by(|(a, _), (b, _)| order(a, b));
+        let end = g.len() as i64;
+        // The position of the first row with the same order, and how many different ones there are so far
+        let (mut first, mut different) = (0, 0);
+        for n in 0..g.len() {
+            if n == 0 || order(&g[n - 1].0, &g[n].0) != Ordering::Equal {
+                (first, different) = (n, different + 1);
+            }
+            let row = g[n].1;
+            let here = n as i64;
+            out[row] = match &w.func {
+                WindowFunc::RowNumber => Value::Num(Dec::int(here + 1)),
+                WindowFunc::Rank { dense: true } => Value::Num(Dec::int(different)),
+                WindowFunc::Rank { dense: false } => Value::Num(Dec::int(first as i64 + 1)),
+                WindowFunc::Shift { x, by, default } => match usize::try_from(here + by).ok().and_then(|n| g.get(n)) {
+                    Some((_, other)) => eval(x, &env(&rows[*other]))?,
+                    None => default.as_ref().map_or(Ok(Value::Null), |d| eval(d, &env(&rows[row])))?,
+                },
+                WindowFunc::Agg(f, x) => {
+                    let (from, to) = match w.frame {
+                        Some(Frame { from, to }) => (from.map_or(0, |n| here + n), to.map_or(end, |n| here + n + 1)),
+                        // Up to the last row with the same order
+                        None => (
+                            0,
+                            n as i64 + g[n..].iter().take_while(|o| order(&o.0, &g[n].0) == Ordering::Equal).count() as i64,
+                        ),
+                    };
+                    let (from, to) = (from.clamp(0, end), to.clamp(0, end));
+                    let used = &g[from as usize..to.max(from) as usize];
+                    let used: Vec<Vec<&Row>> = used.iter().map(|(_, i)| rows[*i].clone()).collect();
+                    let group = Env {
+                        group: Some(&used),
+                        ..env(&[])
+                    };
+                    eval(&Expr::Agg(*f, false, x.clone().map(Box::new)), &group)?
+                }
+            };
         }
     }
     Ok(out)
@@ -555,6 +603,7 @@ fn has_match(t: &Table, l: &[&Row], right: &[Row], rounding: Rounding) -> R<bool
             rounding,
             row: &row,
             group: None,
+            windows: None,
         };
         let is_true = |e: &Option<Expr>| e.as_ref().map_or(Ok(true), |e| Ok(as_bool(eval(e, &env)?) == Some(true)));
         let found = match &t.not_in {
@@ -602,6 +651,7 @@ fn run(p: &Program, db: &Db, q: &Query, rounding: Rounding) -> R<Vec<Row>> {
                                 rounding,
                                 row: &row,
                                 group: None,
+                                windows: None,
                             },
                         )?) == Some(true)
                     }
@@ -631,6 +681,7 @@ fn run(p: &Program, db: &Db, q: &Query, rounding: Rounding) -> R<Vec<Row>> {
                     rounding,
                     row: &r,
                     group: None,
+                    windows: None,
                 },
             )?) == Some(true)
             {
@@ -657,6 +708,7 @@ fn run(p: &Program, db: &Db, q: &Query, rounding: Rounding) -> R<Vec<Row>> {
                                 rounding,
                                 row: &r,
                                 group: None,
+                                windows: None,
                             },
                         )
                     })
@@ -673,6 +725,7 @@ fn run(p: &Program, db: &Db, q: &Query, rounding: Rounding) -> R<Vec<Row>> {
                 rounding,
                 row: g.first().map_or(&[], |r| &r[..]),
                 group: Some(g),
+                windows: None,
             };
             if let Some(h) = &q.having
                 && as_bool(eval(h, &env)?) != Some(true)
@@ -682,44 +735,25 @@ fn run(p: &Program, db: &Db, q: &Query, rounding: Rounding) -> R<Vec<Row>> {
             out.push(q.items.iter().map(|e| eval(e, &env)).collect::<R<Row>>()?);
         }
     } else {
-        let numbers = q
-            .items
-            .iter()
-            .map(|e| match e {
-                Expr::RowNumber { partition, order } => row_numbers(partition, order, &rows, rounding),
-                _ => Ok(vec![]),
-            })
-            .collect::<R<Vec<_>>>()?;
-        let kept = match &q.qualify {
-            Some(Expr::Bin(op, number, n)) => {
-                let Expr::RowNumber { partition, order } = &**number else {
-                    unreachable!("checked when resolving")
-                };
-                let n = eval(
-                    n,
-                    &Env {
-                        rounding,
-                        row: &[],
-                        group: None,
-                    },
-                )?;
-                let all = row_numbers(partition, order, &rows, rounding)?;
-                let keep = |x: &i64| cmp_op(*op, &Value::Num(Dec::int(*x)), &n) == Some(true);
-                Some(all.iter().map(keep).collect::<Vec<_>>())
+        let mut windows: Vec<Calculated> = vec![];
+        for w in q.items.iter().chain(&q.qualify).flat_map(Expr::windows) {
+            if !windows.iter().any(|(x, _)| *x == w) {
+                windows.push((w, window(w, &rows, rounding)?));
             }
-            _ => None,
-        };
-        for (i, r) in rows.iter().enumerate().filter(|(i, _)| kept.as_ref().is_none_or(|k| k[*i])) {
+        }
+        for (i, r) in rows.iter().enumerate() {
             let env = Env {
                 rounding,
                 row: r,
                 group: None,
+                windows: Some((&windows, i)),
             };
-            let item = |(e, n): (&Expr, &Vec<i64>)| match e {
-                Expr::RowNumber { .. } => Ok(Value::Num(Dec::int(n[i]))),
-                _ => eval(e, &env),
-            };
-            out.push(q.items.iter().zip(&numbers).map(item).collect::<R<Row>>()?);
+            if let Some(e) = &q.qualify
+                && as_bool(eval(e, &env)?) != Some(true)
+            {
+                continue;
+            }
+            out.push(q.items.iter().map(|e| eval(e, &env)).collect::<R<Row>>()?);
         }
     }
     if q.distinct {
@@ -773,6 +807,7 @@ pub fn check_holds(db: &Db, r: RelId, check: &Expr) -> R<bool> {
                 rounding: None,
                 row: &[row],
                 group: None,
+                windows: None,
             },
         )?) == Some(false)
         {
@@ -792,6 +827,7 @@ pub fn constant_truth(e: &Expr) -> Option<Option<bool>> {
         rounding: None,
         row: &[],
         group: None,
+        windows: None,
     };
     eval(e, &env).ok().map(as_bool)
 }
@@ -805,6 +841,7 @@ pub fn compare_constants(op: BinOp, a: &Expr, b: &Expr) -> Option<bool> {
         rounding: None,
         row: &[],
         group: None,
+        windows: None,
     };
     cmp_op(op, &eval(a, &env).ok()?, &eval(b, &env).ok()?)
 }
@@ -829,6 +866,7 @@ pub fn holds(p: &Program, db: &Db, r: RelId, kind: &ClaimKind) -> R<bool> {
                     rounding: None,
                     row: &[row],
                     group: None,
+                    windows: None,
                 };
                 if cond.as_ref().map_or(Ok(Some(true)), |c| eval(c, &env).map(as_bool))? == Some(true) {
                     *count.entry(row.clone()).or_default() -= 1;
@@ -855,6 +893,7 @@ pub fn holds(p: &Program, db: &Db, r: RelId, kind: &ClaimKind) -> R<bool> {
                             rounding: None,
                             row: &[r],
                             group: None,
+                            windows: None,
                         },
                     )?) == Some(true))
                 };

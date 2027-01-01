@@ -227,6 +227,43 @@ pub struct OrderKey {
     pub nulls_first: bool,
 }
 
+/// The rows that an aggregate with `over` uses: from `from` to `to`, as positions relative to the current row. None has no limit.
+/// So the last 7 rows are from -6 to 0
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Frame {
+    pub from: Option<i64>,
+    pub to: Option<i64>,
+}
+
+#[derive(Debug, Clone)]
+pub enum WindowFunc {
+    RowNumber,
+    /// `dense` has no gaps after rows with the same rank
+    Rank {
+        dense: bool,
+    },
+    Agg {
+        func: AggFunc,
+        arg: Option<Expr>,
+        filter: Option<Expr>,
+    },
+    /// The value in the row that is `by` rows later: negative for `lag`, positive for `lead`
+    Shift {
+        expr: Expr,
+        by: i64,
+        default: Option<Expr>,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct Window {
+    pub func: WindowFunc,
+    pub partition: Vec<Expr>,
+    pub order: Vec<OrderKey>,
+    /// None is the whole group without an order, and otherwise all rows up to the current one and those with the same order
+    pub frame: Option<Frame>,
+}
+
 #[derive(Debug, Clone)]
 pub struct Expr {
     pub kind: ExprKind,
@@ -327,11 +364,8 @@ pub enum ExprKind {
     TimestampTz(i64),
     Bool(bool),
     Null,
-    /// `row_number() over (partition by ... order by ...)`
-    RowNumber {
-        partition: Vec<Expr>,
-        order: Vec<OrderKey>,
-    },
+    /// A function with `over (partition by ... order by ...)`
+    Window(Box<Window>),
     /// A call of a user-defined function, or of a built-in one that has no form of its own.
     /// The operators `||` and `%` are calls with that name
     Call {
@@ -455,7 +489,15 @@ impl Expr {
             ExprKind::Case { whens, else_ } => whens.iter().flat_map(|(a, b)| [a, b]).chain(else_.as_deref()).collect(),
             ExprKind::Agg { arg, filter, .. } => arg.as_deref().into_iter().chain(filter.as_deref()).collect(),
             ExprKind::Distinct { a, b, .. } => vec![a, b],
-            ExprKind::RowNumber { partition, order } => partition.iter().chain(order.iter().map(|o| &o.expr)).collect(),
+            ExprKind::Window(w) => {
+                let (a, b) = match &w.func {
+                    WindowFunc::RowNumber | WindowFunc::Rank { .. } => (None, None),
+                    WindowFunc::Agg { arg, filter, .. } => (arg.as_ref(), filter.as_ref()),
+                    WindowFunc::Shift { expr, default, .. } => (Some(expr), default.as_ref()),
+                };
+                let keys = w.partition.iter().chain(w.order.iter().map(|o| &o.expr));
+                a.into_iter().chain(b).chain(keys).collect()
+            }
         }
     }
 }

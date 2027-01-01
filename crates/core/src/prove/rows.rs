@@ -137,10 +137,16 @@ pub(super) fn cases(branch: &Expr) -> Vec<Case> {
 }
 
 impl<'a> Prover<'a> {
-    /// Every assumption goes through this, before the facts that follow from it are stored
-    fn learn(&mut self, e: Expr, is_true: bool, deps: &Deps) {
+    /// Every assumption goes through this, before the facts that follow from it are stored. Returns false if it is not new.
+    /// Without this check, the list would grow each time that the upstream contracts are applied again
+    fn learn(&mut self, e: Expr, is_true: bool, deps: &Deps) -> bool {
+        let known = |(x, is, d): &(Expr, bool, Deps)| *is == is_true && d.is_subset(deps) && *x == e;
+        if self.truths.iter().any(known) {
+            return false;
+        }
         self.found = Found::default();
         self.truths.push((e, is_true, deps.clone()));
+        true
     }
 
     /// `truth`, while `choosing`
@@ -181,7 +187,9 @@ impl<'a> Prover<'a> {
             Expr::Not(x) => return self.assume_false(x, deps),
             _ => {}
         }
-        self.learn(e.clone(), true, deps);
+        if !self.learn(e.clone(), true, deps) {
+            return;
+        }
         for x in non_null_if_true(e) {
             self.know_not_null(x, deps);
         }
@@ -426,6 +434,9 @@ impl<'a> Prover<'a> {
     }
 
     fn find_truth(&self, e: &Expr) -> Truth {
+        if !self.work.step() {
+            return Truth::unknown();
+        }
         let any = |op: BinOp, x: &Expr, l: &[Expr]| {
             l.iter()
                 .map(|i| self.truth(&compare(op, x, i)).not())
@@ -535,7 +546,7 @@ impl<'a> Prover<'a> {
             return None;
         }
         match e {
-            Expr::Agg(..) | Expr::RowNumber { .. } => None,
+            Expr::Agg(..) | Expr::Window(_) => None,
             // If a branch of a floating-point expression is decimal, replacing the expression with it would change the comparison (no rounding)
             Expr::Case(..) | Expr::Coalesce(_) if self.ty(e) != Some(Type::Float) => Some(e.clone()),
             e => e.children().into_iter().find_map(|c| self.branching(c)),
@@ -628,7 +639,7 @@ impl<'a> Prover<'a> {
                     }
                 },
             };
-            let put = |e: &Expr| e.replace(&|x| (*x == branch).then(|| result.clone()));
+            let put = |e: &Expr| e.replace_here(&|x| (*x == branch).then(|| result.clone()));
             // Do not repeat the explanation when several case expressions have the same condition
             let repeated = path.contains(&label);
             if !repeated {

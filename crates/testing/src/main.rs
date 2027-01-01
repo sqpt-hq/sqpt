@@ -309,7 +309,7 @@ fn check_stable(p: &Program, db: &Db, proof: &Proof) -> Result<u64, RelId> {
         .rels
         .iter()
         .filter_map(Rel::query)
-        .any(|q| q.qualify.is_some() || q.items.iter().any(|e| matches!(e, Expr::RowNumber { .. })))
+        .any(|q| q.items.iter().chain(&q.qualify).any(|e| !e.windows().is_empty()))
     {
         return Ok(0);
     }
@@ -455,7 +455,7 @@ fn random(count: u64, seed: u64) -> bool {
             bad_casts.fetch_add(proof.casts.len() as u64, Relaxed);
             safe_casts.fetch_add(poisoned.len() as u64, Relaxed);
             let numbers = p.rels.iter().filter_map(Rel::query).flat_map(|q| &q.items);
-            let numbers = numbers.filter(|e| matches!(e, Expr::RowNumber { .. })).count();
+            let numbers = numbers.flat_map(Expr::windows).filter(|w| w.needs_order()).count();
             tied.fetch_add(proof.ties.len() as u64, Relaxed);
             let ties = proof.ties.iter().filter(|t| t.column.is_some()).count();
             unique.fetch_add((numbers - ties) as u64, Relaxed);
@@ -582,7 +582,7 @@ fn random(count: u64, seed: u64) -> bool {
         leaked.into_inner()
     );
     println!(
-        "row_number(): {} reported without ties, {} warned about, {} tables recalculated with another row order",
+        "functions with `over`: {} reported without ties, {} warned about, {} tables recalculated with another row order",
         unique.into_inner(),
         tied.into_inner(),
         repeated.into_inner()

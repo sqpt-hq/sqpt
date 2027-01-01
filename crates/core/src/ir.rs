@@ -1,7 +1,7 @@
 //! The program after names and types are resolved. Only contracts keep their positions.
 
 use crate::digits::Digits;
-use sqpt_syntax::ast::{AggFunc, BinOp, JoinKind, Type};
+use sqpt_syntax::ast::{AggFunc, BinOp, Frame, JoinKind, Type};
 use sqpt_syntax::time::{Part, Unit};
 use sqpt_syntax::{Dec, Span};
 
@@ -216,18 +216,20 @@ impl Query {
             .chain(&mut self.having)
             .chain(&mut self.qualify)
     }
-    /// The `row_number()` in `qualify`, and whether the condition keeps at most one row of each group
+    /// The `row_number()` or rank in `qualify`, and whether the condition keeps at most one row of each group
     pub fn kept_number(&self) -> Option<(&Expr, bool)> {
         let Some(Expr::Bin(op, number, n)) = &self.qualify else {
             return None;
         };
         let Expr::Num { value, .. } = **n else { return None };
-        let one = match op {
-            BinOp::Eq => true,
-            BinOp::Le => value <= Dec::ONE,
-            BinOp::Lt => value <= Dec::int(2),
-            _ => false,
-        };
+        let unique = matches!(&**number, Expr::Window(w) if w.func == WindowFunc::RowNumber);
+        let one = unique
+            && match op {
+                BinOp::Eq => true,
+                BinOp::Le => value <= Dec::ONE,
+                BinOp::Lt => value <= Dec::int(2),
+                _ => false,
+            };
         Some((number, one))
     }
     /// The rows of the first table in FROM that this query is calculated from, before grouping. `cols` is its number of columns
@@ -360,11 +362,53 @@ pub enum Expr {
     /// A function of values of the same row
     Func(Func, Vec<Expr>),
     Agg(AggFunc, bool, Option<Box<Expr>>),
-    /// Appears only at the top of an output column
-    RowNumber {
-        partition: Vec<Expr>,
-        order: Vec<Order>,
+    /// Appears only in output columns and in QUALIFY
+    Window(Box<Window>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum WindowFunc {
+    RowNumber,
+    Rank {
+        dense: bool,
     },
+    Agg(AggFunc, Option<Expr>),
+    /// The value `by` rows later, or earlier if negative. `default` is for when there is no such row
+    Shift {
+        x: Expr,
+        by: i64,
+        default: Option<Expr>,
+    },
+}
+
+/// A value calculated from several rows, without grouping them. Its arguments are about other rows too,
+/// so what is known only about the current row must not be used for them
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Window {
+    pub func: WindowFunc,
+    pub partition: Vec<Expr>,
+    pub order: Vec<Order>,
+    pub frame: Option<Frame>,
+}
+
+impl Window {
+    /// The keys of PARTITION BY and ORDER BY
+    pub fn keys(&self) -> impl Iterator<Item = &Expr> {
+        self.partition.iter().chain(self.order.iter().map(|o| &o.expr))
+    }
+    /// Whether the result depends on which of several rows with the same order comes first
+    pub fn needs_order(&self) -> bool {
+        match self.func {
+            WindowFunc::RowNumber | WindowFunc::Shift { .. } => true,
+            WindowFunc::Agg(..) => self.frame.is_some(),
+            WindowFunc::Rank { .. } => false,
+        }
+    }
+    /// Whether an aggregate always uses the current row
+    pub fn has_current(&self) -> bool {
+        let Some(Frame { from, to }) = self.frame else { return true };
+        from.is_none_or(|n| n <= 0) && to.is_none_or(|n| n >= 0)
+    }
 }
 
 /// The result is NULL if any argument is, except for `greatest` and `least`
@@ -507,16 +551,27 @@ impl Expr {
             },
             Expr::Case(w, e) => Expr::Case(w.iter().map(|(a, b)| (a.replace(f), b.replace(f))).collect(), e.as_deref().map(go)),
             Expr::Agg(g, d, a) => Expr::Agg(*g, *d, a.as_deref().map(go)),
-            Expr::RowNumber { partition, order } => Expr::RowNumber {
-                partition: list(partition),
-                order: order
+            Expr::Window(w) => Expr::Window(Box::new(Window {
+                func: match &w.func {
+                    WindowFunc::RowNumber | WindowFunc::Rank { .. } => w.func.clone(),
+                    WindowFunc::Agg(g, a) => WindowFunc::Agg(*g, a.as_ref().map(|a| a.replace(f))),
+                    WindowFunc::Shift { x, by, default } => WindowFunc::Shift {
+                        x: x.replace(f),
+                        by: *by,
+                        default: default.as_ref().map(|d| d.replace(f)),
+                    },
+                },
+                partition: list(&w.partition),
+                order: w
+                    .order
                     .iter()
                     .map(|o| Order {
                         expr: o.expr.replace(f),
                         ..o.clone()
                     })
                     .collect(),
-            },
+                frame: w.frame,
+            })),
         }
     }
     pub fn children(&self) -> Vec<&Expr> {
@@ -536,7 +591,14 @@ impl Expr {
             Expr::Coalesce(l) | Expr::Func(_, l) => l.iter().collect(),
             Expr::Case(w, e) => w.iter().flat_map(|(a, b)| [a, b]).chain(e.as_deref()).collect(),
             Expr::Agg(_, _, a) => a.as_deref().into_iter().collect(),
-            Expr::RowNumber { partition, order } => partition.iter().chain(order.iter().map(|o| &o.expr)).collect(),
+            Expr::Window(w) => {
+                let (a, b) = match &w.func {
+                    WindowFunc::RowNumber | WindowFunc::Rank { .. } => (None, None),
+                    WindowFunc::Agg(_, a) => (a.as_ref(), None),
+                    WindowFunc::Shift { x, default, .. } => (Some(x), default.as_ref()),
+                };
+                a.into_iter().chain(b).chain(w.keys()).collect()
+            }
         }
     }
     pub fn has_today(&self) -> bool {
@@ -544,6 +606,23 @@ impl Expr {
     }
     pub fn has_agg(&self) -> bool {
         matches!(self, Expr::Agg(..)) || self.children().into_iter().any(Expr::has_agg)
+    }
+    /// All window functions in it, which are never inside each other
+    pub fn windows(&self) -> Vec<&Window> {
+        match self {
+            Expr::Window(w) => vec![w],
+            _ => self.children().into_iter().flat_map(Expr::windows).collect(),
+        }
+    }
+    /// The same as `replace`, but only for the current row: leaves window functions as they are
+    pub fn replace_here(&self, f: &impl Fn(&Expr) -> Option<Expr>) -> Expr {
+        self.replace(&|x| {
+            if matches!(x, Expr::Window(_)) {
+                Some(f(x).unwrap_or_else(|| x.clone()))
+            } else {
+                f(x)
+            }
+        })
     }
     /// The position of a `cast` that could fail
     pub fn strict_cast(&self) -> Option<Span> {
@@ -599,8 +678,14 @@ impl Expr {
                 .map(|(_, e)| e)
                 .chain(e.as_deref())
                 .fold(None, |t, e| unify(t, e.ty(col)).ok().flatten()),
-            Expr::Agg(AggFunc::Count, ..) | Expr::RowNumber { .. } => Some(Type::Int),
+            Expr::Agg(AggFunc::Count, ..) => Some(Type::Int),
             Expr::Agg(_, _, a) => a.as_ref().and_then(|a| a.ty(col)),
+            Expr::Window(w) => match &w.func {
+                WindowFunc::RowNumber | WindowFunc::Rank { .. } | WindowFunc::Agg(AggFunc::Count, _) => Some(Type::Int),
+                WindowFunc::Agg(AggFunc::Avg, _) => Some(Type::Float),
+                WindowFunc::Agg(_, a) => a.as_ref().and_then(|a| a.ty(col)),
+                WindowFunc::Shift { x, .. } => x.ty(col),
+            },
         }
     }
 }

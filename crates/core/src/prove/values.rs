@@ -126,6 +126,7 @@ impl<'a> Prover<'a> {
             Expr::Func(f, l) => self.func_domain(f, l),
             Expr::Coalesce(l) => union(l.iter().map(|x| self.domain(x)).collect()),
             Expr::Agg(AggFunc::Min | AggFunc::Max, _, Some(a)) => self.domain(a),
+            Expr::Window(w) => self.window_domain(w),
             _ => None,
         };
         if out.is_none() && ty == Some(Type::Bool) {
@@ -188,6 +189,9 @@ impl<'a> Prover<'a> {
 
     /// The `case` expressions without else that may have rows that match no condition: (case, explanation)
     pub(super) fn gaps(&self, e: &Expr, out: &mut Vec<(Expr, Vec<String>)>) {
+        if let Expr::Window(_) = e {
+            return self.in_arguments(e, &mut |p, x| p.gaps(x, out));
+        }
         let Expr::Case(whens, els) = e else {
             return e.children().into_iter().for_each(|c| self.gaps(c, out));
         };
@@ -258,6 +262,7 @@ pub(super) fn find_gaps(cx: Context, id: RelId, q: &Query) -> Vec<Gap> {
     let before = Prover::unfiltered(cx.p, q, cx.facts);
     let mut look = |prover: &Prover, e: &Expr, column: Option<usize>| {
         let n = found.len();
+        prover.work.restart();
         prover.gaps(e, &mut found);
         out.extend(found[n..].iter().map(|(_, notes)| Gap {
             rel: id,

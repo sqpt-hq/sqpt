@@ -193,19 +193,32 @@ impl Prover<'_> {
                     None => None,
                 })
             }
-            Expr::Agg(AggFunc::Count, ..) | Expr::RowNumber { .. } => Some(Deps::new()),
+            Expr::Agg(AggFunc::Count, ..) => Some(Deps::new()),
+            Expr::Window(w) => self.window_not_null(w),
             // Without GROUP BY, it is NULL when there are 0 rows
             Expr::Agg(..) if self.q.group_by.is_empty() && self.fault != Fault::GlobalAggregateNotNull => None,
             Expr::Agg(_, _, a) => self.non_null(a.as_ref()?),
         }
     }
 
+    /// The hint for the operand that can be NULL
+    fn operand_hint(&self, e: &Expr) -> String {
+        let operand = e.children().into_iter().find(|x| self.non_null(x).is_none());
+        operand.map_or(String::new(), |x| self.null_hint(x))
+    }
+
     pub(super) fn null_hint(&self, e: &Expr) -> String {
         match e {
             Expr::Col(t, _) if self.is_left(*t) => format!(" (when the LEFT JOIN finds no row in {})", self.label(*t)),
             Expr::Agg(..) if self.q.group_by.is_empty() => " (when there are 0 rows, because there is no GROUP BY)".into(),
+            Expr::Window(w) if matches!(w.func, WindowFunc::Shift { default: None, .. }) => {
+                " (when there is no such row). To use another value there, write it after the number of rows, such as `lag(x, 1, 0)`".into()
+            }
+            Expr::Window(w) if !w.has_current() => " (when there are no such rows)".into(),
             Expr::Bin(BinOp::Div, ..) => " (when the divisor is 0)".into(),
             Expr::Cast { x, from: Type::Text, .. } if self.non_null(x).is_some() => " (when the text cannot be converted)".into(),
+            Expr::Bin(op, ..) if op.is_arith() => self.operand_hint(e),
+            Expr::Func(Func::Days, _) => self.operand_hint(e),
             Expr::Case(_, None) => " (when no condition matches, because there is no else)".into(),
             _ => String::new(),
         }

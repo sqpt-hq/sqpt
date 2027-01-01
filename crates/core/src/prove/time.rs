@@ -342,6 +342,13 @@ impl<'a> Prover<'a> {
             los.extend(more_los);
             his.extend(more_his);
         }
+        if let Expr::Window(w) = x
+            && let Some((a, None)) = self.window_sources(w)
+        {
+            let (more_los, more_his) = self.every_row().limits(a);
+            los.extend(more_los);
+            his.extend(more_his);
+        }
         (los, his)
     }
 
@@ -426,6 +433,7 @@ impl<'a> Prover<'a> {
         let mut p = Prover {
             product_scale: self.product_scale,
             fault: self.fault,
+            work: self.work.clone(),
             ..Prover::unfiltered(self.p, self.q, self.all)
         };
         wanted.iter().for_each(|c| p.assume(c, &Deps::new()));

@@ -434,7 +434,7 @@ pub fn findings(p: &Program, proof: &Proof, exact: &Proof, d: &dyn Dialect) -> V
         out.push(Finding::new("warning", d));
     }
     for tie in &proof.ties {
-        let q = p.rels[tie.rel].query().expect("row_number() appears only in a SELECT");
+        let q = p.rels[tie.rel].query().expect("`over` appears only in a SELECT");
         let mut d = Diagnostic::new(
             p.rels[tie.rel].span,
             format!(

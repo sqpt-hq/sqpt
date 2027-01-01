@@ -28,6 +28,7 @@ impl Builder<'_> {
                     args: None,
                     merged: vec![],
                     unnamed: None,
+                    windows: false,
                 };
                 let cond = scope.boolean(&cl.expr, "`where`")?.0;
                 no_strict_cast(&cond, cl.expr.span, "a contract")?;
@@ -76,6 +77,7 @@ impl Builder<'_> {
                         args: None,
                         merged: vec![],
                         unnamed: None,
+                        windows: false,
                     };
                     let when = scope.boolean(a, "the left side of `implies`")?.0;
                     no_strict_cast(&when, a.span, "a contract")?;
@@ -163,6 +165,7 @@ impl Builder<'_> {
             args: None,
             merged: vec![],
             unnamed: None,
+            windows: false,
         };
         let (x, _) = scope.boolean(e, "a contract")?;
         no_strict_cast(&x, e.span, "a contract")?;

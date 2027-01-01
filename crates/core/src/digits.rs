@@ -147,6 +147,12 @@ impl Digits {
                     known: a.known.with(b.known),
                 }
             }
+            Expr::Window(w) => match &w.func {
+                WindowFunc::Agg(f, Some(x)) => of(&Expr::Agg(*f, false, Some(Box::new(x.clone())))),
+                // The default is an int, or not a number at all
+                WindowFunc::Shift { x, .. } => of(x),
+                _ => Digits::int(19),
+            },
             Expr::Cast { to: Type::Decimal, .. } => Digits::exactly(MAX_DIGITS - DEFAULT_PLACES, DEFAULT_PLACES),
             Expr::Func(Func::Round(places), _) => Digits::exactly(ROUNDED, (*places).max(0) as u32),
             Expr::Func(Func::Abs, l) => of(&l[0]),

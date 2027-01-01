@@ -806,12 +806,12 @@ fn row_number_errors() {
             "id, row_number() over (partition by amount / 2 order by id) as n from e",
             "floating-point",
         ),
-        ("id, row_number() over (order by sum(id)) as n from e", "aggregate functions"),
-        ("id, row_number() over (order by id) + 1 as n from e", "in the form"),
-        ("id from e where row_number() over (order by id) = 1", "in the form"),
+        (
+            "id, row_number() over (order by sum(id)) as n from e",
+            "same SELECT as an aggregate",
+        ),
+        ("id from e where row_number() over (order by id) = 1", "columns of a SELECT"),
         ("id, row_number() over (order by id) as n from e group by id", "GROUP BY"),
-        ("id, sum(amount) over (partition by k) as n from e", "`row_number()"),
-        ("id, rank() over (order by k) as n from e", "`row_number()"),
         ("id, row_number() as n from e", "over"),
         ("id, row_number() over (order by id nulls) as n from e", "last"),
     ] {
@@ -2002,4 +2002,270 @@ fn errors_in_exists_in_and_qualify() {
         let found = format!("{:?}", sqpt_core::resolve(items).unwrap_err());
         assert!(found.contains(want), "{q}: {found}");
     }
+}
+
+#[test]
+fn values_from_other_rows() {
+    for (query, contract, proven) in [
+        // The number of rows stays the same
+        ("select id, v, sum(v) over (partition by k) as t from a", "grain id", true),
+        (
+            "select id, v, sum(v) over (partition by k) as t from a",
+            "ensures sum(v) = sum(a.v)",
+            true,
+        ),
+        ("select k, sum(v) over (partition by k) as t from a", "grain k", false),
+        // Totals
+        ("select id, v, sum(v) over () as t from a", "ensures t is null or t >= 0", true),
+        (
+            "select id, v, sum(v) over () as t from a",
+            "ensures v is not null implies t >= v",
+            true,
+        ),
+        (
+            "select id, v, sum(v) over (order by id) as t from a",
+            "ensures v is not null implies t >= v",
+            true,
+        ),
+        (
+            "select id, k, sum(k) over () as t from a",
+            "ensures k is not null implies t >= k",
+            false,
+        ),
+        ("select id, w, sum(w) over () as t from b", "ensures t is not null", true),
+        ("select id, v, sum(v) over () as t from a", "ensures t is not null", false),
+        (
+            "select id, k, max(k) over () as t from a",
+            "ensures k is not null implies k <= t",
+            true,
+        ),
+        (
+            "select id, k, min(k) over () as t from a",
+            "ensures k is not null implies k <= t",
+            false,
+        ),
+        ("select id, count(*) over (partition by k) as n from a", "ensures n >= 1", true),
+        ("select id, count(k) over () as n from a", "ensures n >= 1", false),
+        // Shares
+        (
+            "select x, d / sum(d) over () as share from u",
+            "ensures share is null or share <= 1",
+            true,
+        ),
+        (
+            "select x, d / sum(d) over () as share from u",
+            "ensures share is null or share > 0",
+            true,
+        ),
+        (
+            "select id, v / nullif(sum(v) over (), 0) as share from a",
+            "ensures share is null or share between 0 and 1",
+            true,
+        ),
+        (
+            "select id, k / sum(v) over () as share from a",
+            "ensures share is null or share <= 1",
+            false,
+        ),
+        // Some rows before or after the current one
+        (
+            "select id, sum(w) over (order by id rows between 1 preceding and current row) as t from b",
+            "ensures t is not null",
+            true,
+        ),
+        (
+            "select id, sum(w) over (order by id rows between 2 preceding and 1 preceding) as t from b",
+            "ensures t is not null",
+            false,
+        ),
+        (
+            "select id, count(*) over (order by id rows 2 preceding) as t from b",
+            "ensures t >= 1",
+            true,
+        ),
+        (
+            "select id, count(*) over (order by id rows between 1 following and 2 following) as t from b",
+            "ensures t >= 1",
+            false,
+        ),
+        (
+            "select id, w, max(w) over (order by id rows between 2 preceding and 1 preceding) as t from b",
+            "ensures t is not null implies w <= t",
+            false,
+        ),
+        // The previous or next row
+        (
+            "select id, lag(v) over (order by id) as p from a",
+            "ensures p is null or p >= 0",
+            true,
+        ),
+        ("select id, lag(id) over (order by id) as p from a", "ensures p is not null", false),
+        (
+            "select id, lag(id, 1, 0) over (order by id) as p from a",
+            "ensures p is not null",
+            true,
+        ),
+        (
+            "select id, lead(v, 2, -1) over (order by id) as p from a",
+            "ensures p is null or p >= 0",
+            false,
+        ),
+        (
+            "select id, lead(v, 2, -1) over (order by id) as p from a",
+            "ensures p is null or p >= -1",
+            true,
+        ),
+        (
+            "select id, lag(id) over (order by id) as p from b",
+            "ensures p references b (id)",
+            true,
+        ),
+        (
+            "select id, lag(id, 1, 0) over (order by id) as p from b",
+            "ensures p references b (id)",
+            false,
+        ),
+        // WHERE removes rows before, and the branches of a case do not
+        (
+            "select id, lag(k) over (order by id) as p from a where k > 3",
+            "ensures p is null or p > 3",
+            true,
+        ),
+        (
+            "select id, case when k > 3 then lag(k) over (order by id) end as p from a",
+            "ensures p is null or p > 3",
+            false,
+        ),
+        (
+            "select id, case when k > 0 then sum(k) over () else 0 end as t from a",
+            "ensures t >= 0",
+            false,
+        ),
+        (
+            "select id, case when k is not null then lag(k, 1, 0) over (order by id) else 0 end as t from a",
+            "ensures t is not null",
+            false,
+        ),
+        (
+            "select id, case when k is not null then sum(k) over () else 0 end as t from a",
+            "ensures t is not null",
+            true,
+        ),
+        // The same condition inside and outside
+        (
+            "select id, case when k > 0 then 1 else 0 end - lag(case when k > 0 then 1 else 0 end, 1, 0) over (order by id) as t from a",
+            "ensures t >= 0",
+            false,
+        ),
+        // Ranks can be the same
+        ("select id, rank() over (order by v) as n from a", "ensures n >= 1", true),
+        (
+            "select k, dense_rank() over (partition by k order by v) as n from a",
+            "grain k, n",
+            false,
+        ),
+        (
+            "select k, v from a qualify rank() over (partition by k order by v) = 1",
+            "grain k",
+            false,
+        ),
+        (
+            "select k, v from a qualify row_number() over (partition by k order by v) = 1",
+            "grain k",
+            true,
+        ),
+        (
+            "select id, rank() over (order by v) as n from a qualify n <= 3",
+            "ensures n <= 3",
+            true,
+        ),
+    ] {
+        check(query, contract, proven);
+    }
+}
+
+#[test]
+fn ties_only_matter_for_some_functions() {
+    for (function, ties) in [
+        ("lag(v) over (order by v)", true),
+        ("lag(v) over (order by v, id)", false),
+        ("lead(v) over (partition by id order by v)", false),
+        ("sum(v) over (order by v rows 1 preceding)", true),
+        ("sum(v) over (order by id rows 1 preceding)", false),
+        // Rows with the same order get the same result
+        ("sum(v) over (order by v)", false),
+        (
+            "sum(v) over (order by v rows between unbounded preceding and unbounded following)",
+            false,
+        ),
+        ("rank() over (order by v)", false),
+        // Inside a calculation
+        ("v - lag(v) over (order by v)", true),
+        ("row_number() over (order by v) + 1", true),
+    ] {
+        let p = compile(&format!("model m grain id as select id, {function} as x from a;"));
+        assert_eq!(!prove(&p).ties.is_empty(), ties, "{function}");
+    }
+}
+
+#[test]
+fn errors_in_over() {
+    for (q, want) in [
+        (
+            "select id from a where sum(v) over () > 1",
+            "only be used in the columns of a SELECT",
+        ),
+        (
+            "select a.id from a join b on rank() over (order by a.id) = b.id",
+            "only be used in the columns of a SELECT",
+        ),
+        (
+            "select k, count(*) as n from a group by k having count(*) over () > 1",
+            "only be used in the columns of a SELECT",
+        ),
+        (
+            "select k, sum(v) as s, rank() over (order by k) as n from a group by k",
+            "same SELECT as an aggregate",
+        ),
+        (
+            "select k, rank() over (order by sum(v)) as n from a group by k",
+            "same SELECT as an aggregate",
+        ),
+        (
+            "select id, sum(lag(v) over (order by id)) over () as n from a",
+            "cannot be inside another one",
+        ),
+        (
+            "select id, sum(lag(v) over (order by id)) as n from a",
+            "same SELECT as an aggregate",
+        ),
+        ("select id, lag(v, 1, 'x') over (order by id) as n from a", "must be int"),
+        ("select id, lag(v, 1, 0.5) over (order by id) as n from a", "must be a whole number"),
+        ("select id, sum(v) over (partition by v / 3) as n from a", "floating-point"),
+        ("select id, sum(v) over (order by 1) as n from a", "constant"),
+        ("select id from a qualify sum(v) over () = 1", "only compare"),
+    ] {
+        let src = SOURCES.replace(" (", " from raw.t (").replace("check from raw.t (", "check (");
+        let items = sqpt_syntax::parse(0, &format!("{src}model m grain id as {q};")).unwrap_or_else(|d| panic!("{q}: {d:?}"));
+        let found = format!("{:?}", sqpt_core::resolve(items).unwrap_err());
+        assert!(found.contains(want), "{q}: {found}");
+    }
+}
+
+/// Each branch of a `case` applies the upstream contracts again. If they were stored again too, this would take minutes
+#[test]
+fn many_contracts_and_branches() {
+    let p = compile(
+        "model x0 grain c0 tested because 'x' ensures c1 is null or c1 in (3, 2) ensures c2 is null or c2 <= 3 ensures c2 is null or c2 >= -2
+            ensures c2 is null or c2 <> 1 ensures c1 is null or c2 is null or c1 <= c2 ensures c1 is null or c1 <> c2 as
+        select id as c0, 3 as c1, null as c2, k as c3, v as c4 from a union all select id as c0, 2 as c1, 3 as c2, k as c3, v as c4 from a;
+        model m grain k ensures p + q = r ensures p <= r ensures q is null or q >= p as
+        select t0.c1 as k, sum(case when t0.c3 > t1.c3 then t1.c4 else 0 end) as p, sum(case when t0.c3 > t1.c3 then 0 else t1.c4 end) as q,
+            sum(t1.c4) as r
+        from x0 t0 join x0 t1 on t0.c0 = t1.c0 join x0 t2 on t0.c0 = t2.c0
+        where not (t0.c3 = -1 or t1.c3 is distinct from t0.c2 or t0.c3 between 1 and 2) group by t0.c1;",
+    );
+    let start = std::time::Instant::now();
+    prove(&p);
+    assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
 }

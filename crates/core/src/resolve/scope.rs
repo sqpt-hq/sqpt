@@ -39,6 +39,9 @@ fn starts_a_month(e: &Expr) -> bool {
 /// The most days that can be added to a date
 const MAX_DAYS: i64 = 36_500;
 
+/// Functions that are only used with `over`
+pub(super) const WINDOWS: [&str; 5] = ["row_number", "rank", "dense_rank", "lag", "lead"];
+
 pub(super) const BUILT_IN: [&str; 21] = [
     "today",
     "start_of_day",
@@ -103,6 +106,22 @@ pub(super) fn find_agg(e: &ast::Expr) -> Option<Span> {
     }
 }
 
+/// A function with `over`
+pub(super) fn find_window(e: &ast::Expr) -> Option<Span> {
+    match e.kind {
+        ExprKind::Window(_) => Some(e.span),
+        _ => e.children().into_iter().find_map(find_window),
+    }
+}
+
+pub(super) fn grouped_window(span: Span) -> Diagnostic {
+    Diagnostic::new(
+        span,
+        "a function with `over` cannot be in the same SELECT as an aggregate or GROUP BY",
+    )
+    .note("aggregate in a WITH first, and then use `over`")
+}
+
 pub(super) fn has_agg(e: &ast::Expr) -> bool {
     find_agg(e).is_some()
 }
@@ -123,6 +142,8 @@ pub(super) struct Scope<'a> {
     pub(super) merged: Vec<(usize, usize)>,
     /// If set, a column without a table name belongs to this table: the one in an `exists` or `in`
     pub(super) unnamed: Option<usize>,
+    /// Whether functions with `over` can be used
+    pub(super) windows: bool,
 }
 
 /// An `exists` or `in` in a WHERE
@@ -191,43 +212,128 @@ impl<'a> Scope<'a> {
         }
     }
 
-    pub(super) fn row_number(&self, partition: &[ast::Expr], order: &[ast::OrderKey]) -> Result<Expr> {
+    /// A function with `over`
+    fn window(&self, w: &ast::Window) -> Result<(Expr, Type)> {
+        let parts = match &w.func {
+            ast::WindowFunc::RowNumber | ast::WindowFunc::Rank { .. } => vec![],
+            ast::WindowFunc::Agg { arg, filter, .. } => arg.iter().chain(filter).collect(),
+            ast::WindowFunc::Shift { expr, default, .. } => std::iter::once(expr).chain(default).collect(),
+        };
+        let keys = w.partition.iter().chain(w.order.iter().map(|o| &o.expr));
+        for e in parts.into_iter().chain(keys) {
+            if let Some(s) = find_window(e) {
+                return Err(Diagnostic::new(s, "a function with `over` cannot be inside another one")
+                    .note("calculate the inner one in a WITH first"));
+            }
+            if let Some(s) = find_agg(e) {
+                return Err(grouped_window(s));
+            }
+        }
         let key = |e: &ast::Expr, place: &str| {
-            no_agg(e, place)?;
             let (x, t) = self.typed(e)?;
             if x.columns().is_empty() {
                 return Err(Diagnostic::new(e.span, format!("{place} cannot contain a constant")));
             }
             Ok((x, t))
         };
-        let mut parts = vec![];
-        for e in partition {
+        let mut partition = vec![];
+        for e in &w.partition {
             let (x, t) = key(e, "PARTITION BY")?;
             if t == Type::Float {
                 return Err(Diagnostic::new(e.span, "PARTITION BY cannot contain a floating-point value")
                     .note("because of rounding errors, results of division and avg that should be equal can differ"));
             }
-            parts.push(x);
+            partition.push(x);
         }
-        let mut keys = vec![];
-        for o in order {
-            keys.push(Order {
+        let mut order = vec![];
+        for o in &w.order {
+            order.push(Order {
                 expr: key(&o.expr, "ORDER BY")?.0,
                 desc: o.desc,
                 nulls_first: o.nulls_first,
             });
         }
-        Ok(Expr::RowNumber {
-            partition: parts,
-            order: keys,
-        })
+        let (func, ty) = match &w.func {
+            ast::WindowFunc::RowNumber => (WindowFunc::RowNumber, Type::Int),
+            ast::WindowFunc::Rank { dense } => (WindowFunc::Rank { dense: *dense }, Type::Int),
+            ast::WindowFunc::Agg { func, arg, filter } => {
+                let (x, ty) = self.aggregate(*func, arg.as_ref(), filter.as_ref())?;
+                (WindowFunc::Agg(*func, x), ty)
+            }
+            ast::WindowFunc::Shift { expr, by, default } => {
+                let (x, t) = self.typed(expr)?;
+                let default = default.as_ref().map(|d| {
+                    let (y, u) = self.typed(d)?;
+                    // Otherwise some databases would round it to the type of the column
+                    if (u != t || t == Type::Decimal) && !(u == Type::Int && t.is_numeric()) {
+                        if t.is_numeric() && u.is_numeric() {
+                            return Err(
+                                Diagnostic::new(d.span, "the value for when there is no such row must be a whole number")
+                                    .note("databases could round it to the digits of the column"),
+                            );
+                        }
+                        return Err(Diagnostic::new(
+                            d.span,
+                            format!(
+                                "this value is used where there is no such row, so it must be {}, but it is {}",
+                                t.name(),
+                                u.name()
+                            ),
+                        ));
+                    }
+                    Ok(y)
+                });
+                let default = default.transpose()?;
+                (WindowFunc::Shift { x, by: *by, default }, t)
+            }
+        };
+        Ok((
+            Expr::Window(Box::new(Window {
+                func,
+                partition,
+                order,
+                frame: w.frame,
+            })),
+            ty,
+        ))
+    }
+
+    /// The argument of an aggregate, without the rows that `filter` leaves out, and the type of the result
+    fn aggregate(&self, func: ast::AggFunc, arg: Option<&ast::Expr>, filter: Option<&ast::Expr>) -> Result<(Option<Expr>, Type)> {
+        // Aggregates leave out NULL, so `sum(x) filter (where c)` is `sum(case when c then x else null end)`
+        let filter = filter.map(|c| self.boolean(c, "FILTER")).transpose()?;
+        let kept = |x: Expr| match &filter {
+            Some((c, _)) => Expr::Case(vec![(c.clone(), x)], Some(Box::new(Expr::Null))),
+            None => x,
+        };
+        let Some(a) = arg else {
+            let one = Expr::Num {
+                value: sqpt_syntax::Dec::ONE,
+                decimal: false,
+            };
+            return Ok((filter.is_some().then(|| kept(one)), Type::Int));
+        };
+        use ast::AggFunc::*;
+        let (x, t) = match func {
+            Sum | Avg => self.numeric(a)?,
+            _ => self.typed(a)?,
+        };
+        let ty = match func {
+            Count => Type::Int,
+            Avg => Type::Float,
+            _ => t,
+        };
+        Ok((Some(kept(x)), ty))
     }
 
     /// The condition in QUALIFY. `items` are the output columns, which it can use by name
     pub(super) fn qualify(&self, e: &ast::Expr, items: &[(String, Expr)]) -> Result<Expr> {
         let wrong = || {
-            Diagnostic::new(e.span, "QUALIFY can only compare a `row_number()` with a number")
-                .note("write `qualify row_number() over (...) = 1`, or use the name of a column that is a `row_number()`")
+            Diagnostic::new(
+                e.span,
+                "QUALIFY can only compare a `row_number()`, `rank()` or `dense_rank()` with a number",
+            )
+            .note("write `qualify row_number() over (...) = 1`, or use the name of such a column")
         };
         let ExprKind::Binary(op, a, b) = &e.kind else {
             return Err(wrong());
@@ -236,13 +342,16 @@ impl<'a> Scope<'a> {
             return Err(wrong());
         };
         let number = match &a.kind {
-            ExprKind::RowNumber { partition, order } => self.row_number(partition, order)?,
+            ExprKind::Window(w) => self.window(w)?.0,
             ExprKind::Column { table: None, name } => {
-                let found = items.iter().find(|(n, x)| *n == name.name && matches!(x, Expr::RowNumber { .. }));
+                let found = items.iter().find(|(n, _)| *n == name.name);
                 found.map(|(_, x)| x.clone()).ok_or_else(wrong)?
             }
             _ => return Err(wrong()),
         };
+        if !matches!(&number, Expr::Window(w) if matches!(w.func, WindowFunc::RowNumber | WindowFunc::Rank { .. })) {
+            return Err(wrong());
+        }
         if !op.is_comparison() {
             return Err(wrong());
         }
@@ -267,6 +376,7 @@ impl<'a> Scope<'a> {
             args: None,
             merged: self.merged.clone(),
             unnamed: Some(own),
+            windows: false,
         };
         let place = |e: &Expr| {
             e.replace(&|x| {
@@ -600,6 +710,7 @@ impl<'a> Scope<'a> {
             args: Some(values),
             merged: vec![],
             unnamed: None,
+            windows: false,
         };
         let (x, t) = inner.typed(&f.body)?;
         check_size(&x, span)?;
@@ -773,12 +884,15 @@ impl<'a> Scope<'a> {
                 };
                 (Expr::Case(conds.into_iter().zip(v).collect(), last), t)
             }
-            ExprKind::RowNumber { .. } => {
-                return Err(Diagnostic::new(
-                    e.span,
-                    "`row_number()` can only be a column of a SELECT, in the form `row_number() over (...) as name`",
-                )
-                .note("to filter by the number, write `qualify row_number() over (...) = 1`"));
+            ExprKind::Window(w) => {
+                if !self.windows {
+                    return Err(
+                        Diagnostic::new(e.span, "a function with `over` can only be used in the columns of a SELECT")
+                            .note("to filter by the result, calculate it in a WITH first. For a `row_number()` or rank, you can also write `qualify row_number() over (...) = 1`"),
+                    );
+                }
+                let (x, t) = self.window(w)?;
+                (x, Some(t))
             }
             ExprKind::Exists(_) | ExprKind::InQuery { .. } => {
                 return Err(Diagnostic::new(
@@ -796,31 +910,8 @@ impl<'a> Scope<'a> {
                 if let Some(s) = arg.iter().chain(filter).find_map(|x| find_agg(x)) {
                     return Err(Diagnostic::new(s, "aggregate functions cannot be nested"));
                 }
-                // Aggregates leave out NULL, so `sum(x) filter (where c)` is `sum(case when c then x else null end)`
-                let filter = filter.as_ref().map(|c| self.boolean(c, "FILTER")).transpose()?;
-                let kept = |x: Expr| match &filter {
-                    Some((c, _)) => Expr::Case(vec![(c.clone(), x)], Some(b(Expr::Null))),
-                    None => x,
-                };
-                let Some(a) = arg else {
-                    let one = Expr::Num {
-                        value: sqpt_syntax::Dec::ONE,
-                        decimal: false,
-                    };
-                    let rows = filter.is_some().then(|| b(kept(one)));
-                    return Ok((Expr::Agg(*func, false, rows), Some(Type::Int)));
-                };
-                use ast::AggFunc::*;
-                let (x, t) = match func {
-                    Sum | Avg => self.numeric(a)?,
-                    _ => self.typed(a)?,
-                };
-                let ty = match func {
-                    Count => Type::Int,
-                    Avg => Type::Float,
-                    _ => t,
-                };
-                (Expr::Agg(*func, *distinct, Some(b(kept(x)))), Some(ty))
+                let (x, ty) = self.aggregate(*func, arg.as_deref(), filter.as_deref())?;
+                (Expr::Agg(*func, *distinct, x.map(b)), Some(ty))
             }
         })
     }

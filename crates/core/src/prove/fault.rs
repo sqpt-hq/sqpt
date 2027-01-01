@@ -53,6 +53,16 @@ pub enum Fault {
     LeftIsNull,
     /// Treats a part of `or` in a `check` as true when the other part is false, although it can be NULL
     CheckOrIgnoresNull,
+    /// Uses what is known about the current row for the other rows that a function with `over` reads
+    OtherRowsAreTheSame,
+    /// Assumes that `rows between ...` always includes the current row
+    FrameHasCurrentRow,
+    /// Assumes that `lag` and `lead` always find a row
+    ShiftFindsRow,
+    /// Treats `rank()` like `row_number()`
+    RankIsUnique,
+    /// Assumes that a total is at least the value of each row, even with negative values
+    TotalIgnoresSign,
     /// Assumes that `exists`, `in` and their negations keep all rows
     ExistsKeepsRows,
     /// Assumes that the condition in `not exists` is true
@@ -168,6 +178,11 @@ impl Fault {
         Fault::ReferenceIgnoresFilter,
         Fault::ComparisonIgnoresNull,
         Fault::CoverageIgnoresNull,
+        Fault::OtherRowsAreTheSame,
+        Fault::FrameHasCurrentRow,
+        Fault::ShiftFindsRow,
+        Fault::RankIsUnique,
+        Fault::TotalIgnoresSign,
         Fault::ExistsKeepsRows,
         Fault::NotExistsMeansMatch,
         Fault::QualifyKeepsOne,

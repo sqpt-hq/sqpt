@@ -175,6 +175,15 @@ impl Range {
         }
         out
     }
+    /// The range of a sum of at least one such value
+    pub(super) fn of_sum(mut self, fault: Fault) -> Range {
+        if fault != Fault::SumKeepsNegativeBound {
+            self.lo = self.lo.filter(|(v, _)| *v >= Dec::ZERO);
+        }
+        self.hi = self.hi.filter(|(v, _)| *v <= Dec::ZERO);
+        self
+    }
+
     /// The range after rounding to `scale` decimal places. No rounding mode changes the order of values,
     /// and values with that many places stay the same. So it is enough to move the bounds outward to such values
     pub(super) fn rounded(mut self, scale: u32) -> Range {

@@ -161,6 +161,7 @@ impl<'a> Prover<'a> {
                 }
                 els.iter().for_each(|e| rest.bad_casts(e, out));
             }
+            Expr::Window(_) => self.in_arguments(e, &mut |p, x| p.bad_casts(x, out)),
             _ => e.children().into_iter().for_each(|c| self.bad_casts(c, out)),
         }
     }
