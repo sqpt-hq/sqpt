@@ -14,6 +14,7 @@ use sqpt_core::ir::*;
 use sqpt_syntax::{Diagnostic, SourceFile, Span};
 use std::collections::HashSet;
 use std::ffi::OsStr;
+use std::time::{Duration, Instant};
 
 /// The number of rows shown as examples of a violation
 const EXAMPLES: usize = 5;
@@ -128,34 +129,42 @@ pub fn models(p: &Program) -> impl Iterator<Item = RelId> {
 
 fn create(sql: &Emitter, database: &OsStr, verify: bool, combine: bool, files: &[SourceFile]) -> Result<(), Failure> {
     let p = sql.p;
+    let start = Instant::now();
     let mut db = open(sql.d, database, false)?;
     db.begin()?;
     same_name(p, sql.schema.unwrap_or(&db.default_schema()?))?;
     let sources: Vec<RelId> = (0..p.rels.len()).filter(|r| p.rels[*r].is_source()).collect();
     check_sources(&mut *db, sql, &sources, combine, files)?;
     let old = existing(&mut *db, sql)?;
+    println!("creating in {}:", db.place()?);
     db.drop_outdated(sql, &old)?;
+    let shown = |r: RelId| format!("{} {}", label(kind(p, r)), sql.physical(r));
+    let width = models(p).map(|r| render::width(&shown(r))).max().unwrap_or(0);
     for r in models(p) {
+        let start = Instant::now();
         let (kind, name) = (kind(p, r), sql.physical(r));
         let failed = |e| format!("cannot create {} {name}\n{e}", label(kind));
         db.execute(&db.create_sql(sql, r)).map_err(failed)?;
         db.execute(&format!("comment on {kind} {name} is '{}'", mark())).map_err(failed)?;
+        let shown = shown(r);
+        let space = " ".repeat(width - render::width(&shown));
+        println!("  {shown}{space}  {:>8}", time(start.elapsed()));
     }
+    let tested_from = Instant::now();
     let tested = check_contracts(&mut *db, sql, true, files)?;
-    // The proofs rely on the `tested` contracts, so this comes after them
-    let proven = if verify { check_contracts(&mut *db, sql, false, files)? } else { 0 };
-    let place = db.place()?;
-    db.execute("commit").map_err(Failure::Commit)?;
     if tested > 0 {
-        println!("{GOOD} `tested` contracts that hold on the real data: {tested}");
+        let time = time(tested_from.elapsed());
+        println!("{GOOD} `tested` contracts that hold on the real data: {tested} ({time})");
     }
+    // The proofs rely on the `tested` contracts, so this comes after them
     if verify {
-        println!("{GOOD} proven contracts that also hold on the real data: {proven}");
+        let start = Instant::now();
+        let proven = check_contracts(&mut *db, sql, false, files)?;
+        let time = time(start.elapsed());
+        println!("{GOOD} proven contracts that also hold on the real data: {proven} ({time})");
     }
-    println!("created in {place}:");
-    for r in models(p) {
-        println!("  {} {}", label(kind(p, r)), sql.physical(r));
-    }
+    db.execute("commit").map_err(Failure::Commit)?;
+    println!("saved the changes. Total time: {}", time(start.elapsed()));
     if let Some(note) = db.note() {
         eprintln!("{note}");
     }
@@ -182,6 +191,20 @@ fn check_contracts(db: &mut dyn Database, sql: &Emitter, tested: bool, files: &[
         );
     }
     if violated { Err(Failure::Violated) } else { Ok(n) }
+}
+
+/// A time to show to people
+fn time(t: Duration) -> String {
+    // Rounded first, so that 59.99 seconds are a minute
+    let tenths = (t.as_secs_f64() * 10.0).round() as u64;
+    match tenths {
+        0..100 => format!("{:.2} s", t.as_secs_f64()),
+        100..600 => format!("{:.1} s", t.as_secs_f64()),
+        _ => {
+            let seconds = t.as_secs_f64().round() as u64;
+            format!("{} min {} s", seconds / 60, seconds % 60)
+        }
+    }
 }
 
 /// What to create, as the SQL keyword
@@ -220,6 +243,7 @@ fn show_rows(sql: &Emitter, model: RelId, database: &OsStr, combine: bool, files
 
 /// Compares the declarations of the sources, which the proofs assume, with the real data
 fn check_sources(db: &mut dyn Database, sql: &Emitter, sources: &[RelId], combine: bool, files: &[SourceFile]) -> Result<(), Failure> {
+    let start = Instant::now();
     let (mut violated, mut n) = (false, 0);
     for &r in sources {
         let rel = &sql.p.rels[r];
@@ -270,7 +294,8 @@ fn check_sources(db: &mut dyn Database, sql: &Emitter, sources: &[RelId], combin
     if violated {
         return Err(Failure::Violated);
     }
-    println!("{GOOD} `source` declarations that match the real data: {n}");
+    let time = time(start.elapsed());
+    println!("{GOOD} `source` declarations that match the real data: {n} ({time})");
     Ok(())
 }
 
@@ -370,4 +395,24 @@ fn same_name(p: &Program, schema: &str) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn times() {
+        for (ms, text) in [
+            (4, "0.00 s"),
+            (812, "0.81 s"),
+            (9_940, "9.94 s"),
+            (9_999, "10.0 s"),
+            (59_900, "59.9 s"),
+            (59_990, "1 min 0 s"),
+            (125_400, "2 min 5 s"),
+        ] {
+            assert_eq!(time(Duration::from_millis(ms)), text);
+        }
+    }
 }
