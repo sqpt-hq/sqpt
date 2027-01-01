@@ -240,28 +240,29 @@ fn errors<'a>(files: &[SourceFile], list: impl ExactSizeIterator<Item = &'a Diag
     }
     Stop {
         code: ERROR,
-        why: Some(format!("{n} {}", if n == 1 { "error" } else { "errors" })),
+        why: format!("{n} {}", if n == 1 { "error" } else { "errors" }),
     }
 }
 
 /// Why a command ended early. The step that failed has already shown the details
 struct Stop {
     code: u8,
-    /// What to say at the end. None if the last message says everything
-    why: Option<String>,
+    /// What to say at the end
+    why: String,
 }
 
+/// The exit code of a single error
 impl From<u8> for Stop {
     fn from(code: u8) -> Stop {
-        Stop { code, why: None }
+        Stop {
+            code,
+            why: "1 error".into(),
+        }
     }
 }
 
 fn unproven(why: String) -> Stop {
-    Stop {
-        code: UNPROVEN,
-        why: Some(why),
-    }
+    Stop { code: UNPROVEN, why }
 }
 
 /// Reads the files, proves the contracts, and then executes the command. Returns the exit code
@@ -278,13 +279,11 @@ pub fn run(args: &args::Input, command: &dyn Command) -> u8 {
         Err(stop) => stop,
     };
     let code = command.after_failure(stop.code);
-    if let Some(why) = stop.why {
-        let line = format!("\n{} failed: {why}", report::BAD);
-        if command.lists_contracts() {
-            println!("{line}");
-        } else {
-            eprintln!("{line}");
-        }
+    let line = format!("\n{} failed: {}", report::BAD, stop.why);
+    if command.lists_contracts() {
+        println!("{line}");
+    } else {
+        eprintln!("{line}");
     }
     code
 }
@@ -354,7 +353,7 @@ fn compare(args: &args::Input, p: &Program, target: &Target, files: &[SourceFile
     if errors {
         return Err(Stop {
             code: ERROR,
-            why: Some("not every dialect supports this SQL".into()),
+            why: "not every dialect supports this SQL".into(),
         });
     }
     accept(&summary, args.strict)?;

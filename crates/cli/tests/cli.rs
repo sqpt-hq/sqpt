@@ -102,6 +102,10 @@ fn the_last_line_says_whether_it_passed() {
         last("model m grain id as select nope from orders;", &["check"]).0,
         "✗ failed: 1 error"
     );
+    // An error that stops the command
+    let good = "model m grain id as select id from orders;";
+    assert_eq!(last(good, &["check", "missing.sqpt"]).0, "✗ failed: 1 error");
+    assert_eq!(last(good, &["run", "--database", "missing.db"]).0, "✗ failed: 1 error");
 }
 
 #[test]
