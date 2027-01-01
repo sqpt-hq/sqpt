@@ -49,10 +49,4 @@ To make a release:
    The text of the release comes from `.github/release-notes.md`, so update it in the same pull request as the version
 3. Check the draft on GitHub and publish it. Users cannot download anything before that. Do not mark it as a pre-release while there are only alpha versions, because `install.sh` then finds no latest version
 
-While the repository is private, only people with access to it can download a release. Once it is public, this will install the latest version in `~/.local/bin` on macOS and Linux:
-
-```sh
-curl -fsSL https://github.com/sqpt-hq/sqpt/releases/latest/download/install.sh | sh
-```
-
-On Windows, users will download and extract `sqpt-x86_64-pc-windows-msvc.zip`. The files are not signed, so macOS and Windows may block them when they are downloaded with a browser.
+The [README](../README.md#installation) says how users install the latest release. The files are not signed, so macOS and Windows may block them when they are downloaded with a browser.

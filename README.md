@@ -18,7 +18,13 @@ sqpt is an alpha version: the syntax and the commands may still change.
 
 ## Installation
 
-The [releases](https://github.com/sqpt-hq/sqpt/releases) have files for macOS, Linux and Windows. Extract the one for your computer, and put `sqpt` in a directory on your PATH.
+On macOS and Linux, this installs the latest release in `~/.local/bin`. Run it again to update:
+
+```sh
+curl -fsSL https://github.com/sqpt-hq/sqpt/releases/latest/download/install.sh | sh
+```
+
+On Windows, download `sqpt-x86_64-pc-windows-msvc.zip` from the [latest release](https://github.com/sqpt-hq/sqpt/releases/latest), extract it, and put `sqpt.exe` in a directory on your PATH.
 
 Or build it yourself. You need [Rust](https://www.rust-lang.org/tools/install). In a clone of this repository, run:
 
