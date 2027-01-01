@@ -367,3 +367,24 @@ fn exists_and_in_become_exists() {
 ";
     assert!(sql.ends_with(want), "{sql}");
 }
+
+#[test]
+fn functions_with_over() {
+    let model = "model m grain id as select id,
+        sum(k) over (partition by k) as total,
+        avg(d) over (order by id rows 6 preceding) as average,
+        lag(e, 2, 0) over (order by id desc) as previous,
+        id - lead(id) over (order by id nulls first) as next,
+        max(b) over () as any_b
+        from a;";
+    let sql = view("postgres", model);
+    for want in [
+        "  sum(a.k) over (partition by a.k) as total,\n",
+        "  cast(avg(a.d) over (order by a.id nulls last rows between 6 preceding and current row) as double precision) as average,\n",
+        "  lag(a.e, 2, 0) over (order by a.id desc nulls last) as previous,\n",
+        "  a.id - lead(a.id) over (order by a.id nulls first) as next,\n",
+        "  bool_or(a.b) over () as any_b\n",
+    ] {
+        assert!(sql.contains(want), "{want}{sql}");
+    }
+}

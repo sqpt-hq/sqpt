@@ -56,6 +56,11 @@ fn is_inexact(sql: &str) -> bool {
     sql.replace(" / 2", "").contains(" / ")
 }
 
+/// Whether it is only a `row_number()` or a rank
+fn is_number(sql: &str) -> bool {
+    ["row_number()", "rank()", "dense_rank()"].iter().any(|f| sql.starts_with(f))
+}
+
 /// Text to compare, without positions
 fn shape(p: &Program) -> String {
     let mut p = p.clone();
@@ -766,6 +771,11 @@ impl Gen<'_> {
     }
 
     fn row_number(&mut self, cols: &[Column], tables: usize) -> String {
+        format!("row_number() over ({})", self.over(cols, tables, true))
+    }
+
+    /// What is between the parentheses after `over`
+    fn over(&mut self, cols: &[Column], tables: usize, sorted: bool) -> String {
         let keys: Vec<Column> = cols.iter().filter(|c| c.1 != Type::Float).cloned().collect();
         let mut partition = vec![];
         for _ in 0..*self.rng.pick(&[0, 1, 1, 1, 2]) {
@@ -776,6 +786,13 @@ impl Gen<'_> {
                     c
                 });
             }
+        }
+        if !sorted {
+            return if partition.is_empty() {
+                String::new()
+            } else {
+                format!("partition by {}", partition.join(", "))
+            };
         }
         let mut order = vec![];
         for _ in 0..1 + self.rng.below(2) {
@@ -799,7 +816,77 @@ impl Gen<'_> {
         } else {
             format!("partition by {} ", partition.join(", "))
         };
-        format!("row_number() over ({part}order by {})", order.join(", "))
+        format!("{part}order by {}", order.join(", "))
+    }
+
+    /// A column with a function with `over`, and sometimes columns to compare it with
+    fn window(&mut self, cols: &[Column], tables: usize) -> Vec<Column> {
+        let numeric: Vec<Column> = cols.iter().filter(|c| matches!(c.1, Type::Int | Type::Decimal)).cloned().collect();
+        let (any, any_type) = self.column(cols, None).unwrap();
+        let (c, t) = self.column(&numeric, None).unwrap_or((any.clone(), any_type));
+        let (call, ty) = match self.rng.below(14) {
+            0..=2 => ("row_number()".into(), Type::Int),
+            3 => ("rank()".into(), Type::Int),
+            4 => ("dense_rank()".into(), Type::Int),
+            5 | 6 => {
+                let name = self.rng.pick(&["lag", "lead"]);
+                let rest = match self.rng.below(4) {
+                    0 | 1 => String::new(),
+                    2 => ", 2".into(),
+                    _ if matches!(any_type, Type::Int | Type::Decimal | Type::Float) => {
+                        format!(", 1, {}", self.rng.pick(&["0", "1", "-1"]))
+                    }
+                    _ => format!(", 1, {}", self.constant(any_type)),
+                };
+                (format!("{name}({any}{rest})"), any_type)
+            }
+            7 => ("count(*)".into(), Type::Int),
+            8 => (format!("count({any})"), Type::Int),
+            9 => (format!("{}({any})", self.rng.pick(&["min", "max"])), any_type),
+            10 if !numeric.is_empty() => (format!("avg({c})"), Type::Float),
+            _ if !numeric.is_empty() => (format!("sum({c})"), t),
+            _ => (format!("max({any})"), any_type),
+        };
+        let aggregate = ["sum", "count", "min", "max", "avg"].iter().any(|f| call.starts_with(f));
+        let sorted = !aggregate || self.rng.chance(50);
+        let mut over = self.over(cols, tables, sorted);
+        if aggregate && sorted && self.rng.chance(50) {
+            over += self.rng.pick(&[
+                " rows between 1 preceding and current row",
+                " rows 1 preceding",
+                " rows between unbounded preceding and current row",
+                " rows between 2 preceding and 1 preceding",
+                " rows between 1 preceding and 1 following",
+                " rows between current row and unbounded following",
+                " rows between 1 following and 2 following",
+            ]);
+        }
+        let filter = if aggregate && self.rng.chance(10) {
+            format!(" filter (where {})", self.condition(cols))
+        } else {
+            String::new()
+        };
+        let x = format!("{call}{filter} over ({over})");
+        let used = if call.contains(&c) { (c.clone(), t) } else { (any, any_type) };
+        let number = matches!(ty, Type::Int | Type::Decimal);
+        match self.rng.below(12) {
+            // With the value of the current row, which a total is often at least as large as
+            0..=2 if aggregate => vec![used, (x, ty)],
+            3 if number && !numeric.is_empty() => vec![(format!("{c} - {x}"), if t == ty { t } else { Type::Decimal })],
+            4 if number && !numeric.is_empty() => vec![(format!("{c} / nullif({x}, 0)"), Type::Float)],
+            // What is known in the branch says nothing about the other rows
+            5 | 6 => {
+                let cond = match self.rng.below(3) {
+                    0 => format!("{} is not null", used.0),
+                    1 if number && used.1 == ty => format!("{} >= 0", used.0),
+                    _ => self.condition(cols),
+                };
+                let other = self.constant(ty);
+                vec![(format!("case when {cond} then {x} else {other} end"), ty)]
+            }
+            7 if ty != Type::Float => vec![(format!("coalesce({x}, {})", self.constant(ty)), ty)],
+            _ => vec![(x, ty)],
+        }
     }
 
     /// One SELECT in a `union`. The column types match `types`
@@ -1148,15 +1235,20 @@ impl Gen<'_> {
             }
         }
         if shape < 6 && self.rng.chance(25) {
-            let rank = self.row_number(&usable, n);
-            items.push((rank, Type::Int));
+            let window = self.window(&usable, n);
+            items.extend(window);
         }
-        let ranked = items.last().filter(|i| i.0.starts_with("row_number")).map(|_| items.len() - 1);
+        let ranked = items.last().filter(|i| is_number(&i.0)).map(|_| items.len() - 1);
         if shape < 6 && self.rng.chance(12) {
             let number = match ranked {
                 Some(i) if self.rng.chance(50) => format!("c{i}"),
                 _ => {
                     let number = self.row_number(&usable, n);
+                    let number = match self.rng.below(10) {
+                        0 => number.replacen("row_number", "rank", 1),
+                        1 => number.replacen("row_number", "dense_rank", 1),
+                        _ => number,
+                    };
                     // The keys alone are the grain only if they are in the output
                     if let Some((_, keys)) = number.split_once("(partition by ").filter(|_| self.rng.chance(60)) {
                         let key = keys.split([' ', ',']).next().unwrap();
@@ -1223,7 +1315,7 @@ impl Gen<'_> {
         let ranks = items
             .iter()
             .zip(&out)
-            .filter(|(i, _)| i.0.starts_with("row_number"))
+            .filter(|(i, _)| is_number(&i.0))
             .map(|(_, o)| o.0.clone())
             .collect();
         let exact = items.iter().zip(out).filter(|(i, _)| !is_inexact(&i.0));

@@ -149,6 +149,8 @@ struct Prover<'a> {
     /// This can enter the branches of a `case` in A, where the same conditions are known. Checking them again there would multiply the
     /// time with each level, so they are not used. Knowing less there is safe
     choosing: bool,
+    /// What is known about all rows of the query, for the arguments of functions with `over`
+    every_row: Option<Rc<Prover<'a>>>,
     /// Has to be emptied when anything above changes
     found: Found,
 }
@@ -164,6 +166,10 @@ impl<'a> Prover<'a> {
         s.apply_upstream();
         s.apply_upstream();
         s.collect_fds();
+        if q.items.iter().chain(&q.qualify).any(|e| !e.windows().is_empty()) {
+            s.every_row = Some(Rc::new(s.clone()));
+            s.found = Found::default();
+        }
         s
     }
 
@@ -186,6 +192,7 @@ impl<'a> Prover<'a> {
             converting: false,
             one_row: false,
             choosing: false,
+            every_row: None,
             found: Found::default(),
         }
     }
@@ -308,19 +315,9 @@ impl<'a> Prover<'a> {
                     ..Range::any()
                 }
             }
-            Expr::RowNumber { .. } => Range {
-                lo: Some((Dec::ONE, false)),
-                ..Range::any()
-            },
+            Expr::Window(w) => self.window_range(w, &part),
             Expr::Agg(AggFunc::Min | AggFunc::Max, _, Some(a)) => self.range(a),
-            Expr::Agg(AggFunc::Sum, _, Some(a)) => {
-                let mut r = self.range(a);
-                if self.fault != Fault::SumKeepsNegativeBound {
-                    r.lo = r.lo.filter(|(v, _)| *v >= Dec::ZERO);
-                }
-                r.hi = r.hi.filter(|(v, _)| *v <= Dec::ZERO);
-                r
-            }
+            Expr::Agg(AggFunc::Sum, _, Some(a)) => self.range(a).of_sum(self.fault),
             _ => Range::any(),
         };
         for (x, known) in &self.ranges {

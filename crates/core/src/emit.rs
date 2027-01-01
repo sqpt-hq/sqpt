@@ -10,7 +10,7 @@ use crate::dialect::{Dialect, DuckDb};
 use crate::digits::{self, Digits};
 use crate::eval::convert_constant;
 use crate::ir::*;
-use sqpt_syntax::ast::{AggFunc, BinOp, JoinKind, Type};
+use sqpt_syntax::ast::{AggFunc, BinOp, Frame, JoinKind, Type};
 use sqpt_syntax::time::format_timestamp;
 use sqpt_syntax::{Dec, Span};
 
@@ -90,6 +90,70 @@ impl Printer<'_> {
             Func::Extract(part) => format!("cast(extract({} from {list}) as bigint)", part.name()),
             Func::Days => all(" - "),
             Func::Like(_) => self.like(l, *f, false),
+        }
+    }
+
+    /// The name of the function in this dialect
+    fn aggregate(&self, f: AggFunc, of: &Expr) -> &'static str {
+        let is_bool = || of.ty(&self.ty) == Some(Type::Bool);
+        match (f, self.d.bool_min_max()) {
+            (AggFunc::Min, Some((min, _))) if is_bool() => min,
+            (AggFunc::Max, Some((_, max))) if is_bool() => max,
+            _ => f.name(),
+        }
+    }
+
+    /// Converts the result of `avg` to floating point
+    fn average(&self, sql: String) -> String {
+        match self.d.float_type() {
+            Some(t) => format!("cast({sql} as {t})"),
+            None => sql,
+        }
+    }
+
+    fn window(&self, w: &Window) -> String {
+        let call = match &w.func {
+            WindowFunc::RowNumber => "row_number()".into(),
+            WindowFunc::Rank { dense: false } => "rank()".into(),
+            WindowFunc::Rank { dense: true } => "dense_rank()".into(),
+            WindowFunc::Agg(_, None) => "count(*)".into(),
+            WindowFunc::Agg(f, Some(x)) => format!("{}({})", self.aggregate(*f, x), self.expr(x)),
+            WindowFunc::Shift { x, by, default } => {
+                let name = if *by < 0 { "lag" } else { "lead" };
+                let rest = match default {
+                    Some(d) => format!(", {}, {}", by.abs(), self.expr(d)),
+                    None if by.abs() == 1 => String::new(),
+                    None => format!(", {}", by.abs()),
+                };
+                format!("{name}({}{rest})", self.expr(x))
+            }
+        };
+        let mut over = vec![];
+        if !w.partition.is_empty() {
+            over.push(format!("partition by {}", self.list(&w.partition)));
+        }
+        if !w.order.is_empty() {
+            // The position of NULLs differs between dialects, so always write it
+            let key = |o: &Order| {
+                let (desc, nulls) = (if o.desc { " desc" } else { "" }, if o.nulls_first { "first" } else { "last" });
+                format!("{}{desc} nulls {nulls}", self.expr(&o.expr))
+            };
+            over.push(format!("order by {}", w.order.iter().map(key).collect::<Vec<_>>().join(", ")));
+        }
+        if let Some(Frame { from, to }) = w.frame {
+            let bound = |n: Option<i64>, unlimited: &str| match n {
+                None => format!("unbounded {unlimited}"),
+                Some(0) => "current row".into(),
+                Some(n) if n < 0 => format!("{} preceding", -n),
+                Some(n) => format!("{n} following"),
+            };
+            over.push(format!("rows between {} and {}", bound(from, "preceding"), bound(to, "following")));
+        }
+        let sql = format!("{call} over ({})", over.join(" "));
+        if matches!(w.func, WindowFunc::Agg(AggFunc::Avg, _)) {
+            self.average(sql)
+        } else {
+            sql
         }
     }
 
@@ -221,26 +285,10 @@ impl Printer<'_> {
                 }
                 s + " end"
             }
-            Expr::RowNumber { partition, order } => {
-                let mut s = "row_number() over (".to_string();
-                if !partition.is_empty() {
-                    s += &format!("partition by {} ", self.list(partition));
-                }
-                // The position of NULLs differs between dialects, so always write it
-                let key = |o: &Order| {
-                    let (desc, nulls) = (if o.desc { " desc" } else { "" }, if o.nulls_first { "first" } else { "last" });
-                    format!("{}{desc} nulls {nulls}", self.expr(&o.expr))
-                };
-                s + &format!("order by {})", order.iter().map(key).collect::<Vec<_>>().join(", "))
-            }
+            Expr::Window(w) => self.window(w),
             Expr::Agg(_, _, None) => "count(*)".into(),
             Expr::Agg(f, distinct, Some(a)) => {
-                let is_bool = || a.ty(&self.ty) == Some(Type::Bool);
-                let name = match (f, self.d.bool_min_max()) {
-                    (AggFunc::Min, Some((min, _))) if is_bool() => min,
-                    (AggFunc::Max, Some((_, max))) if is_bool() => max,
-                    _ => f.name(),
-                };
+                let name = self.aggregate(*f, a);
                 // distinct does not change min / max, so leave it out
                 let distinct = if *distinct && !matches!(f, AggFunc::Min | AggFunc::Max) {
                     "distinct "
@@ -248,10 +296,7 @@ impl Printer<'_> {
                     ""
                 };
                 let s = format!("{name}({distinct}{})", self.expr(a));
-                match self.d.float_type() {
-                    Some(t) if *f == AggFunc::Avg => format!("cast({s} as {t})"),
-                    _ => s,
-                }
+                if *f == AggFunc::Avg { self.average(s) } else { s }
             }
         }
     }

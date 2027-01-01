@@ -254,6 +254,7 @@ impl Builder<'_> {
             args: None,
             merged: vec![],
             unnamed: None,
+            windows: false,
         };
         for c in &s.columns {
             if let Some(e) = &c.check {
@@ -508,6 +509,7 @@ impl Builder<'_> {
             args: None,
             merged: vec![],
             unnamed: None,
+            windows: false,
         };
         let mut tables = vec![];
         for ((t, join, on, using), rel) in refs.into_iter().zip(ids) {
@@ -569,9 +571,9 @@ impl Builder<'_> {
         }
         let mut items = vec![];
         let mut cols: Vec<Output> = vec![];
+        scope.windows = true;
         for it in &s.items {
             let (e, ty) = match &it.expr.kind {
-                ExprKind::RowNumber { partition, order } => (scope.row_number(partition, order)?, Some(Type::Int)),
                 // The type may come from the other SELECTs in a union
                 ExprKind::Null => (Expr::Null, None),
                 _ => scope.typed(&it.expr).map(|(e, t)| (e, Some(t)))?,
@@ -599,6 +601,7 @@ impl Builder<'_> {
             });
             items.push(e);
         }
+        scope.windows = false;
         let having = s.having.as_ref().map(|e| scope.boolean(e, "HAVING").map(|x| x.0)).transpose()?;
         let named: Vec<_> = cols.iter().map(|c| c.name.clone()).zip(items.iter().cloned()).collect();
         let qualify = s.qualify.as_ref().map(|e| scope.qualify(e, &named)).transpose()?;
@@ -612,14 +615,9 @@ impl Builder<'_> {
             qualify,
         };
         if q.is_aggregate() {
-            let mut exprs = s.items.iter().map(|i| &i.expr).chain(&s.qualify);
-            if let Some(e) =
-                exprs.find(|e| matches!(e.kind, ExprKind::RowNumber { .. }) || s.qualify.as_ref().is_some_and(|q| q.span == e.span))
-            {
-                return Err(Some(
-                    Diagnostic::new(e.span, "`row_number()` cannot be in the same SELECT as an aggregate or GROUP BY")
-                        .note("aggregate in a WITH first, and then number its rows"),
-                ));
+            let windows = s.items.iter().find_map(|i| find_window(&i.expr));
+            if let Some(span) = windows.or(s.qualify.as_ref().map(|q| q.span)) {
+                return Err(Some(grouped_window(span)));
             }
             for (e, a) in q
                 .items

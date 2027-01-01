@@ -535,7 +535,7 @@ impl<'a> Prover<'a> {
             return None;
         }
         match e {
-            Expr::Agg(..) | Expr::RowNumber { .. } => None,
+            Expr::Agg(..) | Expr::Window(_) => None,
             // If a branch of a floating-point expression is decimal, replacing the expression with it would change the comparison (no rounding)
             Expr::Case(..) | Expr::Coalesce(_) if self.ty(e) != Some(Type::Float) => Some(e.clone()),
             e => e.children().into_iter().find_map(|c| self.branching(c)),
@@ -628,7 +628,7 @@ impl<'a> Prover<'a> {
                     }
                 },
             };
-            let put = |e: &Expr| e.replace(&|x| (*x == branch).then(|| result.clone()));
+            let put = |e: &Expr| e.replace_here(&|x| (*x == branch).then(|| result.clone()));
             // Do not repeat the explanation when several case expressions have the same condition
             let repeated = path.contains(&label);
             if !repeated {

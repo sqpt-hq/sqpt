@@ -505,9 +505,89 @@ impl Parser<'_> {
         Ok(ExprKind::Extract { part, expr })
     }
 
-    /// The rest after `row_number(`
-    pub(super) fn row_number(&mut self) -> Result<ExprKind> {
+    /// The rest after `row_number(`, `rank(`, `dense_rank(`, `lag(` or `lead(`
+    fn window_call(&mut self, name: &str) -> Result<ExprKind> {
+        let func = match name {
+            "row_number" => WindowFunc::RowNumber,
+            "rank" | "dense_rank" => WindowFunc::Rank { dense: name != "rank" },
+            _ => {
+                let expr = self.expr()?;
+                let mut by = 1;
+                let mut default = None;
+                if self.eat_sym(",") {
+                    by = self.rows_away("a number of rows, at least 1")?;
+                    if by == 0 {
+                        return Err(Diagnostic::new(
+                            self.toks[self.pos - 1].span,
+                            format!("`{name}` needs at least 1 row"),
+                        ));
+                    }
+                    if self.eat_sym(",") {
+                        default = Some(self.expr()?);
+                    }
+                }
+                let by = if name == "lag" { -by } else { by };
+                WindowFunc::Shift { expr, by, default }
+            }
+        };
         self.expect_sym(")")?;
+        self.over(func, name)
+    }
+
+    /// A number of rows in a window
+    fn rows_away(&mut self, wanted: &str) -> Result<i64> {
+        let Tok::Number(n) = &self.peek().tok else {
+            return self.unexpected(wanted);
+        };
+        let n = n.parse().ok().filter(|n| *n <= 1_000_000);
+        let n = n.ok_or_else(|| Diagnostic::new(self.peek().span, "the number of rows must be a whole number up to 1000000"))?;
+        self.next();
+        Ok(n)
+    }
+
+    /// `unbounded preceding`, `6 preceding`, `current row` and so on. None has no limit
+    fn bound(&mut self, last: bool) -> Result<Option<i64>> {
+        let start = self.peek().span;
+        if self.eat("current") {
+            self.expect("row")?;
+            return Ok(Some(0));
+        }
+        let n = if self.eat("unbounded") {
+            None
+        } else {
+            Some(self.rows_away("`unbounded`, `current row` or a number of rows")?)
+        };
+        let after = self.eat("following");
+        if !after {
+            self.expect("preceding")?;
+        }
+        if n.is_none() && after != last {
+            return Err(Diagnostic::new(
+                start,
+                "these rows are in the wrong order. Write the earlier row first",
+            ));
+        }
+        Ok(n.map(|n| if after { n } else { -n }))
+    }
+
+    fn order_key(&mut self) -> Result<OrderKey> {
+        let expr = self.expr()?;
+        let desc = self.eat("desc");
+        if !desc {
+            self.eat("asc");
+        }
+        let nulls_first = self.eat("nulls") && {
+            let first = self.eat("first");
+            if !first {
+                self.expect("last")?;
+            }
+            first
+        };
+        Ok(OrderKey { expr, desc, nulls_first })
+    }
+
+    /// `over (...)` after the function `name`
+    fn over(&mut self, func: WindowFunc, name: &str) -> Result<ExprKind> {
         self.expect("over")?;
         let open = self.expect_sym("(")?;
         let mut partition = vec![];
@@ -518,33 +598,57 @@ impl Parser<'_> {
                 partition.push(self.expr()?);
             }
         }
-        if self.at_sym(")") {
-            return Err(Diagnostic::new(open.to(self.peek().span), "`row_number()` needs `order by`")
-                .note("without an order, it is not fixed which row gets number 1"));
+        let aggregate = matches!(func, WindowFunc::Agg { .. });
+        if !aggregate && self.at_sym(")") {
+            return Err(Diagnostic::new(open.to(self.peek().span), format!("`{name}()` needs `order by`"))
+                .note("without an order, it is not fixed which row comes first"));
         }
-        self.expect("order")?;
-        self.expect("by")?;
         let mut order = vec![];
-        loop {
-            let expr = self.expr()?;
-            let desc = self.eat("desc");
-            if !desc {
-                self.eat("asc");
+        if !self.at_sym(")") {
+            self.expect("order")?;
+            self.expect("by")?;
+            order.push(self.order_key()?);
+            while self.eat_sym(",") {
+                order.push(self.order_key()?);
             }
-            let nulls_first = self.eat("nulls") && {
-                let first = self.eat("first");
-                if !first {
-                    self.expect("last")?;
-                }
-                first
+        }
+        let start = self.peek().span;
+        let mut frame = None;
+        if self.at("range") || self.at("groups") {
+            return Err(Diagnostic::new(start, "only `rows between ... and ...` is supported here")
+                .note("without it, a running total adds all rows up to the current one and those with the same order, which is `range between unbounded preceding and current row`"));
+        }
+        if self.eat("rows") {
+            let (from, to) = if self.eat("between") {
+                let from = self.bound(false)?;
+                self.expect("and")?;
+                (from, self.bound(true)?)
+            } else {
+                (self.bound(false)?, Some(0))
             };
-            order.push(OrderKey { expr, desc, nulls_first });
-            if !self.eat_sym(",") {
-                break;
+            let span = start.to(self.toks[self.pos - 1].span);
+            if !aggregate {
+                return Err(Diagnostic::new(span, format!("`{name}()` cannot have `rows`")));
             }
+            if from.zip(to).is_some_and(|(a, b)| a > b) {
+                return Err(Diagnostic::new(
+                    span,
+                    "these rows are in the wrong order. Write the earlier row first",
+                ));
+            }
+            frame = Some(Frame { from, to });
         }
         self.expect_sym(")")?;
-        Ok(ExprKind::RowNumber { partition, order })
+        // All rows, so the order does not matter
+        if frame == Some(Frame { from: None, to: None }) {
+            (frame, order) = (None, vec![]);
+        }
+        Ok(ExprKind::Window(Box::new(Window {
+            func,
+            partition,
+            order,
+            frame,
+        })))
     }
 
     /// The rest of a call of a user-defined function, after the `(`
@@ -564,8 +668,8 @@ impl Parser<'_> {
     }
 
     pub(super) fn call(&mut self, name: &str, start: Span) -> Result<ExprKind> {
-        if name == "row_number" {
-            return self.row_number();
+        if matches!(name, "row_number" | "rank" | "dense_rank" | "lag" | "lead") {
+            return self.window_call(name);
         }
         let func = match name {
             "sum" => AggFunc::Sum,
@@ -627,7 +731,15 @@ impl Parser<'_> {
             filter = Some(Box::new(self.expr()?));
             self.expect_sym(")")?;
         }
-        if self.at("over") || self.at("filter") {
+        if self.at("over") {
+            if distinct {
+                return Err(Diagnostic::new(start.to(self.peek().span), "`distinct` cannot be used with `over`")
+                    .note("remove the duplicates in a WITH first"));
+            }
+            let (arg, filter) = (arg.map(|x| *x), filter.map(|x| *x));
+            return self.over(WindowFunc::Agg { func, arg, filter }, name);
+        }
+        if self.at("filter") {
             return self.unexpected("");
         }
         Ok(ExprKind::Agg {

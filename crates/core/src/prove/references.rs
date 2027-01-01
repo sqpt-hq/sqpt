@@ -71,13 +71,22 @@ impl<'a> Prover<'a> {
             Expr::Case(w, els) => all(w.iter().map(|(_, v)| v).chain(els.as_deref()).collect()),
             Expr::Coalesce(l) => all(l.iter().collect()),
             Expr::Agg(AggFunc::Min | AggFunc::Max, _, Some(a)) => self.refers_after(a, to, filtered),
+            // This only uses what holds for all rows
+            Expr::Window(w) => self
+                .window_sources(w)
+                .and_then(|(x, default)| all([x].into_iter().chain(default).collect())),
             _ => None,
         };
         direct.or(matched)
     }
 
     pub(super) fn refs(&self, i: usize) -> Vec<(Column, Deps)> {
-        let e = &self.q.items[i];
+        let mut e = &self.q.items[i];
+        if let Expr::Window(w) = e
+            && let Some((x, None)) = self.window_sources(w)
+        {
+            e = x;
+        }
         let mut v = match e {
             Expr::Col(t, c) => self.column_refs(*t, *c),
             _ => vec![],
