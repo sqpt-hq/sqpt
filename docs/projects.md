@@ -13,14 +13,15 @@ sqpt init my_project    # or `sqpt init` for the current directory
 ```text
 my_project/
   sqpt.toml       settings
-  README.md       empty, for you to fill in
+  README.md       what the directories and commands are for. Change it as you like
+  .gitignore      keeps the generated files in sqpt-out out of Git
   sqls/
     raw/          views that receive the tables of the database
     facts/
     dimensions/
 ```
 
-`init` never overwrites a file. The three directories are only a suggestion: you can rename or remove them, and add others at any depth.
+`init` never overwrites a file. If there is already a `.gitignore`, it says which line to add. The three directories are only a suggestion: you can rename or remove them, and add others at any depth.
 
 Run the commands anywhere inside the project. They always use all files of the project together, and `build` writes to `sqpt-out` in the project directory:
 

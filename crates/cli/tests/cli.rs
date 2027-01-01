@@ -792,13 +792,29 @@ fn init_creates_a_project() {
     for f in ["raw", "facts", "dimensions"] {
         assert!(d.0.join("p/sqls").join(f).join(".gitkeep").is_file());
     }
-    // The settings can be read, and there is nothing to check yet
-    let (code, out) = d.run(&["check", "p"]);
-    assert!(code == 2 && out.contains("no .sqpt files yet"), "{out}");
+    assert_eq!(fs::read_to_string(d.0.join("p/.gitignore")).unwrap(), "/sqpt-out/\n");
+    assert!(!out.contains("Add this line") && out.contains("Then run `sqpt check p`"), "{out}");
+    // The settings can be read, and there is nothing to check yet. Both messages have an example, and it passes
+    let (code, missing) = d.run(&["check", "p"]);
+    assert!(code == 2 && missing.contains("no .sqpt files yet"), "{missing}");
+    for text in [out, missing] {
+        let (_, example) = text.split_once("in p/sqls/raw/orders.sqpt:\n").expect(&text);
+        d.write("p/sqls/raw/orders.sqpt", example.split("The quick start").next().unwrap());
+        let (code, out) = d.run(&["check", "p"]);
+        assert!(code == 0 && out.contains("1 proven"), "{out}");
+    }
     let before = fs::read_to_string(d.0.join("p/sqpt.toml")).unwrap();
     let (code, out) = d.run(&["init", "p"]);
     assert!(code == 2 && out.contains("already exists"), "{out}");
     assert_eq!(fs::read_to_string(d.0.join("p/sqpt.toml")).unwrap(), before);
+    // An existing .gitignore is kept
+    for (text, complete) in [("*.log\n", false), ("*.log\nsqpt-out\n", true)] {
+        d.write("q/.gitignore", text);
+        let (code, out) = d.run(&["init", "q"]);
+        assert!(code == 0 && out.contains("Add this line") != complete, "{out}");
+        assert_eq!(fs::read_to_string(d.0.join("q/.gitignore")).unwrap(), text);
+        fs::remove_file(d.0.join("q/sqpt.toml")).unwrap();
+    }
     assert_eq!(d.run(&["init", "a", "b"]).0, 2);
     assert_eq!(d.run(&["init", "--nope"]).0, 2);
 }
