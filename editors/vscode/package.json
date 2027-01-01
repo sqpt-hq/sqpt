@@ -2,7 +2,7 @@
   "name": "sqpt",
   "displayName": "sqpt (SQL Proof Tool)",
   "description": "Proves the contracts in .sqpt files as you write",
-  "version": "0.1.0-alpha.1",
+  "version": "0.1.0-alpha.2",
   "publisher": "sqpt",
   "private": true,
   "icon": "icon.png",
