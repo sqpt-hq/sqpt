@@ -10,7 +10,7 @@ use crate::dialect::{Dialect, DuckDb};
 use crate::digits::{self, Digits};
 use crate::eval::convert_constant;
 use crate::ir::*;
-use sqpt_syntax::ast::{AggFunc, BinOp, Frame, JoinKind, Type};
+use sqpt_syntax::ast::{AggFunc, BinOp, Frame, JoinKind, SetOp, Type};
 use sqpt_syntax::time::format_timestamp;
 use sqpt_syntax::{Dec, Span};
 
@@ -111,6 +111,24 @@ impl Printer<'_> {
         }
     }
 
+    fn order(&self, l: &[Order]) -> String {
+        // The position of NULLs differs between dialects, so always write it
+        let key = |o: &Order| {
+            let (desc, nulls) = (if o.desc { " desc" } else { "" }, if o.nulls_first { "first" } else { "last" });
+            format!("{}{desc} nulls {nulls}", self.expr(&o.expr))
+        };
+        l.iter().map(key).collect::<Vec<_>>().join(", ")
+    }
+
+    fn string_agg(&self, s: &StringAgg) -> String {
+        let (x, separator) = (self.expr(&s.x), self.d.string(&s.separator));
+        if s.distinct {
+            let desc = if s.order[0].desc { " desc" } else { "" };
+            return self.d.string_agg(&format!("distinct {x}"), &separator, &format!("{x}{desc}"));
+        }
+        self.d.string_agg(&x, &separator, &self.order(&s.order))
+    }
+
     fn window(&self, w: &Window) -> String {
         let call = match &w.func {
             WindowFunc::RowNumber => "row_number()".into(),
@@ -133,12 +151,7 @@ impl Printer<'_> {
             over.push(format!("partition by {}", self.list(&w.partition)));
         }
         if !w.order.is_empty() {
-            // The position of NULLs differs between dialects, so always write it
-            let key = |o: &Order| {
-                let (desc, nulls) = (if o.desc { " desc" } else { "" }, if o.nulls_first { "first" } else { "last" });
-                format!("{}{desc} nulls {nulls}", self.expr(&o.expr))
-            };
-            over.push(format!("order by {}", w.order.iter().map(key).collect::<Vec<_>>().join(", ")));
+            over.push(format!("order by {}", self.order(&w.order)));
         }
         if let Some(Frame { from, to }) = w.frame {
             let bound = |n: Option<i64>, unlimited: &str| match n {
@@ -286,6 +299,7 @@ impl Printer<'_> {
                 s + " end"
             }
             Expr::Window(w) => self.window(w),
+            Expr::StringAgg(s) => self.string_agg(s),
             Expr::Agg(_, _, None) => "count(*)".into(),
             Expr::Agg(f, distinct, Some(a)) => {
                 let name = self.aggregate(*f, a);
@@ -351,7 +365,7 @@ impl Emitter<'_> {
     pub fn physical(&self, r: RelId) -> String {
         match &self.p.rels[r].kind {
             RelKind::Source { table, .. } => table.iter().map(|p| self.ident(p)).collect::<Vec<_>>().join("."),
-            RelKind::Part { .. } => unreachable!("nothing refers to a SELECT in a union"),
+            RelKind::Part { .. } => unreachable!("nothing refers to one of several SELECTs"),
             RelKind::Cte { .. } => self.ident(&self.p.rels[r].name),
             RelKind::Model { .. } => {
                 let schema: String = self.schema.iter().flat_map(|s| s.split('.')).map(|s| self.ident(s) + ".").collect();
@@ -362,8 +376,11 @@ impl Emitter<'_> {
 
     pub fn select_sql(&self, r: RelId) -> String {
         let rel = &self.p.rels[r];
-        if let Some((parts, all)) = rel.union() {
-            let word = if all { "union all" } else { self.d.union_distinct() };
+        if let Some(written) = rel.full_join() {
+            return self.query_sql(written, &rel.cols, &[]);
+        }
+        if let Some((parts, op)) = rel.parts() {
+            let word = if op == SetOp::UnionAll { "union all" } else { self.d.set_op(op) };
             let places: Vec<_> = (0..rel.cols.len()).map(|c| digits::union_places(self.p, parts, c)).collect();
             let part = |x: &RelId| {
                 let part = &self.p.rels[*x];
@@ -409,6 +426,7 @@ impl Emitter<'_> {
                 None => "from",
                 Some(JoinKind::Inner) => "join",
                 Some(JoinKind::Left) => "left join",
+                Some(JoinKind::Full) => "full join",
                 Some(JoinKind::Cross) => "cross join",
                 Some(JoinKind::Exists | JoinKind::NotExists) => unreachable!("left out above"),
             };

@@ -2,7 +2,7 @@
 //! The random tests check that its results match DuckDB.
 
 use crate::ir::*;
-use sqpt_syntax::ast::{AggFunc, BinOp, Frame, JoinKind, Type};
+use sqpt_syntax::ast::{AggFunc, BinOp, Frame, JoinKind, SetOp, Type};
 use sqpt_syntax::time::{DAY, add_months, date_of, format_timestamp, from_local_time, in_range, local_time, start_of_date, truncate};
 use sqpt_syntax::{Dec, Round, valid_date};
 use std::cmp::Ordering;
@@ -466,6 +466,30 @@ fn eval(e: &Expr, env: &Env) -> R<Value> {
             let (_, values) = found.iter().find(|(x, _)| *x == &**w).expect("calculated before");
             values[i].clone()
         }
+        Expr::StringAgg(s) => {
+            let mut found: Vec<(Row, String)> = vec![];
+            for row in env.group.expect("aggregates appear only in aggregate queries") {
+                let env = Env {
+                    rounding: env.rounding,
+                    row,
+                    group: None,
+                    windows: None,
+                };
+                let keys = s.order.iter().map(|o| eval(&o.expr, &env)).collect::<R<Row>>()?;
+                if let Value::Text(x) = eval(&s.x, &env)?
+                    && !(s.distinct && found.iter().any(|(_, y)| *y == x))
+                {
+                    found.push((keys, x));
+                }
+            }
+            if found.is_empty() {
+                return Ok(Value::Null);
+            }
+            // In a tie, the earlier row comes first
+            found.sort_by(|(a, _), (b, _)| by_keys(&s.order, a, b));
+            let texts: Vec<_> = found.into_iter().map(|(_, x)| x).collect();
+            Value::Text(texts.join(&s.separator))
+        }
         Expr::Agg(f, distinct, arg) => {
             let rows = env.group.expect("aggregates appear only in aggregate queries");
             let Some(arg) = arg else {
@@ -521,6 +545,22 @@ fn eval(e: &Expr, env: &Env) -> R<Value> {
     })
 }
 
+/// Compares the values of the keys in `order`
+fn by_keys(order: &[Order], a: &Row, b: &Row) -> Ordering {
+    let each = order.iter().zip(a.iter().zip(b)).map(|(o, (a, b))| match (a, b) {
+        (Value::Null, Value::Null) => Ordering::Equal,
+        (Value::Null, _) if o.nulls_first => Ordering::Less,
+        (Value::Null, _) => Ordering::Greater,
+        (_, Value::Null) if o.nulls_first => Ordering::Greater,
+        (_, Value::Null) => Ordering::Less,
+        _ => {
+            let c = compare(a, b).unwrap_or(Ordering::Equal);
+            if o.desc { c.reverse() } else { c }
+        }
+    });
+    each.fold(Ordering::Equal, Ordering::then)
+}
+
 /// The result of a window function for each row. In a tie, the earlier row comes first
 fn window(w: &Window, rows: &[Vec<&Row>], rounding: Rounding) -> R<Vec<Value>> {
     let env = |row| Env {
@@ -536,20 +576,7 @@ fn window(w: &Window, rows: &[Vec<&Row>], rounding: Rounding) -> R<Vec<Value>> {
         let keys = w.order.iter().map(|o| eval(&o.expr, &env)).collect::<R<Row>>()?;
         groups.entry(part).or_default().push((keys, i));
     }
-    let order = |a: &Row, b: &Row| {
-        let each = w.order.iter().zip(a.iter().zip(b)).map(|(o, (a, b))| match (a, b) {
-            (Value::Null, Value::Null) => Ordering::Equal,
-            (Value::Null, _) if o.nulls_first => Ordering::Less,
-            (Value::Null, _) => Ordering::Greater,
-            (_, Value::Null) if o.nulls_first => Ordering::Greater,
-            (_, Value::Null) => Ordering::Less,
-            _ => {
-                let c = compare(a, b).unwrap_or(Ordering::Equal);
-                if o.desc { c.reverse() } else { c }
-            }
-        });
-        each.fold(Ordering::Equal, Ordering::then)
-    };
+    let order = |a: &Row, b: &Row| by_keys(&w.order, a, b);
     let mut out = vec![Value::Null; rows.len()];
     for mut g in groups.into_values() {
         g.sort_by(|(a, _), (b, _)| order(a, b));
@@ -768,13 +795,18 @@ pub fn compute(p: &Program, db: &mut Db, rels: &[RelId], rounding: Rounding) -> 
     for r in rels {
         if let Some(q) = p.rels[*r].query() {
             db[*r] = Some(run(p, db, q, rounding)?);
-        } else if let Some((parts, all)) = p.rels[*r].union() {
-            let mut rows: Vec<Row> = parts
-                .iter()
-                .flat_map(|x| db[*x].as_ref().expect("calculated in dependency order"))
-                .cloned()
-                .collect();
-            if !all {
+        } else if let Some((parts, op)) = p.rels[*r].parts() {
+            let of = |x: &RelId| db[*x].as_ref().expect("calculated in dependency order");
+            let mut rows = match op {
+                SetOp::UnionAll | SetOp::Union => parts.iter().flat_map(of).cloned().collect(),
+                SetOp::Except | SetOp::Intersect => {
+                    let others: Vec<HashSet<&Row>> = parts[1..].iter().map(|x| of(x).iter().collect()).collect();
+                    let mut rows = of(&parts[0]).clone();
+                    rows.retain(|r| others.iter().all(|o| o.contains(r) == (op == SetOp::Intersect)));
+                    rows
+                }
+            };
+            if op != SetOp::UnionAll {
                 let mut seen = HashSet::new();
                 rows.retain(|r| seen.insert(r.clone()));
             }

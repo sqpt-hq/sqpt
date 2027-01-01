@@ -321,9 +321,9 @@ impl Prover<'_> {
 /// Grains that can be proven and have no unnecessary column (up to 3 columns)
 pub fn grain_candidates(p: &Program, proof: &Proof, r: RelId) -> Vec<Vec<usize>> {
     let cx = Context::exact(p, &proof.facts);
-    let union = union::Union::new(cx, r, &[]);
+    let parts = Parts::new(cx, r, &[]);
     let prover = p.rels[r].query().map(|q| Prover::new(cx, q));
-    let proven = |cols: &[usize]| match (&union, &prover) {
+    let proven = |cols: &[usize]| match (&parts, &prover) {
         (Some(u), _) => u.grain(cols).is_ok(),
         (_, Some(p)) => p.grain(cols).is_some(),
         _ => false,

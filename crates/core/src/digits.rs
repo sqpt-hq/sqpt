@@ -190,7 +190,7 @@ pub fn union_places(p: &Program, parts: &[RelId], c: usize) -> Option<u32> {
 pub fn find(p: &Program) -> Vec<Vec<Digits>> {
     let mut out: Vec<Vec<Digits>> = vec![];
     for (r, rel) in p.rels.iter().enumerate() {
-        let digits = (0..rel.cols.len()).map(|c| match (&rel.kind, rel.query(), rel.union()) {
+        let digits = (0..rel.cols.len()).map(|c| match (&rel.kind, rel.written(), rel.parts()) {
             _ if rel.cols[c].ty == Type::Float => Digits::FLOAT,
             _ if rel.cols[c].ty != Type::Decimal => Digits::int(MAX_DIGITS),
             (RelKind::Source { digits, .. }, ..) => {

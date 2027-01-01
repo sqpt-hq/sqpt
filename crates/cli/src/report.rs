@@ -225,8 +225,14 @@ pub fn missing_grain(p: &Program, r: RelId, candidates: &[Vec<usize>]) -> Diagno
 /// A CTE is shown as `model.cte`
 pub fn full_name(p: &Program, r: RelId) -> String {
     for (owner, rel) in p.rels.iter().enumerate() {
-        if let Some(k) = rel.union().and_then(|(parts, _)| parts.iter().position(|x| *x == r)) {
-            return format!("{} (SELECT {})", full_name(p, owner), k + 1);
+        if let Some(k) = rel.parts().and_then(|(parts, _)| parts.iter().position(|x| *x == r)) {
+            let name = full_name(p, owner);
+            // The two parts of a FULL JOIN are one SELECT to the user
+            return if rel.full_join().is_some() {
+                name
+            } else {
+                format!("{name} (SELECT {})", k + 1)
+            };
         }
     }
     let owner = p
@@ -340,8 +346,8 @@ pub fn print(units: &[Unit], d: &dyn Dialect, files: &[SourceFile], list: bool) 
     let mut s = Summary::default();
     let list = list || units.iter().any(|u| u.proof.outcomes.iter().flatten().any(is_unproven));
     for u in units {
-        s.casts += u.proof.casts.len();
-        s.not_in += u.proof.not_in.len();
+        s.casts += casts(u.program, &u.proof).count();
+        s.not_in += not_in(u.program, &u.proof).count();
         print_claims(u.program, &u.proof, &mut s, list);
     }
     if list {
@@ -401,6 +407,31 @@ fn print_claims(p: &Program, proof: &Proof, s: &mut Summary, list: bool) {
     }
 }
 
+/// The same problem can be in both parts of a FULL JOIN. Keeps only the first of them
+fn once_per_full_join<'a, T>(
+    p: &'a Program,
+    all: &'a [T],
+    rel: impl Fn(&T) -> RelId + 'a,
+    same: impl Fn(&T, &T) -> bool + 'a,
+) -> impl Iterator<Item = &'a T> {
+    let first = |r: RelId| {
+        let pairs = p.rels.iter().filter(|x| x.full_join().is_some()).filter_map(|x| x.parts());
+        pairs.map(|(parts, _)| (parts[0], parts[1])).find(|(_, b)| *b == r).map(|(a, _)| a)
+    };
+    all.iter().filter(move |x| {
+        let first = first(rel(x));
+        !all.iter().any(|y| Some(rel(y)) == first && same(x, y))
+    })
+}
+
+fn casts<'a>(p: &'a Program, proof: &'a Proof) -> impl Iterator<Item = &'a BadCast> {
+    once_per_full_join(p, &proof.casts, |c| c.rel, |a, b| a.span == b.span)
+}
+
+fn not_in<'a>(p: &'a Program, proof: &'a Proof) -> impl Iterator<Item = &'a BadNotIn> {
+    once_per_full_join(p, &proof.not_in, |n| n.rel, |a, b| a.table == b.table)
+}
+
 /// Unproven contracts, gaps in `case` and ties in orders
 pub fn findings(p: &Program, proof: &Proof, exact: &Proof, d: &dyn Dialect) -> Vec<Finding> {
     let mut out = vec![];
@@ -414,9 +445,9 @@ pub fn findings(p: &Program, proof: &Proof, exact: &Proof, d: &dyn Dialect) -> V
             out.push(failure(p, proof, r, c, why));
         }
     }
-    out.extend(proof.casts.iter().map(|c| bad_cast(p, c)));
-    out.extend(proof.not_in.iter().map(|n| bad_not_in(p, n)));
-    for gap in &proof.gaps {
+    out.extend(casts(p, proof).map(|c| bad_cast(p, c)));
+    out.extend(not_in(p, proof).map(|n| bad_not_in(p, n)));
+    for gap in once_per_full_join(p, &proof.gaps, |g| g.rel, |a, b| a.column == b.column) {
         let place = match gap.column {
             Some(c) => format!("column `{}` of ", p.rels[gap.rel].cols[c].name),
             None => String::new(),
@@ -440,7 +471,7 @@ pub fn findings(p: &Program, proof: &Proof, exact: &Proof, d: &dyn Dialect) -> V
             format!(
                 "the order of {} in `{}` can have ties, so it is not fixed which row comes first",
                 tie.column
-                    .map_or("QUALIFY".into(), |c| format!("column `{}`", p.rels[tie.rel].cols[c].name)),
+                    .map_or(tie.place.into(), |c| format!("column `{}`", p.rels[tie.rel].cols[c].name)),
                 full_name(p, tie.rel),
             ),
         );

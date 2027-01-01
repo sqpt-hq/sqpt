@@ -7,10 +7,10 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The columns that column `c` is calculated from, one step back
 pub(super) fn inputs(p: &Program, r: RelId, c: usize) -> Vec<Column> {
     let rel = &p.rels[r];
-    if let Some(q) = rel.query() {
+    if let Some(q) = rel.written() {
         return q.items[c].columns().into_iter().map(|(t, c)| (q.tables[t].rel, c)).collect();
     }
-    rel.union()
+    rel.parts()
         .map_or(vec![], |(parts, _)| parts.iter().map(|part| (*part, c)).collect())
 }
 
@@ -30,9 +30,9 @@ pub(super) fn table_columns(p: &Program, start: Vec<Column>) -> BTreeSet<Column>
 /// The SELECTs of a relation: one, or those of its `union`
 pub(super) fn selects(p: &Program, r: RelId) -> Vec<&Query> {
     let rel = &p.rels[r];
-    match rel.union() {
-        Some((parts, _)) => parts.iter().flat_map(|part| selects(p, *part)).collect(),
-        None => rel.query().into_iter().collect(),
+    match (rel.written(), rel.parts()) {
+        (None, Some((parts, _))) => parts.iter().flat_map(|part| selects(p, *part)).collect(),
+        (q, _) => q.into_iter().collect(),
     }
 }
 
@@ -65,7 +65,7 @@ pub(super) fn inside(p: &Program, r: RelId) -> BTreeSet<RelId> {
                     .flat_map(|q| q.tables.iter().map(|t| t.rel))
                     .filter(|t| !is_table(p, *t)),
             );
-            stack.extend(rel.union().iter().flat_map(|(parts, _)| parts.iter()));
+            stack.extend(rel.parts().iter().flat_map(|(parts, _)| parts.iter()));
         }
     }
     out
@@ -77,10 +77,12 @@ pub(super) fn calculation(p: &Program, r: RelId, c: usize, name: &str, out: &mut
     if is_table(p, r) && !name.is_empty() {
         return; // Shown at that table
     }
-    if let Some((parts, _)) = rel.union() {
+    if rel.written().is_none()
+        && let Some((parts, _)) = rel.parts()
+    {
         return parts.iter().for_each(|part| calculation(p, *part, c, name, out));
     }
-    let Some(q) = rel.query() else { return };
+    let Some(q) = rel.written() else { return };
     let e = &q.items[c];
     if let Expr::Col(t, i) = e {
         let from = q.tables[*t].rel;

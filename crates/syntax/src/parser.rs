@@ -89,10 +89,9 @@ struct Parser<'a> {
 
 fn unsupported(word: &str) -> Option<&'static str> {
     Some(match word {
-        "intersect" | "except" => "the set operations INTERSECT / EXCEPT are not supported",
         "order" => "ORDER BY is not supported. The rows of a model have no order",
         "limit" | "offset" => "LIMIT / OFFSET is not supported",
-        "right" | "full" => "RIGHT / FULL JOIN is not supported",
+        "right" => "RIGHT JOIN is not supported. Swap the two tables and use a LEFT JOIN",
         "natural" => "NATURAL JOIN is not supported. Write the columns with USING",
         "over" => "OVER can only follow an aggregate function, `row_number`, `rank`, `dense_rank`, `lag` or `lead`",
         "window" => "WINDOW is not supported. Write the rows in each OVER",
@@ -678,25 +677,46 @@ impl Parser<'_> {
     fn body(&mut self) -> Result<Body> {
         let mut selects = vec![self.select()?];
         let mut kind = None;
-        while self.at("union") {
-            let span = self.next().span;
-            let all = self.eat("all");
-            if !all {
+        while self.at_set_op() {
+            let span = self.peek().span;
+            let union = self.at("union");
+            let mut op = match () {
+                _ if union => SetOp::Union,
+                _ if self.at("except") => SetOp::Except,
+                _ => SetOp::Intersect,
+            };
+            self.next();
+            if self.at("all") {
+                if !union {
+                    return Err(Diagnostic::new(
+                        span.to(self.peek().span),
+                        format!("`{0} all` is not supported. Use `{0}`, which also removes duplicates", op.name()),
+                    ));
+                }
+                self.next();
+                op = SetOp::UnionAll;
+            } else {
                 self.eat("distinct");
             }
-            if kind.is_some_and(|k| k != all) {
-                return Err(
-                    Diagnostic::new(span, "`union` and `union all` cannot be mixed in one list of SELECTs")
-                        .note("move the SELECTs to combine first into a WITH"),
-                );
+            if let Some(k) = kind.filter(|k| *k != op) {
+                let name = |op: SetOp| if op == SetOp::UnionAll { "union all" } else { op.name() };
+                return Err(Diagnostic::new(
+                    span,
+                    format!("`{}` and `{}` cannot be mixed in one list of SELECTs", name(k), name(op)),
+                )
+                .note("move the SELECTs to combine first into a WITH"));
             }
-            kind = Some(all);
+            kind = Some(op);
             selects.push(self.select()?);
         }
         Ok(Body {
             selects,
-            all: kind.unwrap_or(true),
+            op: kind.unwrap_or(SetOp::UnionAll),
         })
+    }
+
+    fn at_set_op(&self) -> bool {
+        self.at("union") || self.at("except") || self.at("intersect")
     }
 
     fn select(&mut self) -> Result<Select> {
@@ -722,6 +742,9 @@ impl Parser<'_> {
             } else if self.eat("left") {
                 self.eat("outer");
                 JoinKind::Left
+            } else if self.eat("full") {
+                self.eat("outer");
+                JoinKind::Full
             } else if self.eat("cross") {
                 JoinKind::Cross
             } else if self.at_sym(",") {
@@ -770,7 +793,7 @@ impl Parser<'_> {
         let having = if self.eat("having") { Some(self.expr()?) } else { None };
         let qualify = if self.eat("qualify") { Some(self.expr()?) } else { None };
         let span = start.to(self.prev_span());
-        if !self.at_sym(")") && !self.at_sym(";") && !self.at("union") {
+        if !self.at_sym(")") && !self.at_sym(";") && !self.at_set_op() {
             return self.unexpected("the rest of the SELECT or its end (`;` or `)`)");
         }
         Ok(Select {
@@ -892,7 +915,19 @@ mod tests {
     #[test]
     fn rejects_unsupported_syntax() {
         for (q, want) in [
-            ("select id from a intersect select id from b", "set operations"),
+            (
+                "select id from a intersect all select id from b",
+                "`intersect all` is not supported",
+            ),
+            ("select id from a except all select id from b", "`except all` is not supported"),
+            ("select id from a union select id from b except select id from c", "cannot be mixed"),
+            ("select string_agg(x) as s from a", "expected `,`"),
+            ("select string_agg(x, y order by x) as s from a", "the text to put between"),
+            ("select string_agg(x, ',') as s from a", "needs `order by`"),
+            (
+                "select string_agg(x, ',' order by x) over () as s from a",
+                "cannot be used with `over`",
+            ),
             (
                 "select id from a union select id from b union all select id from c",
                 "cannot be mixed",
@@ -900,7 +935,7 @@ mod tests {
             ("select id from a order by id", "ORDER BY"),
             ("select id from a limit 1", "LIMIT"),
             ("select id from a right join b on a.id = b.id", "RIGHT"),
-            ("select id from a full join b on a.id = b.id", "RIGHT"),
+            ("select id from a full outer b on a.id = b.id", "expected `join`"),
             ("select id from a natural join b", "NATURAL"),
             ("select id from a join b using id", "expected `(`"),
             ("select id from a join b using ()", "a column name"),

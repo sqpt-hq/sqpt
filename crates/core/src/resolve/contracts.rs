@@ -27,6 +27,7 @@ impl Builder<'_> {
                     fns: &self.fns,
                     args: None,
                     merged: vec![],
+                    either: vec![],
                     unnamed: None,
                     windows: false,
                 };
@@ -76,6 +77,7 @@ impl Builder<'_> {
                         fns: &self.fns,
                         args: None,
                         merged: vec![],
+                        either: vec![],
                         unnamed: None,
                         windows: false,
                     };
@@ -98,9 +100,16 @@ impl Builder<'_> {
         for c in claims {
             let ClaimKind::All(t, _) = c.kind else { continue };
             let name = &self.program.rels[t].name;
-            let Body::Select(q) = body else {
-                return Err(Diagnostic::new(c.span, "`all` cannot be used with a union")
-                    .note("write the contract on each SELECT, by giving it a name with WITH"));
+            let q = match body {
+                Body::Select(q) => q,
+                Body::Set { op, .. } => {
+                    return Err(Diagnostic::new(c.span, format!("`all` cannot be used with `{}`", op.name()))
+                        .note("write the contract on each SELECT, by giving it a name with WITH"));
+                }
+                Body::Full { .. } => {
+                    return Err(Diagnostic::new(c.span, "`all` cannot be used with a FULL JOIN")
+                        .note("to say that no value is missing, use `covers`, such as `id covers orders`"));
+                }
             };
             if q.tables[0].rel != t {
                 return Err(Diagnostic::new(
@@ -164,6 +173,7 @@ impl Builder<'_> {
             fns: &self.fns,
             args: None,
             merged: vec![],
+            either: vec![],
             unnamed: None,
             windows: false,
         };

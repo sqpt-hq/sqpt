@@ -1,7 +1,7 @@
 //! The program after names and types are resolved. Only contracts keep their positions.
 
 use crate::digits::Digits;
-use sqpt_syntax::ast::{AggFunc, BinOp, Frame, JoinKind, Type};
+use sqpt_syntax::ast::{AggFunc, BinOp, Frame, JoinKind, SetOp, Type};
 use sqpt_syntax::time::{Part, Unit};
 use sqpt_syntax::{Dec, Span};
 
@@ -90,7 +90,7 @@ pub enum RelKind {
     Cte {
         body: Body,
     },
-    /// One SELECT in a `union`. It has no contract and no name given by the user
+    /// One of the SELECTs that a `Body` combines. It has no contract and no name given by the user
     Part {
         query: Query,
     },
@@ -99,10 +99,16 @@ pub enum RelKind {
 #[derive(Debug, Clone)]
 pub enum Body {
     Select(Box<Query>),
-    /// `parts` are `RelKind::Part`. If `all` is true, duplicates are kept
-    Union {
+    /// `parts` are `RelKind::Part`
+    Set {
         parts: Vec<RelId>,
-        all: bool,
+        op: SetOp,
+    },
+    /// A SELECT with a FULL JOIN. It gives the same rows as the two `parts` together: the first has a LEFT JOIN instead, and the second
+    /// has the rows of the second table without a match. Everything except the SQL is about the parts
+    Full {
+        written: Box<Query>,
+        parts: [RelId; 2],
     },
 }
 
@@ -127,7 +133,7 @@ impl Rel {
     pub fn short_name(&self) -> &str {
         self.name.rsplit('/').next().unwrap_or(&self.name)
     }
-    /// None for a source or a `union`
+    /// None for a source, or if there are `parts`
     pub fn query(&self) -> Option<&Query> {
         match &self.kind {
             RelKind::Model {
@@ -138,28 +144,41 @@ impl Rel {
             _ => None,
         }
     }
-    pub fn query_mut(&mut self) -> Option<&mut Query> {
+    /// The same as `written`
+    pub fn written_mut(&mut self) -> Option<&mut Query> {
         match &mut self.kind {
-            RelKind::Model {
-                body: Body::Select(query), ..
-            }
-            | RelKind::Cte { body: Body::Select(query) } => Some(query),
+            RelKind::Model { body, .. } | RelKind::Cte { body } => match body {
+                Body::Select(query) | Body::Full { written: query, .. } => Some(query),
+                Body::Set { .. } => None,
+            },
             RelKind::Part { query } => Some(query),
+            RelKind::Source { .. } => None,
+        }
+    }
+    fn body(&self) -> Option<&Body> {
+        match &self.kind {
+            RelKind::Model { body, .. } | RelKind::Cte { body } => Some(body),
             _ => None,
         }
     }
-    /// The SELECTs in a `union`, and whether duplicates are kept (`union all`)
-    pub fn union(&self) -> Option<(&[RelId], bool)> {
-        match &self.kind {
-            RelKind::Model {
-                body: Body::Union { parts, all },
-                ..
-            }
-            | RelKind::Cte {
-                body: Body::Union { parts, all },
-            } => Some((parts, *all)),
+    /// The SELECTs that are combined, and how. For a FULL JOIN, the two parts that it stands for
+    pub fn parts(&self) -> Option<(&[RelId], SetOp)> {
+        match self.body()? {
+            Body::Set { parts, op } => Some((parts, *op)),
+            Body::Full { parts, .. } => Some((parts, SetOp::UnionAll)),
+            Body::Select(_) => None,
+        }
+    }
+    /// The SELECT with a FULL JOIN, as it is written
+    pub fn full_join(&self) -> Option<&Query> {
+        match self.body()? {
+            Body::Full { written, .. } => Some(written),
             _ => None,
         }
+    }
+    /// The one SELECT that is written, also with a FULL JOIN
+    pub fn written(&self) -> Option<&Query> {
+        self.query().or(self.full_join())
     }
     pub fn is_materialized(&self) -> bool {
         matches!(self.kind, RelKind::Model { materialized: true, .. })
@@ -242,6 +261,10 @@ impl Query {
             qualify: None,
             ..self.clone()
         }
+    }
+    /// Only in the `written` query of a `Body::Full`
+    pub fn has_full_join(&self) -> bool {
+        self.tables.iter().any(|t| t.join == Some(JoinKind::Full))
     }
     pub fn is_aggregate(&self) -> bool {
         !self.group_by.is_empty() || self.having.is_some() || self.items.iter().any(Expr::has_agg)
@@ -362,8 +385,18 @@ pub enum Expr {
     /// A function of values of the same row
     Func(Func, Vec<Expr>),
     Agg(AggFunc, bool, Option<Box<Expr>>),
+    StringAgg(Box<StringAgg>),
     /// Appears only in output columns and in QUALIFY
     Window(Box<Window>),
+}
+
+/// The texts of a group except NULL, in this order. With `distinct`, the order only has the text itself
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct StringAgg {
+    pub x: Expr,
+    pub separator: String,
+    pub distinct: bool,
+    pub order: Vec<Order>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -526,6 +559,13 @@ impl Expr {
         }
         let go = |e: &Expr| Box::new(e.replace(f));
         let list = |l: &[Expr]| l.iter().map(|e| e.replace(f)).collect();
+        let sorted = |l: &[Order]| {
+            let key = |o: &Order| Order {
+                expr: o.expr.replace(f),
+                ..o.clone()
+            };
+            l.iter().map(key).collect()
+        };
         match self {
             Expr::Col(..) | Expr::Null | Expr::Today(_) => self.clone(),
             Expr::Num { .. } | Expr::Str(_) | Expr::Date(_) | Expr::Timestamp(_) | Expr::TimestampTz(_) | Expr::Bool(_) => self.clone(),
@@ -551,6 +591,12 @@ impl Expr {
             },
             Expr::Case(w, e) => Expr::Case(w.iter().map(|(a, b)| (a.replace(f), b.replace(f))).collect(), e.as_deref().map(go)),
             Expr::Agg(g, d, a) => Expr::Agg(*g, *d, a.as_deref().map(go)),
+            Expr::StringAgg(s) => Expr::StringAgg(Box::new(StringAgg {
+                x: s.x.replace(f),
+                separator: s.separator.clone(),
+                distinct: s.distinct,
+                order: sorted(&s.order),
+            })),
             Expr::Window(w) => Expr::Window(Box::new(Window {
                 func: match &w.func {
                     WindowFunc::RowNumber | WindowFunc::Rank { .. } => w.func.clone(),
@@ -562,14 +608,7 @@ impl Expr {
                     },
                 },
                 partition: list(&w.partition),
-                order: w
-                    .order
-                    .iter()
-                    .map(|o| Order {
-                        expr: o.expr.replace(f),
-                        ..o.clone()
-                    })
-                    .collect(),
+                order: sorted(&w.order),
                 frame: w.frame,
             })),
         }
@@ -591,6 +630,7 @@ impl Expr {
             Expr::Coalesce(l) | Expr::Func(_, l) => l.iter().collect(),
             Expr::Case(w, e) => w.iter().flat_map(|(a, b)| [a, b]).chain(e.as_deref()).collect(),
             Expr::Agg(_, _, a) => a.as_deref().into_iter().collect(),
+            Expr::StringAgg(s) => std::iter::once(&s.x).chain(s.order.iter().map(|o| &o.expr)).collect(),
             Expr::Window(w) => {
                 let (a, b) = match &w.func {
                     WindowFunc::RowNumber | WindowFunc::Rank { .. } => (None, None),
@@ -605,13 +645,19 @@ impl Expr {
         matches!(self, Expr::Today(_)) || self.children().into_iter().any(Expr::has_today)
     }
     pub fn has_agg(&self) -> bool {
-        matches!(self, Expr::Agg(..)) || self.children().into_iter().any(Expr::has_agg)
+        matches!(self, Expr::Agg(..) | Expr::StringAgg(_)) || self.children().into_iter().any(Expr::has_agg)
     }
     /// All window functions in it, which are never inside each other
     pub fn windows(&self) -> Vec<&Window> {
         match self {
             Expr::Window(w) => vec![w],
             _ => self.children().into_iter().flat_map(Expr::windows).collect(),
+        }
+    }
+    pub fn string_aggs(&self) -> Vec<&StringAgg> {
+        match self {
+            Expr::StringAgg(s) => vec![s],
+            _ => self.children().into_iter().flat_map(Expr::string_aggs).collect(),
         }
     }
     /// The same as `replace`, but only for the current row: leaves window functions as they are
@@ -657,7 +703,7 @@ impl Expr {
         match self {
             Expr::Col(t, c) => Some(col(*t, *c)),
             Expr::Num { decimal, .. } => Some(if *decimal { Type::Decimal } else { Type::Int }),
-            Expr::Str(_) => Some(Type::Text),
+            Expr::Str(_) | Expr::StringAgg(_) => Some(Type::Text),
             Expr::Date(_) | Expr::Today(_) | Expr::AddDays(..) | Expr::AddMonths(..) => Some(Type::Date),
             Expr::Timestamp(_) | Expr::AtZone(..) => Some(Type::Timestamp),
             Expr::TimestampTz(_) | Expr::FromUtc(_) | Expr::StartOfDay(..) => Some(Type::TimestampTz),
@@ -728,10 +774,15 @@ impl Program {
     pub fn query_col_ty<'a>(&'a self, q: &'a Query) -> impl Fn(usize, usize) -> Type + 'a {
         move |t, c| self.rels[q.tables[t].rel].cols[c].ty
     }
+    /// They are not in the SQL
+    pub fn parts_of_full_joins(&self) -> Vec<RelId> {
+        let full = self.rels.iter().filter(|r| r.full_join().is_some());
+        full.filter_map(Rel::parts).flat_map(|(parts, _)| parts.to_vec()).collect()
+    }
     /// The direct references needed to check the contracts
     pub fn deps(&self, r: RelId) -> Vec<RelId> {
         let mut v: Vec<RelId> = self.rels[r].query().iter().flat_map(|q| q.tables.iter().map(|t| t.rel)).collect();
-        v.extend(self.rels[r].union().iter().flat_map(|(parts, _)| parts.iter()));
+        v.extend(self.rels[r].parts().iter().flat_map(|(parts, _)| parts.iter()));
         v.extend(self.rels[r].claims.iter().filter_map(|c| c.kind.other()));
         if let RelKind::Source { references, .. } = &self.rels[r].kind {
             v.extend(references.iter().flatten().map(|(t, _)| t));

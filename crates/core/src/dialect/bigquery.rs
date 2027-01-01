@@ -3,8 +3,13 @@ use super::*;
 pub struct BigQuery;
 
 impl Dialect for BigQuery {
-    fn union_distinct(&self) -> &'static str {
-        "union distinct"
+    fn set_op(&self, op: SetOp) -> &'static str {
+        match op {
+            SetOp::UnionAll => "union all",
+            SetOp::Union => "union distinct",
+            SetOp::Except => "except distinct",
+            SetOp::Intersect => "intersect distinct",
+        }
     }
     fn name(&self) -> &'static str {
         "bigquery"

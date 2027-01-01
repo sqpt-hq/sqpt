@@ -152,6 +152,7 @@ impl Builder<'_> {
             fns: &self.fns,
             args: None,
             merged: vec![],
+            either: vec![],
             unnamed: None,
             windows: false,
         };

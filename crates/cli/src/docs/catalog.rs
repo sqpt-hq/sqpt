@@ -210,14 +210,14 @@ fn description(p: &Program, r: RelId, c: usize) -> Option<(String, Column)> {
     if let Some(d) = rel.docs.column(c) {
         return Some((d.into(), (r, c)));
     }
-    if let Some(q) = rel.query() {
+    if let Some(q) = rel.written() {
         return match &q.items[c] {
             Expr::Col(t, i) => description(p, q.tables[*t].rel, *i),
             _ => None,
         };
     }
     // Every SELECT must have the same one, except those where the column is only NULL
-    let (parts, _) = rel.union()?;
+    let (parts, _) = rel.parts()?;
     let mut used = parts
         .iter()
         .filter(|x| p.rels[**x].query().is_none_or(|q| q.items[c] != Expr::Null));

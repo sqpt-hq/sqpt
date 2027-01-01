@@ -196,8 +196,9 @@ impl Prover<'_> {
             Expr::Agg(AggFunc::Count, ..) => Some(Deps::new()),
             Expr::Window(w) => self.window_not_null(w),
             // Without GROUP BY, it is NULL when there are 0 rows
-            Expr::Agg(..) if self.q.group_by.is_empty() && self.fault != Fault::GlobalAggregateNotNull => None,
+            Expr::Agg(..) | Expr::StringAgg(_) if self.q.group_by.is_empty() && self.fault != Fault::GlobalAggregateNotNull => None,
             Expr::Agg(_, _, a) => self.non_null(a.as_ref()?),
+            Expr::StringAgg(s) => self.non_null(&s.x),
         }
     }
 
@@ -210,7 +211,9 @@ impl Prover<'_> {
     pub(super) fn null_hint(&self, e: &Expr) -> String {
         match e {
             Expr::Col(t, _) if self.is_left(*t) => format!(" (when the LEFT JOIN finds no row in {})", self.label(*t)),
-            Expr::Agg(..) if self.q.group_by.is_empty() => " (when there are 0 rows, because there is no GROUP BY)".into(),
+            Expr::Agg(..) | Expr::StringAgg(_) if self.q.group_by.is_empty() => {
+                " (when there are 0 rows, because there is no GROUP BY)".into()
+            }
             Expr::Window(w) if matches!(w.func, WindowFunc::Shift { default: None, .. }) => {
                 " (when there is no such row). To use another value there, write it after the number of rows, such as `lag(x, 1, 0)`".into()
             }

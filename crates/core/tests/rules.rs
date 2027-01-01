@@ -964,7 +964,23 @@ fn union_errors() {
             "select id from s union select id from o union all select id from o",
             "cannot be mixed",
         ),
-        ("select id from s intersect select id from o", "INTERSECT"),
+        (
+            "select id from s except select id from o intersect select id from o",
+            "cannot be mixed",
+        ),
+        ("select id from s except select id, amount from o", "different numbers"),
+        (
+            "select id from s intersect select amount from o",
+            "this intersect have different column names",
+        ),
+        (
+            "select id, amount / 2 as h from s except select id, amount / 2 as h from o",
+            "floating-point",
+        ),
+        (
+            "select id from s union select s.id from s full join o on s.id = o.id",
+            "cannot be used directly in `union`",
+        ),
         ("select id from s union all", "select"),
     ] {
         let e = resolve(&format!("{SHOPS} model m grain id as {model};")).expect_err(model);
@@ -2268,4 +2284,267 @@ fn many_contracts_and_branches() {
     let start = std::time::Instant::now();
     prove(&p);
     assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+}
+
+#[test]
+fn full_joins() {
+    let both = "from a full join b on a.id = b.id";
+    for (select, contract, proven) in [
+        ("coalesce(a.id, b.id) as id", "grain id", true),
+        ("coalesce(b.id, a.id) as id", "grain id", true),
+        // `b.id` can be NULL
+        ("coalesce(a.id, b.id) as id", "ensures id is not null", false),
+        ("coalesce(a.id, b.id) as id", "ensures id covers a", true),
+        ("coalesce(a.id, b.id) as id", "ensures id covers b", true),
+        ("coalesce(a.id, b.id) as id", "ensures id references a", false),
+        ("a.id", "ensures id covers a", true),
+        ("a.id", "ensures id covers b", false),
+        ("a.id", "ensures id is null or id > 0", false),
+        ("a.id", "ensures id is not null", false),
+        ("b.id", "ensures id is not null", false),
+        ("a.id, b.k", "grain id", false),
+        // Totals of either table
+        ("coalesce(a.id, b.id) as id, a.v, b.w", "ensures sum(v) = sum(a.v)", true),
+        ("coalesce(a.id, b.id) as id, a.v, b.w", "ensures sum(w) = sum(b.w)", true),
+        (
+            "coalesce(a.id, b.id) as id, coalesce(a.k, b.k) as k",
+            "ensures sum(k) = sum(a.k)",
+            false,
+        ),
+        // Which table has a row
+        ("coalesce(a.id, b.id) as id, a.v, b.w", "ensures v is null or v >= 0", true),
+        (
+            "coalesce(a.id, b.id) as id, a.v, b.w",
+            "ensures v is not null or w is not null",
+            false,
+        ),
+        (
+            "coalesce(a.id, b.id) as id, a.id as x, b.id as y",
+            "ensures x is not null or y is not null",
+            false,
+        ),
+        (
+            "coalesce(a.id, b.id) as id, b.w, case when a.id is null then 'b' when b.id is null then 'a' else 'both' end as t",
+            "ensures t in ('b', 'both') implies w is not null",
+            true,
+        ),
+        (
+            "coalesce(a.id, b.id) as id, b.w, case when a.id is null then 'b' when b.id is null then 'a' else 'both' end as t",
+            "ensures w is not null",
+            false,
+        ),
+        (
+            "coalesce(a.id, b.id) as id, coalesce(a.v, 0) + coalesce(abs(b.w), 0) as t",
+            "ensures t >= 0",
+            true,
+        ),
+    ] {
+        check(&format!("select {select} {both}"), contract, proven);
+    }
+    for (query, contract, proven) in [
+        ("select id, a.v from a full join b using (id)", "grain id", true),
+        ("select id, a.v from a full join b using (id) where id > 3", "ensures id > 3", true),
+        ("select id, a.v from a full join b using (id) where a.v > 3", "ensures v > 3", true),
+        // `where` can remove rows
+        (
+            "select id, a.v from a full join b using (id) where id > 3",
+            "ensures id covers a",
+            false,
+        ),
+        (
+            "select id, a.v from a full join b using (id) where id > 3",
+            "ensures sum(v) = sum(a.v)",
+            false,
+        ),
+        // The key is not the grain of one table
+        (
+            "select coalesce(a.id, b.k) as id from a full join b on a.id = b.k",
+            "grain id",
+            false,
+        ),
+        (
+            "select coalesce(a.id, b.k) as id, b.id as other from a full join b on a.id = b.k",
+            "grain id, other",
+            true,
+        ),
+        (
+            "select coalesce(a.id, b.k) as id, a.v from a full join b on a.id = b.k",
+            "ensures sum(v) = sum(a.v)",
+            false,
+        ),
+        (
+            "select coalesce(a.id, b.k) as id, b.w from a full join b on a.id = b.k",
+            "ensures sum(w) = sum(b.w)",
+            true,
+        ),
+        // Two keys
+        (
+            "select coalesce(c.x, b.id) as x, coalesce(c.y, b.w) as y from c full join b on c.x = b.id and c.y = b.w",
+            "grain x, y",
+            true,
+        ),
+        (
+            "select coalesce(c.x, b.id) as x, c.y from c full join b on c.x = b.id and c.y = b.w",
+            "grain x, y",
+            false,
+        ),
+        (
+            "select coalesce(c.x, b.id) as x from c full join b on c.x = b.id and c.y = b.w",
+            "grain x",
+            false,
+        ),
+        // A table that is joined after it
+        (
+            "select id, a.v, u.d from a full join b using (id) left join u on u.x = a.k",
+            "grain id",
+            false,
+        ),
+        (
+            "select id, c.z from a full join b using (id) left join c on c.x = b.k and c.y = b.w",
+            "grain id",
+            true,
+        ),
+        (
+            "select id from a full join b using (id) where not exists (select 1 from c where c.x = a.id)",
+            "grain id",
+            true,
+        ),
+    ] {
+        check(query, contract, proven);
+    }
+}
+
+#[test]
+fn full_join_errors() {
+    for (q, want) in [
+        ("select a.id from a full join b on a.id = b.id and a.k = 1", "can only have `=`"),
+        ("select a.id from a full join b on a.id > b.id", "can only have `=`"),
+        (
+            "select a.id from a full join b on a.id is not distinct from b.id",
+            "can only have `=`",
+        ),
+        ("select a.id from a full join b on true", "can only have `=`"),
+        (
+            "select a.id from a join c on a.id = c.x full join b on a.id = b.id",
+            "must be the first join",
+        ),
+        (
+            "select a.id from a full join b using (id) full join c on a.id = c.x",
+            "must be the first join",
+        ),
+        ("select distinct a.id from a full join b using (id)", "cannot have GROUP BY"),
+        ("select id from a full join b using (id) group by id", "cannot have GROUP BY"),
+        ("select count(*) as id from a full join b using (id)", "cannot have GROUP BY"),
+        (
+            "select id, rank() over (order by a.v) as n from a full join b using (id)",
+            "cannot have GROUP BY",
+        ),
+        (
+            "select id from a full join b using (id) qualify row_number() over (order by a.v) = 1",
+            "cannot have GROUP BY",
+        ),
+    ] {
+        let e = error(&format!("model m grain id as {q};"));
+        assert!(e.contains(want), "{q}: {e}");
+    }
+    let e = error("model m grain id ensures all a as select id from a full join b using (id);");
+    assert!(e.contains("cannot be used with a FULL JOIN"), "{e}");
+}
+
+fn error(models: &str) -> String {
+    let src = SOURCES.replace(" (", " from raw.t (").replace("check from raw.t (", "check (");
+    let items = sqpt_syntax::parse(0, &format!("{src}{models}")).unwrap_or_else(|d| panic!("{models}: {d:?}"));
+    format!("{:?}", sqpt_core::resolve(items).unwrap_err())
+}
+
+#[test]
+fn except_and_intersect() {
+    for (query, contract, proven) in [
+        ("select id from a except select id from b", "grain id", true),
+        ("select id, v from a except select id, w as v from b", "grain id", true),
+        ("select k, v from a except select k, w as v from b", "grain k", false),
+        ("select k, v from a except select k, w as v from b", "grain k, v", true),
+        (
+            "select id, v from a except select id, w as v from b",
+            "ensures v is null or v >= 0",
+            true,
+        ),
+        // The rows of the second SELECT do not matter
+        ("select id, k from a except select id, k from b where k > 3", "ensures k > 3", false),
+        ("select id from a except select id from b", "ensures id references a", true),
+        ("select id from a except select id from b", "ensures id references b", false),
+        ("select id from a except select id from b", "ensures id covers a", false),
+        (
+            "select id, v from a except select id, w as v from b",
+            "ensures sum(v) = sum(a.v)",
+            false,
+        ),
+        // For `intersect`, one SELECT is enough
+        ("select id from a intersect select id from b", "ensures id references a", true),
+        ("select id from a intersect select id from b", "ensures id references b", true),
+        (
+            "select id, k from a intersect select id, k from b where k > 3",
+            "ensures k > 3",
+            true,
+        ),
+        ("select k, v from a intersect select id as k, w as v from b", "grain k", true),
+        ("select k, v from a intersect select k, w as v from b", "grain k", false),
+        (
+            "select id, k from a intersect select id, w as k from b",
+            "ensures k is not null",
+            true,
+        ),
+        ("select id from a intersect select id from b", "ensures id covers a", false),
+    ] {
+        check(query, contract, proven);
+    }
+    // What is known reaches the next query
+    for (op, contract, proven) in [
+        ("except", "ensures v is null or v >= 0", true),
+        ("except", "ensures v is not null", false),
+        ("intersect", "ensures v is null or v >= 0", true),
+        ("intersect", "ensures v is not null", true),
+    ] {
+        let query = format!("select id, v from a {op} select id, w as v from b");
+        let (_, o) = last(&format!(
+            "model x grain id as {query}; model m grain id tested because 'x' {contract} as select id, v from x;"
+        ));
+        assert_eq!(matches!(o, Outcome::Proven(_)), proven, "{op}: {contract}");
+    }
+}
+
+#[test]
+fn string_agg() {
+    let source = "source p from raw.p (id int not null, k int not null, name text not null, note text, n int) grain id;";
+    for (agg, not_null, ties) in [
+        ("string_agg(name, ', ' order by id)", true, false),
+        ("string_agg(name, ', ' order by name)", true, false),
+        ("string_agg(name, ', ' order by name desc nulls first)", true, false),
+        ("string_agg(distinct name, ', ' order by name)", true, false),
+        ("string_agg(note, ', ' order by id)", false, false),
+        ("string_agg(name, ', ' order by id) filter (where n > 1)", false, false),
+        ("string_agg(name, ', ' order by n)", true, true),
+        ("string_agg(name, ', ' order by n, id)", true, false),
+        ("string_agg(name, ', ' order by k)", true, true),
+        ("string_agg(cast(n as text), ', ' order by n)", false, false),
+        ("string_agg(name, ', ' order by n + id)", true, true),
+        ("upper(string_agg(name, ', ' order by n))", true, true),
+    ] {
+        let p = resolve(&format!(
+            "{source} model m grain k ensures names is not null as select k, {agg} as names from p group by k;"
+        ));
+        let proof = prove(&p.unwrap_or_else(|e| panic!("{agg}: {e}")));
+        assert!(matches!(proof.outcomes[1][0], Outcome::Proven(_)), "{agg}");
+        assert_eq!(matches!(proof.outcomes[1][1], Outcome::Proven(_)), not_null, "{agg}");
+        assert_eq!(!proof.ties.is_empty(), ties, "{agg}");
+    }
+    for (select, want) in [
+        ("string_agg(n, ',' order by id)", "needs a text"),
+        ("string_agg(name, ',' order by 1)", "constant"),
+        ("string_agg(distinct name, ',' order by id)", "the order of the text itself"),
+        ("string_agg(max(name), ',' order by id)", "nested"),
+    ] {
+        let e = resolve(&format!("{source} model m grain x as select {select} as x from p;")).expect_err(select);
+        assert!(e.contains(want), "{select}: {e}");
+    }
 }

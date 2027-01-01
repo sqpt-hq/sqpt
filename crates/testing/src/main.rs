@@ -106,7 +106,7 @@ fn marked(p: &Program, proof: &Proof) -> Vec<(RelId, usize, bool, Program)> {
             q.group_by = q.group_by.iter().map(put).collect();
             q.items = q.items.iter().map(put).collect();
             let mut p = p.clone();
-            *p.rels[r].query_mut().expect("SELECT") = q;
+            *p.rels[r].written_mut().expect("SELECT") = q;
             out.push((r, c, warned, p));
         }
     }
@@ -126,7 +126,7 @@ fn poisoned(p: &Program, proof: &Proof) -> Vec<(RelId, Program)> {
         }
         if n.get() > 0 {
             let mut p = p.clone();
-            *p.rels[r].query_mut().expect("SELECT") = q;
+            *p.rels[r].written_mut().expect("SELECT") = q;
             out.push((r, p));
         }
     }
@@ -176,7 +176,7 @@ fn apply_fixes(p: &Program, r: RelId, e: &Explanation) -> Option<Program> {
     let mut p2 = p.clone();
     p2.rels.truncate(r);
     let mut fixed = p.rels[r].clone();
-    let query = fixed.query_mut()?;
+    let query = fixed.written_mut()?;
     let mut dropped = vec![];
     for f in &e.fanouts {
         let t = f.table;
@@ -305,12 +305,10 @@ fn close(a: &Value, b: &Value) -> bool {
 
 /// Whether a table reported without ties gives the same result with its source rows reversed. Returns the number of checks, or the table that differs
 fn check_stable(p: &Program, db: &Db, proof: &Proof) -> Result<u64, RelId> {
-    if !p
-        .rels
-        .iter()
-        .filter_map(Rel::query)
-        .any(|q| q.items.iter().chain(&q.qualify).any(|e| !e.windows().is_empty()))
-    {
+    if !p.rels.iter().filter_map(Rel::query).any(|q| {
+        let mut all = q.items.iter().chain(&q.qualify).chain(&q.having);
+        all.any(|e| !e.windows().is_empty() || !e.string_aggs().is_empty())
+    }) {
         return Ok(0);
     }
     let mut other: Db = vec![None; db.len()];
@@ -455,7 +453,8 @@ fn random(count: u64, seed: u64) -> bool {
             bad_casts.fetch_add(proof.casts.len() as u64, Relaxed);
             safe_casts.fetch_add(poisoned.len() as u64, Relaxed);
             let numbers = p.rels.iter().filter_map(Rel::query).flat_map(|q| &q.items);
-            let numbers = numbers.flat_map(Expr::windows).filter(|w| w.needs_order()).count();
+            let ordered = |e: &Expr| e.windows().iter().filter(|w| w.needs_order()).count() + e.string_aggs().len();
+            let numbers: usize = numbers.map(ordered).sum();
             tied.fetch_add(proof.ties.len() as u64, Relaxed);
             let ties = proof.ties.iter().filter(|t| t.column.is_some()).count();
             unique.fetch_add((numbers - ties) as u64, Relaxed);
@@ -582,7 +581,7 @@ fn random(count: u64, seed: u64) -> bool {
         leaked.into_inner()
     );
     println!(
-        "functions with `over`: {} reported without ties, {} warned about, {} tables recalculated with another row order",
+        "functions with `over` and `string_agg`: {} reported without ties, {} warned about, {} tables recalculated with another row order",
         unique.into_inner(),
         tied.into_inner(),
         repeated.into_inner()
@@ -614,7 +613,7 @@ fn random(count: u64, seed: u64) -> bool {
     failures.is_empty()
 }
 
-/// The first contract that this fault proves in the program although the data breaks it
+/// The first mistake that this fault makes in the program and the data shows, such as a proven contract that the data breaks
 fn mistake(text: &str, p: &Program, mut rng: Rng, good: &Proof, fault: Fault) -> Option<String> {
     let rounding = (fault == Fault::IgnoresRounding).then(|| (ROUND_SCALE, *rng.pick(&MODES)));
     let bad = prove_with(p, rounding.map(|r| r.0), fault);
@@ -629,7 +628,8 @@ fn mistake(text: &str, p: &Program, mut rng: Rng, good: &Proof, fault: Fault) ->
     } else {
         vec![]
     };
-    if wrong.is_empty() && poisoned.is_empty() {
+    let unstable = (0..p.rels.len()).any(|r| bad.stable(r) && !good.stable(r));
+    if wrong.is_empty() && poisoned.is_empty() && !unstable {
         return None;
     }
     let pool = Pool::new(p, &(0..p.rels.len()).collect::<Vec<_>>());
@@ -641,6 +641,9 @@ fn mistake(text: &str, p: &Program, mut rng: Rng, good: &Proof, fault: Fault) ->
             && let Some(r) = failed_cast(&poisoned, &db)
         {
             return Some(format!("{}: a cast fails", p.rels[r].name));
+        }
+        if unstable && let Err(r) = check_stable(p, &db, &bad) {
+            return Some(format!("{}: the row order changes the result", p.rels[r].name));
         }
         if let Some((r, n)) = violations(p, &db, &wrong).first() {
             // Products in DuckDB are exact, so the rounding tests cannot be compared

@@ -24,10 +24,10 @@
     { "name": "keyword.control.contract.sqpt", "match": "(?i)\\b(grain|materialization|ensures|tested|because|implies|check|references|covers|unknown|returns)\\b" },
     { "name": "storage.type.sqpt", "match": "(?i)\\b(int|decimal|text|date|timestamp|timestamptz|bool|float)\\b" },
     { "name": "constant.language.sqpt", "match": "(?i)\\b(null|true|false)\\b" },
-    { "name": "support.function.sqpt", "match": "(?i)\\b(sum|count|min|max|avg|coalesce|cast|try_cast|date_trunc|today|start_of_day|row_number|rank|dense_rank|lag|lead|nullif|lower|upper|trim|substring|round|abs|greatest|least|extract)\\b(?=\\s*\\()" },
+    { "name": "support.function.sqpt", "match": "(?i)\\b(sum|count|min|max|avg|coalesce|cast|try_cast|date_trunc|today|start_of_day|string_agg|row_number|rank|dense_rank|lag|lead|nullif|lower|upper|trim|substring|round|abs|greatest|least|extract)\\b(?=\\s*\\()" },
     {
       "name": "keyword.other.sqpt",
-      "match": "(?i)\\b(select|distinct|from|where|group|by|having|with|as|join|inner|left|cross|outer|on|and|or|not|is|in|between|case|when|then|else|end|union|all|over|partition|rows|preceding|following|unbounded|current\\s+row|order|asc|desc|nulls|first|last|interval|like|ilike|escape|using|filter|exists|qualify|at\\s+time\\s+zone)\\b"
+      "match": "(?i)\\b(select|distinct|from|where|group|by|having|with|as|join|inner|left|full|cross|outer|on|and|or|not|is|in|between|case|when|then|else|end|union|except|intersect|all|over|partition|rows|preceding|following|unbounded|current\\s+row|order|asc|desc|nulls|first|last|interval|like|ilike|escape|using|filter|exists|qualify|at\\s+time\\s+zone)\\b"
     },
     { "name": "constant.numeric.sqpt", "match": "\\b\\d+(\\.\\d+)?\\b" },
     { "name": "keyword.operator.sqpt", "match": "<>|!=|<=|>=|\\|\\||[-+*/%=<>]" }

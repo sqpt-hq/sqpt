@@ -150,12 +150,34 @@ pub struct Query {
     pub body: Body,
 }
 
-/// One SELECT, or two or more SELECTs combined with `union`
+/// How SELECTs are combined. Rows are the same if each value is, and NULL counts as the same as NULL
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SetOp {
+    UnionAll,
+    /// Removes duplicates, like the ones below
+    Union,
+    /// Rows of the first SELECT that are in none of the others
+    Except,
+    /// Rows that are in every SELECT
+    Intersect,
+}
+
+impl SetOp {
+    pub fn name(self) -> &'static str {
+        match self {
+            SetOp::UnionAll | SetOp::Union => "union",
+            SetOp::Except => "except",
+            SetOp::Intersect => "intersect",
+        }
+    }
+}
+
+/// One SELECT, or two or more SELECTs combined
 #[derive(Debug, Clone)]
 pub struct Body {
     pub selects: Vec<Select>,
-    /// True for `union all`, false for `union`, which removes duplicates
-    pub all: bool,
+    /// `UnionAll` for one SELECT
+    pub op: SetOp,
 }
 
 #[derive(Debug, Clone)]
@@ -203,6 +225,8 @@ pub struct TableRef {
 pub enum JoinKind {
     Inner,
     Left,
+    /// Only the first join of a query
+    Full,
     Cross,
     /// Not written as a join. Keeps the rows that have a match, once each (`exists`, `in`)
     Exists,
@@ -225,6 +249,16 @@ pub struct OrderKey {
     pub expr: Expr,
     pub desc: bool,
     pub nulls_first: bool,
+}
+
+/// `string_agg(arg, 'separator' order by order) filter (where filter)`
+#[derive(Debug, Clone)]
+pub struct StringAgg {
+    pub distinct: bool,
+    pub arg: Expr,
+    pub separator: String,
+    pub order: Vec<OrderKey>,
+    pub filter: Option<Expr>,
 }
 
 /// The rows that an aggregate with `over` uses: from `from` to `to`, as positions relative to the current row. None has no limit.
@@ -438,6 +472,7 @@ pub enum ExprKind {
         arg: Option<Box<Expr>>,
         filter: Option<Box<Expr>>,
     },
+    StringAgg(Box<StringAgg>),
     /// `expr like 'pattern' escape '!'`, or `ilike` if `any_case` is true
     Like {
         expr: Box<Expr>,
@@ -488,6 +523,10 @@ impl Expr {
             ExprKind::Coalesce(l) | ExprKind::Call { args: l, .. } => l.iter().collect(),
             ExprKind::Case { whens, else_ } => whens.iter().flat_map(|(a, b)| [a, b]).chain(else_.as_deref()).collect(),
             ExprKind::Agg { arg, filter, .. } => arg.as_deref().into_iter().chain(filter.as_deref()).collect(),
+            ExprKind::StringAgg(s) => {
+                let keys = s.order.iter().map(|o| &o.expr);
+                std::iter::once(&s.arg).chain(keys).chain(&s.filter).collect()
+            }
             ExprKind::Distinct { a, b, .. } => vec![a, b],
             ExprKind::Window(w) => {
                 let (a, b) = match &w.func {

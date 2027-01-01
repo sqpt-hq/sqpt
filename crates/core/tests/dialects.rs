@@ -388,3 +388,30 @@ fn functions_with_over() {
         assert!(sql.contains(want), "{want}{sql}");
     }
 }
+
+#[test]
+fn full_join_except_and_string_agg() {
+    let full = "model m grain id as select id, a.k, coalesce(a.k, b.k) as either from a full join a b using (id) where a.k > 1;";
+    let except = "model m grain id as select id from a except select id from a where k > 1;";
+    let text = "model m grain k as select k, string_agg(s, ', ' order by id desc) as x,
+        string_agg(distinct s, ';' order by s desc) as y from a group by k;";
+    for (dialect, model, want) in [
+        (
+            "postgres",
+            full,
+            "select\n  coalesce(a.id, b.id) as id,\n  a.k as k,\n  coalesce(a.k, b.k) as either\nfrom Raw.T as a\nfull join Raw.T as b on a.id = b.id\nwhere a.k > 1",
+        ),
+        ("postgres", except, "\nexcept\n"),
+        ("bigquery", except, "\nexcept distinct\n"),
+        ("duckdb", text, "string_agg(a.s, ', ' order by a.id desc nulls last) as x"),
+        ("duckdb", text, "string_agg(distinct a.s, ';' order by a.s desc"),
+        (
+            "snowflake",
+            text,
+            "listagg(a.s, ', ') within group (order by a.id desc nulls last) as x",
+        ),
+    ] {
+        let sql = view(dialect, model);
+        assert!(sql.contains(want), "{dialect}: {want}\n\n{sql}");
+    }
+}
