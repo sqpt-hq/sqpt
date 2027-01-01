@@ -4,24 +4,48 @@ use super::*;
 
 /// The most months in an `interval`
 const MAX_MONTHS: i64 = 1_200;
+const MAX_DEPTH: usize = 100;
+/// The most operators in one expression. Without a limit, a long chain such as `a or b or c` would use up the stack
+const MAX_LINKS: usize = 500;
 
 impl Parser<'_> {
     pub(super) fn expr(&mut self) -> Result<Expr> {
-        self.depth += 1;
-        if self.depth > 100 {
-            return Err(Diagnostic::new(self.peek().span, "this expression is nested too deeply"));
+        if self.depth == 0 {
+            self.links = 0;
         }
+        self.deeper()?;
         let mut l = self.and()?;
         while self.eat("or") {
+            self.link()?;
             l = bin(BinOp::Or, l, self.and()?);
         }
         self.depth -= 1;
         Ok(l)
     }
 
+    fn deeper(&mut self) -> Result<()> {
+        self.depth += 1;
+        if self.depth > MAX_DEPTH {
+            return Err(Diagnostic::new(self.peek().span, "this expression is nested too deeply"));
+        }
+        Ok(())
+    }
+
+    /// Counts an operator
+    fn link(&mut self) -> Result<()> {
+        self.links += 1;
+        if self.links > MAX_LINKS {
+            return Err(Diagnostic::new(self.prev_span(), "this expression is too long").note(format!(
+                "at most {MAX_LINKS} operators. For many values, write `status in ('a', 'b')`, or split it with a WITH"
+            )));
+        }
+        Ok(())
+    }
+
     pub(super) fn and(&mut self) -> Result<Expr> {
         let mut l = self.not()?;
         while self.eat("and") {
+            self.link()?;
             l = bin(BinOp::And, l, self.not()?);
         }
         Ok(l)
@@ -30,9 +54,11 @@ impl Parser<'_> {
     pub(super) fn not(&mut self) -> Result<Expr> {
         let mut nots = vec![];
         while self.at("not") {
+            self.deeper()?;
             nots.push(self.next().span);
         }
         let mut e = self.comparison()?;
+        self.depth -= nots.len();
         for s in nots.into_iter().rev() {
             e = Expr {
                 span: s.to(e.span),
@@ -181,6 +207,7 @@ impl Parser<'_> {
         let mut l = self.additive()?;
         while self.at_sym("||") {
             let op = self.next().span;
+            self.link()?;
             let r = self.additive()?;
             l = operator("||", op, l, r);
         }
@@ -197,6 +224,7 @@ impl Parser<'_> {
             } else {
                 return Ok(l);
             };
+            self.link()?;
             l = bin(op, l, self.multiplicative()?);
         }
     }
@@ -210,11 +238,13 @@ impl Parser<'_> {
                 BinOp::Div
             } else if self.at_sym("%") {
                 let op = self.next().span;
+                self.link()?;
                 l = operator("%", op, l, self.unary()?);
                 continue;
             } else {
                 return Ok(l);
             };
+            self.link()?;
             l = bin(op, l, self.unary()?);
         }
     }
@@ -222,9 +252,11 @@ impl Parser<'_> {
     pub(super) fn unary(&mut self) -> Result<Expr> {
         let mut negs = vec![];
         while self.at_sym("-") {
+            self.deeper()?;
             negs.push(self.next().span);
         }
         let mut e = self.operand()?;
+        self.depth -= negs.len();
         for s in negs.into_iter().rev() {
             let span = s.to(e.span);
             e = match e.kind {
@@ -253,6 +285,7 @@ impl Parser<'_> {
             for _ in 0..3 {
                 self.next();
             }
+            self.link()?;
             let zone = self.zone()?;
             e = Expr {
                 span: e.span.to(self.prev_span()),
@@ -457,7 +490,10 @@ impl Parser<'_> {
     pub(super) fn case(&mut self) -> Result<ExprKind> {
         let operand = if self.at("when") { None } else { Some(self.expr()?) };
         let mut whens = vec![];
+        // The branches are next to each other, so only the longest one counts
+        let (before, mut longest) = (self.links, self.links);
         while self.eat("when") {
+            self.links = before;
             let mut cond = self.expr()?;
             if let Some(o) = &operand {
                 let span = cond.span;
@@ -468,7 +504,9 @@ impl Parser<'_> {
             }
             self.expect("then")?;
             whens.push((cond, self.expr()?));
+            longest = longest.max(self.links);
         }
+        self.links = longest;
         if whens.is_empty() {
             return self.unexpected("`when` ");
         }
