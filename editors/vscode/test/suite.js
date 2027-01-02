@@ -20,6 +20,10 @@ async function test() {
   assert.equal(doc.languageId, "sqpt");
   const other_extension = await vscode.workspace.openTextDocument(vscode.Uri.parse("untitled:new.sqpl"));
   assert.equal(other_extension.languageId, "sqpt");
+  // VS Code does not report a missing icon
+  const extension = vscode.extensions.getExtension("sqpt.sqpt");
+  const { light, dark } = extension.packageJSON.contributes.languages[0].icon;
+  for (const icon of [light, dark]) assert.ok(fs.existsSync(path.join(extension.extensionPath, icon)), icon);
 
   const shown = await until("diagnostics", () => {
     const d = vscode.languages.getDiagnostics(uri);

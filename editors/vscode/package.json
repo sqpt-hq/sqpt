@@ -16,6 +16,7 @@
         "id": "sqpt",
         "aliases": ["SQPL", "sqpt"],
         "extensions": [".sqpl", ".sqpt"],
+        "icon": { "light": "./icon.png", "dark": "./icon.png" },
         "configuration": "./language-configuration.json"
       }
     ],
