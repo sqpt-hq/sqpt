@@ -8,6 +8,7 @@ use sqpt_core::prove::{
 };
 use sqpt_core::search::{Counterexample, counterexample};
 use sqpt_syntax::{Diagnostic, SourceFile, Span};
+use std::collections::HashSet;
 
 /// The marks before what is fine, what is not, and what depends on a test on the real data
 pub const GOOD: &str = "✓";
@@ -151,6 +152,10 @@ impl Finding {
     }
     pub fn is_warning(&self) -> bool {
         self.level == "warning"
+    }
+    /// Nothing is wrong, but something could be better
+    pub fn is_note(&self) -> bool {
+        self.level == "note"
     }
     pub fn render(&self, files: &[SourceFile]) -> String {
         let mut s = render::diagnostic(self.level, files, &self.diagnostic);
@@ -451,7 +456,19 @@ pub fn units<'a>(p: &'a Program, d: &dyn Dialect) -> Vec<Unit<'a>> {
     .collect()
 }
 
-/// Shows the list of contracts and the problems. If `list` is false, leaves out the list unless something is unproven
+/// Keeps only the suggestions to prove a `tested` contract that work on all of these dialects
+pub fn suggest_for_all(units: &mut [Unit], dialects: &[&'static dyn Dialect]) {
+    for u in units.iter_mut().filter(|u| !u.proof.provable.is_empty()) {
+        for scale in dialects.iter().map(|d| d.product_scale()).collect::<HashSet<_>>() {
+            let other = prove_for(u.program, scale).provable;
+            u.proof
+                .provable
+                .retain(|(r, n, _)| other.iter().any(|(r2, n2, _)| (r, n) == (r2, n2)));
+        }
+    }
+}
+
+/// Shows the list of contracts and the problems. If `list` is false, leaves out the list and the notes unless something is unproven
 pub fn print(units: &[Unit], d: &dyn Dialect, files: &[SourceFile], list: bool) -> Summary {
     let mut s = Summary::default();
     let list = list || units.iter().any(|u| u.proof.outcomes.iter().flatten().any(is_unproven));
@@ -463,7 +480,8 @@ pub fn print(units: &[Unit], d: &dyn Dialect, files: &[SourceFile], list: bool) 
     if list {
         println!();
     }
-    for f in units.iter().flat_map(|u| findings(u.program, &u.proof, &u.exact, d)) {
+    let found = units.iter().flat_map(|u| findings(u.program, &u.proof, &u.exact, d));
+    for f in found.filter(|f| list || !f.is_note()) {
         s.warnings += f.is_warning() as usize;
         eprintln!("{}", f.render(files));
     }
@@ -548,7 +566,7 @@ fn not_in<'a>(p: &'a Program, proof: &'a Proof) -> impl Iterator<Item = &'a BadN
     once_per_full_join(p, &proof.not_in, |n| n.rel, |a, b| a.table == b.table)
 }
 
-/// Unproven contracts, gaps in `case` and ties in orders
+/// Unproven contracts, gaps in `case`, ties in orders and `tested` contracts that need no test
 pub fn findings(p: &Program, proof: &Proof, exact: &Proof, d: &dyn Dialect) -> Vec<Finding> {
     let mut out = vec![];
     for r in 0..p.rels.len() {
@@ -605,7 +623,28 @@ pub fn findings(p: &Program, proof: &Proof, exact: &Proof, d: &dyn Dialect) -> V
         });
         out.push(Finding::new("warning", d));
     }
+    out.extend(proof.provable.iter().map(|(r, n, o)| needs_no_test(p, *r, *n, o)));
     out
+}
+
+fn needs_no_test(p: &Program, r: RelId, n: usize, o: &Outcome) -> Finding {
+    let c = &p.rels[r].claims[n];
+    let mut d = Diagnostic::new(
+        c.span,
+        format!("contract `{}` can be proven, so it needs no test", p.claim_text(r, c)),
+    );
+    let proven = Claim { tested: None, ..c.clone() };
+    d.notes.push(format!("write `{}` instead", p.claim_text(r, &proven)));
+    if let Outcome::Proven(deps) = o {
+        d.notes.extend(deps.iter().map(|(t, m)| {
+            format!(
+                "the proof relies on {}: {}",
+                full_name(p, *t),
+                p.claim_text(*t, &p.rels[*t].claims[*m])
+            )
+        }));
+    }
+    Finding::new("note", d)
 }
 
 fn bad_not_in(p: &Program, n: &BadNotIn) -> Finding {

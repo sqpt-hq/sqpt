@@ -515,7 +515,7 @@ fn to_lsp(f: &Finding, paths: &[PathBuf], files: &[SourceFile], docs: &HashMap<P
         .collect();
     json!({
         "range": range(&files[d.span.file].text, d.span),
-        "severity": if f.is_warning() { 2 } else { 1 },
+        "severity": if f.is_note() { 3 } else if f.is_warning() { 2 } else { 1 },
         "source": NAME,
         "message": message,
         "relatedInformation": related,

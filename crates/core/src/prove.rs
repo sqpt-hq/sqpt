@@ -550,6 +550,8 @@ impl<'a> Prover<'a> {
 #[derive(Debug, Clone)]
 pub struct Proof {
     pub outcomes: Vec<Vec<Outcome>>,
+    /// The `tested` contracts that could be proven instead: table, contract, and the other result. No proof uses this
+    pub provable: Vec<(RelId, usize, Outcome)>,
     /// Tables with a forgotten grain, and the grains that can be proven
     pub missing_grain: Vec<(RelId, Vec<Vec<usize>>)>,
     /// Gaps in `case` (warnings)
@@ -581,6 +583,7 @@ pub fn prove_with(p: &Program, product_scale: Option<u32>, fault: Fault) -> Proo
 fn prove_some(p: &Program, product_scale: Option<u32>, fault: Fault, again: Option<&Again>) -> Proof {
     let mut proof = Proof {
         outcomes: vec![],
+        provable: vec![],
         missing_grain: vec![],
         gaps: vec![],
         casts: vec![],
@@ -616,6 +619,7 @@ fn prove_some(p: &Program, product_scale: Option<u32>, fault: Fault, again: Opti
         let RelProof {
             mut facts,
             outcomes,
+            provable,
             numbered,
             ties,
         } = prove_rel(cx, id, &inner);
@@ -640,6 +644,7 @@ fn prove_some(p: &Program, product_scale: Option<u32>, fault: Fault, again: Opti
         // Put the declared grain first, and also allow grains known from row numbers
         facts.grains.extend(numbered);
         proof.ties.extend(ties);
+        proof.provable.extend(provable.into_iter().map(|(n, o)| (id, n, o)));
         if let Some(q) = rel.query() {
             proof.gaps.extend(values::find_gaps(cx, id, q));
             proof.not_in.extend(nulls::find_not_in(cx, id, q));
@@ -664,6 +669,8 @@ struct RelProof {
     /// Without the contracts
     facts: Facts,
     outcomes: Vec<Outcome>,
+    /// See `Proof::provable`
+    provable: Vec<(usize, Outcome)>,
     /// Grains known from row numbers
     numbered: Vec<(Vec<usize>, Deps)>,
     ties: Vec<Tie>,
@@ -671,21 +678,30 @@ struct RelProof {
 
 fn prove_rel(cx: Context, id: RelId, inner: &[Option<(Query, Deps)>]) -> RelProof {
     let rel = &cx.p.rels[id];
-    let claims = |claim: &dyn Fn(&ClaimKind) -> Outcome| -> Vec<Outcome> {
-        let one = |c: &Claim| match c.tested {
-            Some(_) => Outcome::Tested,
-            None => repeatable(cx, &c.kind, claim(&c.kind)),
+    // The proof of a contract never uses the other contracts of the same table, or itself
+    let claims = |claim: &dyn Fn(&ClaimKind) -> Outcome| -> (Vec<Outcome>, Vec<(usize, Outcome)>) {
+        let mut provable = vec![];
+        let one = |(n, c): (usize, &Claim)| {
+            let o = repeatable(cx, &c.kind, claim(&c.kind));
+            if c.tested.is_none() {
+                return o;
+            }
+            if matches!(o, Outcome::Proven(_)) {
+                provable.push((n, o));
+            }
+            Outcome::Tested
         };
-        rel.claims.iter().map(one).collect()
+        (rel.claims.iter().enumerate().map(one).collect(), provable)
     };
-    let simple = |facts, outcomes| RelProof {
+    let simple = |facts, (outcomes, provable)| RelProof {
         facts,
         outcomes,
+        provable,
         numbered: vec![],
         ties: vec![],
     };
     if rel.is_source() {
-        return simple(source_facts(rel, cx.fault), vec![]);
+        return simple(source_facts(rel, cx.fault), (vec![], vec![]));
     }
     if let Some(parts) = Parts::new(cx, id, inner) {
         let other = rel.full_join().map(|q| split(q, 1, &cx.p.query_col_ty(q)));
@@ -711,9 +727,11 @@ fn prove_rel(cx: Context, id: RelId, inner: &[Option<(Query, Deps)>]) -> RelProo
     let inner = inner[id].as_ref().map(|(q, d)| (Prover::new(cx, q), d));
     // If the rewritten query relies on nothing, its facts replace those of the query as written
     let prover = inner.as_ref().filter(|(_, d)| d.is_empty()).map_or(&written, |(x, _)| x);
+    let (outcomes, provable) = claims(&|k| either(&written, inner.as_ref(), k));
     RelProof {
         facts: prover.derived(),
-        outcomes: claims(&|k| either(&written, inner.as_ref(), k)),
+        outcomes,
+        provable,
         numbered: prover.window_grains(),
         ties: prover.ties(id),
     }

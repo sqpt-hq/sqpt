@@ -370,3 +370,20 @@ fn problems_in_csv_files() {
     let h = c.at("textDocument/hover", &path, text, "t from");
     assert!(h["contents"]["value"].as_str().unwrap().contains("file `t.csv` (rows: 1)"), "{h}");
 }
+
+#[test]
+fn contracts_that_need_no_test_are_information() {
+    let d = dir("needs_no_test");
+    let path = d.join("a.sqpt");
+    let text = format!("{SOURCE}model m grain id tested because 'x' as select id from orders;");
+    fs::write(&path, &text).unwrap();
+    let mut c = Client::start(&d, Value::Null);
+    c.open(&path, &text);
+    let shown = c.wait(&path, 1);
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert_eq!(shown[0]["severity"], 3);
+    assert!(
+        shown[0]["message"].as_str().unwrap().contains("write `grain id` instead"),
+        "{shown:?}"
+    );
+}
