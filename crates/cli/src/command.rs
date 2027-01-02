@@ -11,7 +11,7 @@ use crate::sql_files::Written;
 use crate::{ERROR, UNPROVEN, docs, exec, render, report, sql_files};
 use sqpt_core::dialect::{self, Dialect};
 use sqpt_core::emit::Emitter;
-use sqpt_core::{EXTENSION, ir::*, prove};
+use sqpt_core::{EXTENSION, ir::*};
 use sqpt_syntax::{Diagnostic, SourceFile};
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
@@ -310,22 +310,14 @@ fn prove_and_execute(args: &args::Input, command: &dyn Command) -> Result<String
         }
     }
     command.check_arguments(&program).map_err(|e| error(&e))?;
-    let missing: Vec<_> = prove::prove(&program)
-        .missing_grain
-        .iter()
-        .map(|(r, candidates)| report::missing_grain(&program, *r, candidates))
-        .collect();
-    if !missing.is_empty() {
-        return Err(errors(files, missing.iter()));
+    let only = if let [d] = target.dialects[..] { Some(d) } else { None };
+    let found = report::errors(&program, only.map(|d| (d, target.schema)));
+    if !found.is_empty() {
+        return Err(errors(files, found.iter()));
     }
-    let [d] = target.dialects[..] else {
+    let Some(d) = only else {
         return compare(args, &program, &target, files);
     };
-    let mut unsupported = dialect::check(&program, d, target.schema);
-    unsupported.sort_by_key(|d| (d.span.file, d.span.start));
-    if !unsupported.is_empty() {
-        return Err(errors(files, unsupported.iter()));
-    }
     if command.schema() == Schema::Needed && d.requires_schema() && target.schema.is_none() {
         return Err(error(&format!(
             "{} needs a schema, to know where to create the views and tables. Give it with --schema, or in the settings of a project",

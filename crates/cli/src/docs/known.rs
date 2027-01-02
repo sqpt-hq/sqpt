@@ -11,19 +11,25 @@ use sqpt_syntax::time::format_timestamp;
 use std::collections::BTreeSet;
 
 pub(super) fn tests(p: &Program, deps: &Deps) -> Vec<String> {
-    deps.iter()
-        .map(|(r, n)| format!("{}: {}", report::full_name(p, *r), p.claim_text(*r, &p.rels[*r].claims[*n])))
-        .collect()
+    report::tests(p, deps).map(|(table, test)| format!("{table}: {test}")).collect()
+}
+
+/// The status of something that is proven
+fn proven(p: &Program, deps: &Deps) -> Status {
+    if deps.is_empty() {
+        Status::Proven
+    } else {
+        Status::Conditional(tests(p, deps))
+    }
 }
 
 pub(super) fn from_deps(p: &Program, deps: &Deps, r: RelId) -> Status {
     let source = p.rels[r].is_source();
     match deps.iter().next() {
         _ if source => Status::Declared,
-        None => Status::Proven,
         // A test of this table is the statement itself, not a condition for it
         Some((t, n)) if *t == r && deps.len() == 1 => Status::Tested(p.rels[r].claims[*n].tested.clone().unwrap_or_default()),
-        Some(_) => Status::Conditional(tests(p, deps)),
+        _ => proven(p, deps),
     }
 }
 
@@ -167,8 +173,7 @@ pub(super) fn statements(p: &Program, proof: &Proof, r: RelId) -> Vec<About> {
     let one = |(c, o): (&Claim, &Outcome)| {
         let status = match (o, &c.tested) {
             (_, Some(why)) => Status::Tested(why.clone()),
-            (Outcome::Proven(d), _) if d.is_empty() => Status::Proven,
-            (Outcome::Proven(d), _) => Status::Conditional(tests(p, d)),
+            (Outcome::Proven(d), _) => proven(p, d),
             _ => return None, // Not written if anything is unproven
         };
         // `known` finds the simple forms

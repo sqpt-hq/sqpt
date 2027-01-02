@@ -7,7 +7,7 @@ use crate::project::{self, Input};
 use crate::report::{self, Finding};
 use serde_json::{Value, json};
 use sqpt_core::dialect::{self, Dialect};
-use sqpt_core::prove::{self, Outcome, Proof};
+use sqpt_core::prove::{Outcome, Proof};
 use sqpt_core::{EXTENSION, NAME, ir::*};
 use sqpt_syntax::{SourceFile, Span};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -387,33 +387,24 @@ fn load(dir: &Path, docs: &HashMap<PathBuf, Doc>) -> Result<Input, String> {
     Ok(input)
 }
 
-/// Checks in the same order as `check` in the CLI, and stops at the same points
-fn check(input: &Input, d: &'static dyn Dialect) -> (Vec<Finding>, Option<(Program, Proof)>) {
+/// The problems, and the program with the proof of each function and then the one of the sources and models
+fn check(input: &Input, d: &'static dyn Dialect) -> (Vec<Finding>, Option<(Program, Vec<Proof>)>) {
     let error = |d| Finding::new("error", d);
     let program = match input.compile() {
         Ok(p) => p,
         Err(errors) => return (errors.into_iter().map(error).collect(), None),
     };
-    let exact = prove::prove(&program);
-    if !exact.missing_grain.is_empty() {
-        let missing = exact
-            .missing_grain
-            .iter()
-            .map(|(r, c)| error(report::missing_grain(&program, *r, c)));
-        return (missing.collect(), Some((program.clone(), exact)));
-    }
-    let errors = dialect::check(&program, d, input.output.schema.as_deref());
-    let proof = prove::prove_for(&program, d.product_scale());
-    if !errors.is_empty() {
-        return (errors.into_iter().map(error).collect(), Some((program, proof)));
-    }
+    let errors = report::errors(&program, Some((d, input.output.schema.as_deref())));
     let units = report::units(&program, d);
-    let mut found: Vec<Finding> = units
-        .iter()
-        .flat_map(|u| report::findings(u.program, &u.proof, &u.exact, d))
-        .collect();
-    found.extend(dialect::warnings(&program, d).into_iter().map(|w| Finding::new("warning", w)));
-    (found, Some((program, proof)))
+    let found = if errors.is_empty() {
+        let contracts = units.iter().flat_map(|u| report::findings(u.program, &u.proof, &u.exact, d));
+        let warnings = dialect::warnings(&program, d).into_iter().map(|w| Finding::new("warning", w));
+        contracts.chain(warnings).collect()
+    } else {
+        errors.into_iter().map(error).collect()
+    };
+    let proofs = units.into_iter().map(|u| u.proof).collect();
+    (found, Some((program, proofs)))
 }
 
 fn refresh(state: &Shared) {
@@ -445,17 +436,14 @@ fn refresh(state: &Shared) {
             let path = &paths[f.diagnostic.span.file];
             all.entry(path.clone()).or_default().push(to_lsp(f, &paths, &files, &docs));
         }
-        if let Some((program, proof)) = checked {
+        if let Some((program, mut functions)) = checked {
+            let proof = functions.pop().expect("the proof of the sources and models is the last one");
             analyses.push((
                 dir.clone(),
                 Analysis {
                     paths,
                     files,
-                    functions: program
-                        .functions
-                        .iter()
-                        .map(|f| prove::prove_for(&f.program, dialect.product_scale()))
-                        .collect(),
+                    functions,
                     program,
                     proof,
                 },
@@ -631,23 +619,14 @@ fn hover(s: &State, params: &Value) -> Option<Value> {
     }))
 }
 
-fn mark(o: &Outcome) -> &'static str {
-    match o {
-        Outcome::Proven(d) if d.is_empty() => "proven",
-        Outcome::Proven(_) => "conditional",
-        Outcome::Tested => "tested",
-        Outcome::Unproven(_) => "unproven",
-    }
-}
-
 fn status(p: &Program, proof: &Proof, r: RelId, n: usize) -> String {
     let o = &proof.outcomes[r][n];
-    let mut s = format!("**{}** `{}`", mark(o), p.claim_text(r, &p.rels[r].claims[n]));
+    let mut s = format!("**{}** `{}`", o.verdict().name(), p.claim_text(r, &p.rels[r].claims[n]));
     match o {
         Outcome::Proven(deps) if !deps.is_empty() => {
             s += "\n\nHolds only if these tests pass:\n";
-            for (t, m) in deps {
-                s += &format!("\n- `{}`: `{}`", report::full_name(p, *t), p.claim_text(*t, &p.rels[*t].claims[*m]));
+            for (table, test) in report::tests(p, deps) {
+                s += &format!("\n- `{table}`: `{test}`");
             }
         }
         Outcome::Tested => s += "\n\nNot proven. The test SQL written by `build` checks it on the real data.",
@@ -660,7 +639,7 @@ fn describe_function(f: &Function, proof: &Proof) -> String {
     let params: Vec<_> = f.params.iter().map(|c| format!("{} {}", c.name, c.ty.name())).collect();
     let mut s = format!("**function** `{}({}) returns {}`\n\n", f.name, params.join(", "), f.returns.name());
     for (c, o) in f.program.rels[1].claims.iter().zip(&proof.outcomes[1]) {
-        s += &format!("- {}: `{}`\n", mark(o), f.program.claim_text(1, c));
+        s += &format!("- {}: `{}`\n", o.verdict().name(), f.program.claim_text(1, c));
     }
     s
 }
@@ -706,7 +685,7 @@ fn describe(a: &Analysis, r: RelId) -> String {
     }
     s += "\n";
     for (c, o) in rel.claims.iter().zip(&a.proof.outcomes[r]) {
-        s += &format!("- {}: `{}`\n", mark(o), p.claim_text(r, c));
+        s += &format!("- {}: `{}`\n", o.verdict().name(), p.claim_text(r, c));
     }
     s
 }

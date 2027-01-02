@@ -28,6 +28,13 @@ For people who change sqpt itself.
 | A database for `run` and `show` | Implement `Database` and add it to `exec::CONNECTORS` | Adapter, Factory |
 | A rule of the prover | Add it to the file of its topic in `prove/`, and add a wrong version of it to `Fault`. The fault tests must find it | |
 
+## Rules that are in one place
+
+| What | Where |
+|---|---|
+| The names of the outcomes, such as `conditional` | `prove::Verdict`. The CLI, the editor and `docs` all use it |
+| What stops a check before the contracts, and in which order | `report::errors`. The CLI and the editor both use it |
+
 ## Why there is no Visitor
 
 Expressions are an `enum`, and each analysis is a function with one `match`. If a new kind of expression is added, the compiler lists every `match` without a default case that must handle it. A Visitor would spread each analysis over many methods.

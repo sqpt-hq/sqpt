@@ -58,6 +58,41 @@ pub enum Outcome {
     Unproven(Vec<String>),
 }
 
+/// An outcome as people see it. A proof that relies on tests has its own name
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    Proven,
+    Conditional,
+    Tested,
+    Unproven,
+}
+
+impl Verdict {
+    pub fn name(self) -> &'static str {
+        match self {
+            Verdict::Proven => "proven",
+            Verdict::Conditional => "conditional",
+            Verdict::Tested => "tested",
+            Verdict::Unproven => "unproven",
+        }
+    }
+}
+
+impl Outcome {
+    pub fn verdict(&self) -> Verdict {
+        match self {
+            Outcome::Proven(tests) if tests.is_empty() => Verdict::Proven,
+            Outcome::Proven(_) => Verdict::Conditional,
+            Outcome::Tested => Verdict::Tested,
+            Outcome::Unproven(_) => Verdict::Unproven,
+        }
+    }
+
+    pub fn is_unproven(&self) -> bool {
+        self.verdict() == Verdict::Unproven
+    }
+}
+
 impl Proof {
     /// Whether it is certain, without any condition, that running it again on the same data gives the same result
     pub fn stable(&self, r: RelId) -> bool {
