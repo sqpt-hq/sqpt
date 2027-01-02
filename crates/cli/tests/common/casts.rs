@@ -47,7 +47,7 @@ const CASTS: &[(&str, &str, &str, &str)] = &[
 ];
 
 /// SQL that creates `{raw}.texts` and `{raw}.want`
-fn cast_tables(raw: &str) -> String {
+pub fn cast_tables(raw: &str) -> String {
     let rows = |f: &dyn Fn(usize) -> String| (0..CASTS.len()).map(|i| format!("({i}, {})", f(i))).collect::<Vec<_>>().join(", ");
     format!(
         "create table {raw}.texts (id int, t text); insert into {raw}.texts values {};
@@ -58,7 +58,7 @@ fn cast_tables(raw: &str) -> String {
 }
 
 /// `back` converts the results to text again
-fn cast_models(raw: &str) -> String {
+pub fn cast_models(raw: &str) -> String {
     format!(
         "source texts from {raw}.texts (id int not null, t text not null) grain id;
          model converted grain id as
@@ -69,7 +69,7 @@ fn cast_models(raw: &str) -> String {
 }
 
 /// The rows where the database and the list differ
-fn cast_differences(raw: &str) -> String {
+pub fn cast_differences(raw: &str) -> String {
     format!(
         "select w.id from {raw}.want w left join converted c on c.id = w.id
          where w.i is distinct from c.i or w.d is distinct from c.d or w.a is distinct from c.a
@@ -80,7 +80,7 @@ fn cast_differences(raw: &str) -> String {
 }
 
 /// Points in time around midnight in Tokyo and around the change of clocks in New York
-fn time_table(raw: &str) -> String {
+pub fn time_table(raw: &str) -> String {
     format!(
         "create table {raw}.times (id int, \"at\" timestamptz); insert into {raw}.times values
          (1, timestamptz '2026-01-01 14:59:59.999999+00:00'), (2, timestamptz '2026-01-01 15:00:00+00:00'),
@@ -88,7 +88,7 @@ fn time_table(raw: &str) -> String {
     )
 }
 
-fn time_model(raw: &str) -> String {
+pub fn time_model(raw: &str) -> String {
     format!(
         "source times from {raw}.times (id int not null, at timestamptz not null check (at < timestamptz '2027-01-01 00:00:00+09:00')) grain id;
          model local grain id as
@@ -101,18 +101,23 @@ fn time_model(raw: &str) -> String {
 }
 
 /// Visits around the start of yesterday and of today in Tokyo
-fn day_table(raw: &str) -> String {
+pub fn day_table(raw: &str) -> String {
     let today = "cast(cast(now() at time zone 'Asia/Tokyo' as date) as timestamp) at time zone 'Asia/Tokyo'";
-    let rows: Vec<_> = ["- interval '86400.000001 seconds'", "- interval '86400 seconds'", "- interval '0.5 seconds'", "+ interval '0 seconds'"]
-        .iter()
-        .enumerate()
-        .map(|(i, x)| format!("select {} as id, {today} {x} as \"at\"", i + 1))
-        .collect();
+    let rows: Vec<_> = [
+        "- interval '86400.000001 seconds'",
+        "- interval '86400 seconds'",
+        "- interval '0.5 seconds'",
+        "+ interval '0 seconds'",
+    ]
+    .iter()
+    .enumerate()
+    .map(|(i, x)| format!("select {} as id, {today} {x} as \"at\"", i + 1))
+    .collect();
     format!("create table {raw}.visits as {}", rows.join(" union all "))
 }
 
 /// `extra` is one more condition of the query
-fn day_model(raw: &str, extra: &str, contract: &str) -> String {
+pub fn day_model(raw: &str, extra: &str, contract: &str) -> String {
     format!(
         "source visits from {raw}.visits (id int not null, at timestamptz not null) grain id;
          model yesterday grain id
@@ -122,10 +127,10 @@ fn day_model(raw: &str, extra: &str, contract: &str) -> String {
     )
 }
 
-const YESTERDAY: &str = "all visits where cast(at at time zone 'Asia/Tokyo' as date) = today('Asia/Tokyo') - 1";
+pub const YESTERDAY: &str = "all visits where cast(at at time zone 'Asia/Tokyo' as date) = today('Asia/Tokyo') - 1";
 
 /// The rows with a wrong result
-const TIME_DIFFERENCES: &str = "select id from local where not (
+pub const TIME_DIFFERENCES: &str = "select id from local where not (
     (id = 1 and day = date '2026-01-01' and clock = timestamp '2026-01-01 09:59:59.999999')
     or (id = 2 and day = date '2026-01-02' and clock = timestamp '2026-01-01 10:00:00')
     or (id = 3 and day = date '2026-11-01' and clock = timestamp '2026-11-01 01:30:00')

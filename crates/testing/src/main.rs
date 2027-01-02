@@ -8,6 +8,7 @@
 mod duck;
 mod export;
 mod generate;
+mod random;
 mod sql;
 
 use sqpt_core::eval::{Db, Rounding, Value, compute, holds};
@@ -35,7 +36,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let num = |i: usize, d: u64| args.get(i).map_or(d, |s| s.parse().expect("expected a number"));
     let ok = match args.first().map(String::as_str) {
-        Some("random") => random(num(1, 10_000), num(2, 1)),
+        Some("random") => random::random(num(1, 10_000), num(2, 1)),
         // Prints one program of `random`, by its number and the seed
         Some("show") => {
             println!("{}", case(num(2, 1).wrapping_mul(1_000_000_007).wrapping_add(num(1, 1) - 1)).0);
@@ -55,6 +56,11 @@ fn case(seed: u64) -> (String, Program, Rng) {
     let mut rng = Rng::new(seed.wrapping_mul(0x2545f4914f6cdd1d));
     let (text, p) = generate::program(&mut rng);
     (text, p, rng)
+}
+
+/// The values to use in the data sets of a whole program
+fn pool(p: &Program) -> Pool {
+    Pool::new(p, &(0..p.rels.len()).collect::<Vec<_>>())
 }
 
 /// Creates a data set that satisfies the assumptions and calculates all models. None if it gives up
@@ -252,7 +258,7 @@ fn check_fixes(p: &Program, proof: &Proof) -> Result<u64, String> {
     let mut n = 0;
     for (r, rel) in p.rels.iter().enumerate() {
         for (c, claim) in rel.claims.iter().enumerate() {
-            if !matches!(proof.outcomes[r][c], Outcome::Unproven(_)) {
+            if !proof.outcomes[r][c].is_unproven() {
                 continue;
             }
             let Some(e) = explain(p, proof, r, &claim.kind) else { continue };
@@ -287,7 +293,7 @@ fn check_missing(p: &Program, proof: &Proof, rng: &mut Rng) -> Result<u64, Strin
     let of_a_query = p.rels.iter().enumerate().filter(|(_, rel)| rel.query().is_some() && !rel.is_part());
     let mut unproven: Vec<_> = of_a_query
         .flat_map(|(r, rel)| (0..rel.claims.len()).map(move |n| (r, n)))
-        .filter(|(r, n)| matches!(proof.outcomes[*r][*n], Outcome::Unproven(_)))
+        .filter(|(r, n)| proof.outcomes[*r][*n].is_unproven())
         .collect();
     let mut found = 0;
     for _ in 0..MISSING.min(unproven.len()) {
@@ -332,7 +338,7 @@ fn check_functions(p: &Program, rng: &mut Rng) -> Result<u64, String> {
             let proof = prove_for(p, scale);
             let proven = proven(&proof.outcomes);
             n += if scale.is_none() { proven.len() as u64 } else { 0 };
-            let pool = Pool::new(p, &[0, 1]);
+            let pool = pool(p);
             for i in 0..20 {
                 let rounding = scale.map(|s| (s, modes[i % modes.len()]));
                 let Some(db) = dataset(p, &pool, rng, rounding) else { continue };
@@ -427,257 +433,6 @@ fn parallel(f: impl Fn() + Sync) {
     });
 }
 
-fn random(count: u64, seed: u64) -> bool {
-    let next = AtomicU64::new(0);
-    let kinds: [AtomicU64; 10] = Default::default();
-    let conditional = AtomicU64::new(0);
-    let (executed, skipped, compared) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
-    let (rounded, overflowed, crashed) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
-    let refused = AtomicU64::new(0);
-    // case expressions reported complete, those warned about, and how many of those really had a gap
-    let (complete, warned, leaked) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
-    let (fixes, missing, functions) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
-    let provable = AtomicU64::new(0);
-    // Row numbers reported without ties, those warned about, and tables calculated again in another row order
-    let (unique, tied, repeated) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
-    let (safe_casts, bad_casts) = (AtomicU64::new(0), AtomicU64::new(0));
-    let slowest = Mutex::new((Duration::ZERO, 0));
-    let failures = Mutex::new(vec![]);
-    parallel(|| {
-        let mut duck = duck::Duck::new(true);
-        loop {
-            let i = next.fetch_add(1, Relaxed);
-            if i >= count || failures.lock().unwrap().len() >= 5 {
-                return;
-            }
-            let (text, p, mut rng) = case(seed.wrapping_mul(1_000_000_007).wrapping_add(i));
-            match check_functions(&p, &mut rng) {
-                Ok(n) => {
-                    functions.fetch_add(n, Relaxed);
-                }
-                Err(e) => failures
-                    .lock()
-                    .unwrap()
-                    .push(format!("[counterexample to a function contract]\n{e}\n{text}")),
-            }
-            let start = Instant::now();
-            let exact = prove(&p);
-            let time = start.elapsed();
-            {
-                let mut slowest = slowest.lock().unwrap();
-                *slowest = (*slowest).max((time, i + 1));
-            }
-            if time > SLOW {
-                let e = format!("[the proof takes too long: {} seconds]\n{text}", time.as_secs());
-                failures.lock().unwrap().push(e);
-            }
-            let proof = &exact;
-            match check_fixes(&p, proof) {
-                Ok(n) => {
-                    fixes.fetch_add(n, Relaxed);
-                }
-                Err(e) => failures.lock().unwrap().push(format!("[wrong suggested fix]\n{e}\n{text}")),
-            }
-            match check_missing(&p, proof, &mut rng.clone()) {
-                Ok(n) => {
-                    missing.fetch_add(n, Relaxed);
-                }
-                Err(e) => failures.lock().unwrap().push(format!("[wrong suggested contract]\n{e}\n{text}")),
-            }
-            match check_provable(&p, proof) {
-                Ok(n) => {
-                    provable.fetch_add(n, Relaxed);
-                }
-                Err(e) => failures.lock().unwrap().push(format!("[wrong suggestion to prove]\n{e}\n{text}")),
-            }
-            let proven = proven_or_provable(proof);
-            for (r, n, o) in &proven {
-                let k = match p.rels[*r].claims[*n].kind {
-                    ClaimKind::Grain(_) => 0,
-                    ClaimKind::NotNull(_) => 1,
-                    ClaimKind::Cmp(..) | ClaimKind::NullOr(..) => 2,
-                    ClaimKind::Implies(..) => 4,
-                    ClaimKind::OneOf { .. } => 5,
-                    ClaimKind::IsNull(_) => 6,
-                    ClaimKind::References(..) | ClaimKind::Covers(..) => 7,
-                    ClaimKind::All(..) => 8,
-                    ClaimKind::Row(_) => 9,
-                    _ => 3,
-                };
-                kinds[k].fetch_add(1, Relaxed);
-                conditional.fetch_add(matches!(o, Outcome::Proven(d) if !d.is_empty()) as u64, Relaxed);
-            }
-            let pool = Pool::new(&p, &(0..p.rels.len()).collect::<Vec<_>>());
-            let mut marked = marked(&p, proof);
-            for (_, _, w, _) in &marked {
-                if *w { &warned } else { &complete }.fetch_add(1, Relaxed);
-            }
-            let poisoned = poisoned(&p, proof);
-            bad_casts.fetch_add(proof.casts.len() as u64, Relaxed);
-            safe_casts.fetch_add(poisoned.len() as u64, Relaxed);
-            let numbers = p.rels.iter().filter_map(Rel::query).flat_map(|q| &q.items);
-            let ordered = |e: &Expr| e.windows().iter().filter(|w| w.needs_order()).count() + e.string_aggs().len();
-            let numbers: usize = numbers.map(ordered).sum();
-            tied.fetch_add(proof.ties.len() as u64, Relaxed);
-            let ties = proof.ties.iter().filter(|t| t.column.is_some()).count();
-            unique.fetch_add((numbers - ties) as u64, Relaxed);
-            let mut in_duck = 0;
-            for _ in 0..DATASETS {
-                let Some(db) = dataset(&p, &pool, &mut rng, None) else {
-                    skipped.fetch_add(1, Relaxed);
-                    continue;
-                };
-                executed.fetch_add(1, Relaxed);
-                if let Some((r, n)) = violations(&p, &db, &proven).first() {
-                    failures
-                        .lock()
-                        .unwrap()
-                        .push(format!("[counterexample]\n{}", describe(&text, &p, &db, *r, *n)));
-                    break;
-                }
-                match check_stable(&p, &db, &exact) {
-                    Ok(n) => {
-                        repeated.fetch_add(n, Relaxed);
-                    }
-                    Err(r) => {
-                        let what = format!("[no ties reported, but the row order changes the result] {}", p.rels[r].name);
-                        failures.lock().unwrap().push(format!("{what}\n{}", describe(&text, &p, &db, r, 0)));
-                        break;
-                    }
-                }
-                if !poisoned.is_empty()
-                    && tested_hold(&p, &db)
-                    && let Some(r) = failed_cast(&poisoned, &db)
-                {
-                    let what = format!("[a cast fails without a report] {}", p.rels[r].name);
-                    failures.lock().unwrap().push(format!("{what}\n{}", describe(&text, &p, &db, r, 0)));
-                    break;
-                }
-                if !marked.is_empty() && tested_hold(&p, &db) {
-                    marked.retain(|(r, c, w, m)| {
-                        let mut db = db.clone();
-                        if compute(m, &mut db, &[*r], None).is_err() {
-                            return true;
-                        }
-                        let leak = db[*r].iter().flatten().any(|row| matches!(&row[*c], Value::Text(s) if s == MARK));
-                        if leak && *w {
-                            leaked.fetch_add(1, Relaxed);
-                        } else if leak {
-                            let what = format!("[gap in a case without a warning] {} column {c}", p.rels[*r].name);
-                            failures
-                                .lock()
-                                .unwrap()
-                                .push(format!("{what}\n{}", describe(&text, &p, &db, *r, 0)));
-                        }
-                        !leak
-                    });
-                }
-                if in_duck < DUCK && comparable(&p, &exact, &db) {
-                    if in_duck == 0 && !duck.setup(&p) {
-                        refused.fetch_add(1, Relaxed);
-                        in_duck = DUCK;
-                        continue;
-                    }
-                    in_duck += 1;
-                    let mut result = duck.compare(&p, &db, &exact, 5, &mut rng);
-                    if result.as_ref().is_err_and(|e| duck::is_internal_error(e)) {
-                        // Compare everything again without optimizers. If that fails too, treat it as a problem
-                        crashed.fetch_add(1, Relaxed);
-                        let mut plain = duck::Duck::new(false);
-                        plain.setup(&p);
-                        result = plain.compare(&p, &db, &exact, 100, &mut rng);
-                        // The connection cannot be used after an internal error
-                        duck = duck::Duck::new(true);
-                        duck.setup(&p);
-                    }
-                    match result {
-                        Ok(n) => compared.fetch_add(n, Relaxed),
-                        // An overflow is a runtime error, not a silently wrong value
-                        Err(e) if duck::is_overflow(&e) => overflowed.fetch_add(1, Relaxed),
-                        Err(e) if duck::is_refusal(&e) => {
-                            in_duck = DUCK;
-                            refused.fetch_add(1, Relaxed)
-                        }
-                        Err(e) => {
-                            failures.lock().unwrap().push(format!(
-                                "[DuckDB and the evaluator disagree]\n{e}\n{}",
-                                describe(&text, &p, &db, p.rels.len() - 1, 0)
-                            ));
-                            break;
-                        }
-                    };
-                }
-            }
-            // The proof for a dialect that rounds products. No rounding mode may violate it
-            let proof = prove_for(&p, Some(ROUND_SCALE));
-            let proven = proven_or_provable(&proof);
-            for i in 0..DATASETS / 2 {
-                let mode = MODES[i % MODES.len()];
-                let Some(db) = dataset(&p, &pool, &mut rng, Some((ROUND_SCALE, mode))) else {
-                    continue;
-                };
-                rounded.fetch_add(1, Relaxed);
-                if let Some((r, n)) = violations(&p, &db, &proven).first() {
-                    failures.lock().unwrap().push(format!(
-                        "[counterexample when products use {mode:?}]\n{}",
-                        describe(&text, &p, &db, *r, *n)
-                    ));
-                    break;
-                }
-            }
-        }
-    });
-    let failures = failures.into_inner().unwrap();
-    failures.iter().for_each(|f| println!("{f}\n"));
-    let [g, nn, c, s, i, v, null, refs, all, other] = kinds.map(|k| k.into_inner());
-    println!("generated programs: {count} (seed {seed})");
-    println!(
-        "proven contracts: {} (grain {g} / NOT NULL {nn} / NULL {null} / range {c} / total {s} / implies {i} / values {v} / references {refs} / all rows {all} / other conditions {other}; conditional: {})",
-        g + nn + c + s + i + v + null + refs + all + other,
-        conditional.into_inner()
-    );
-    println!("data sets run: {}, given up: {}", executed.into_inner(), skipped.into_inner());
-    println!(
-        "case without else: {} reported complete, {} warned about ({} had a real gap)",
-        complete.into_inner(),
-        warned.into_inner(),
-        leaked.into_inner()
-    );
-    println!(
-        "functions with `over` and `string_agg`: {} reported without ties, {} warned about, {} tables recalculated with another row order",
-        unique.into_inner(),
-        tied.into_inner(),
-        repeated.into_inner()
-    );
-    println!(
-        "cast: {} queries with casts reported safe, {} casts reported",
-        safe_casts.into_inner(),
-        bad_casts.into_inner()
-    );
-    println!("proven function contracts: {}", functions.into_inner());
-    println!("suggested fixes applied and checked: {}", fixes.into_inner());
-    println!("suggested contracts added and checked: {}", missing.into_inner());
-    println!("`tested` contracts that could be proven: {}", provable.into_inner());
-    println!("data sets run with rounded products: {}", rounded.into_inner());
-    println!(
-        "tables and contracts compared with DuckDB: {}, data sets with a runtime overflow: {}",
-        compared.into_inner(),
-        overflowed.into_inner()
-    );
-    println!(
-        "data sets compared again without optimizers after an internal error in DuckDB: {}",
-        crashed.into_inner()
-    );
-    println!(
-        "programs refused by sqpt or DuckDB because of too many decimal places: {}",
-        refused.into_inner()
-    );
-    let (time, i) = slowest.into_inner().unwrap();
-    println!("slowest proof of a program: {} milliseconds (program {i})", time.as_millis());
-    println!("problems: {}", failures.len());
-    failures.is_empty()
-}
-
 /// The first mistake that this fault makes in the program and the data shows, such as a proven contract that the data breaks
 fn mistake(text: &str, p: &Program, mut rng: Rng, good: &Proof, fault: Fault) -> Option<String> {
     let rounding = (fault == Fault::IgnoresRounding).then(|| (ROUND_SCALE, *rng.pick(&MODES)));
@@ -697,7 +452,7 @@ fn mistake(text: &str, p: &Program, mut rng: Rng, good: &Proof, fault: Fault) ->
     if wrong.is_empty() && poisoned.is_empty() && !unstable {
         return None;
     }
-    let pool = Pool::new(p, &(0..p.rels.len()).collect::<Vec<_>>());
+    let pool = pool(p);
     for _ in 0..DATASETS {
         let Some(db) = dataset(p, &pool, &mut rng, rounding) else {
             continue;

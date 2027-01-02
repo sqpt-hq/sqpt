@@ -2,31 +2,21 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+mod common;
+
 const SOURCE: &str = "source orders from raw.orders (id int not null, amount int) grain id;\n";
 
 struct Dir(PathBuf);
 
 impl Dir {
     fn new(name: &str) -> Dir {
-        let d = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
-        let _ = fs::remove_dir_all(&d);
-        fs::create_dir_all(&d).unwrap();
-        Dir(d)
+        Dir(common::empty_dir(name))
     }
     fn write(&self, name: &str, text: &str) {
-        fs::create_dir_all(self.0.join(name).parent().unwrap()).unwrap();
-        fs::write(self.0.join(name), text).unwrap();
+        common::write(&self.0.join(name), text);
     }
     fn run(&self, args: &[&str]) -> (i32, String) {
-        let o = Command::new(env!("CARGO_BIN_EXE_sqpt"))
-            .args(args)
-            .current_dir(&self.0)
-            .output()
-            .unwrap();
-        (
-            o.status.code().unwrap(),
-            String::from_utf8(o.stdout).unwrap() + &String::from_utf8(o.stderr).unwrap(),
-        )
+        common::sqpt(&self.0, args)
     }
     fn files(&self, sub: &str) -> Vec<String> {
         let mut v: Vec<_> = fs::read_dir(self.0.join("sqpt-out").join(sub))

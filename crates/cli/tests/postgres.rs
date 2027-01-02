@@ -3,10 +3,12 @@
 //! The environment variable `SQPT_TEST_POSTGRES` gives the connection. Without it, they do nothing (in CI, they fail).
 //! They drop and create schemas that start with `sqpt_`, so use a database that is only for tests
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::path::PathBuf;
+use std::process::Command;
 
-include!("casts.rs.inc");
+mod common;
+
+use common::casts::*;
 
 struct Db {
     dir: PathBuf,
@@ -22,9 +24,7 @@ impl Db {
             eprintln!("skipped: SQPT_TEST_POSTGRES is not set");
             return None;
         };
-        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("postgres_{name}"));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let dir = common::empty_dir(&format!("postgres_{name}"));
         let schema = format!("sqpt_{name}");
         let db = Db { dir, schema, url };
         let (s, raw) = (&db.schema, db.raw());
@@ -74,7 +74,7 @@ impl Db {
     fn sqpt(&self, args: &[&str]) -> (i32, String) {
         let c = &mut self.command(env!("CARGO_BIN_EXE_sqpt"));
         c.args(&args[..1]).args(["--dialect", "postgres", "--database", &self.url]);
-        text(c.args(&args[1..]).output().unwrap())
+        common::result(c.args(&args[1..]).output().unwrap())
     }
     #[track_caller]
     fn run(&self, want: i32) -> String {
@@ -82,11 +82,6 @@ impl Db {
         assert_eq!(code, want, "{out}");
         out
     }
-}
-
-fn text(o: Output) -> (i32, String) {
-    let text = String::from_utf8(o.stdout).unwrap() + &String::from_utf8(o.stderr).unwrap();
-    (o.status.code().unwrap(), text)
 }
 
 const BIG: &str = "model big grain id as select id, amount from orders where amount > 10;";
@@ -264,7 +259,7 @@ fn errors() {
     assert!(out.contains("cannot check") && out.contains("orders"), "{out}");
     let sqpt = |url: &str| {
         let c = &mut db.command(env!("CARGO_BIN_EXE_sqpt"));
-        text(c.args(["run", "--dialect", "postgres", "--database", url]).output().unwrap())
+        common::result(c.args(["run", "--dialect", "postgres", "--database", url]).output().unwrap())
     };
     let (code, out) = sqpt("sqpt_no_such_database");
     assert_eq!(code, 2, "{out}");
