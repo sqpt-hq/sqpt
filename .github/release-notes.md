@@ -1,10 +1,10 @@
 sqpt is an alpha version. Try it on a copy of your data, not in production.
 
-**New since 0.1.0-alpha.8**
+**New since 0.1.0-alpha.9**
 
-- The language that you write now has a name: [SQPL](https://github.com/sqpt-hq/sqpt/blob/main/docs/syntax.md), Structured Query and Proof Language
-- Files can end with `.sqpl` or `.sqpt`, and `sqpt init` suggests `.sqpl`. Existing `.sqpt` files work as before
-- If another tool uses one of these extensions, a project can [choose the other one](https://github.com/sqpt-hq/sqpt/blob/main/docs/projects.md#settings) with `extension` in `sqpt.toml`. Without it, sqpt reads both
+- `sqpt docs --open` opens the website in your web browser after writing it. This has not been tried on Windows yet
+- `.sqpl` and `.sqpt` files have the sqpt icon in VS Code
+- If sqpt finds no files, the error says where it looked
 
 **What works**
 
