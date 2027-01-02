@@ -15,6 +15,7 @@ Open `index.html` to read it. No server is needed.
 |---|---|
 | Descriptions | From [`description`](syntax.md#description). A column that is passed on unchanged keeps the description of its source |
 | What is known | What one row is, whether a column can be NULL, possible values, ranges, references, and all contracts. sqpt also shows what it can prove without a contract |
+| Proven contracts | How many of the contracts are proven, for the whole project and for each model and function. A model includes its queries in `with`. The start page also shows how many models have a contract other than `grain` |
 | Lineage of tables | All tables in one diagram (`lineage.html`), and for each table what comes before and after it |
 | Lineage of columns | For each column, the columns that it is calculated from, back to the sources, and the columns that are calculated from it. Casts and other calculations are shown in the diagram, including those in `with` |
 | Use | How many models use each table, column and function directly, and which others a change can affect |
@@ -56,9 +57,12 @@ sqpt docs --out docs
 `catalog.json` has the same information for other tools. The most important parts:
 
 ```text
+contracts            proven, conditional, tested: how many contracts have each result
+models, models_with_more_than_grain
 tables[]
   name, kind (source / model), database_name, data_file (a CSV file), description, grain[]
   known[]            text, code, status (proven / conditional / tested / declared)
+  contracts          like above, including those in `with`. null for a source
   reads[], read_by[], use_count, affects[]
   with[]             queries in `with`: name, description, grain[], known[], columns[]
   columns[]
@@ -70,7 +74,7 @@ tables[]
     origins[]        columns of sources where the value starts
     used_in_columns[], used_for_rows_in[], use_count
 functions[]
-  name, description, parameters[], returns, known[], calculation
+  name, description, parameters[], returns, known[], contracts, calculation
   used_in_models[], used_in_functions[], use_count, call_count
 ```
 

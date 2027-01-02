@@ -5,7 +5,7 @@
 
 use super::known::{About, declarations, known, statements};
 use super::lineage::*;
-use crate::report;
+use crate::report::{self, Counts};
 use sqpt_core::emit::Emitter;
 use sqpt_core::ir::*;
 use sqpt_core::prove::Proof;
@@ -121,6 +121,8 @@ pub struct TableDoc {
     /// The columns that identify one row
     pub grain: Option<Vec<String>>,
     pub statements: Vec<Statement>,
+    /// Includes those of its queries in `with`. None for a source
+    pub contracts: Option<Counts>,
     pub columns: Vec<ColumnDoc>,
     /// The queries in `with` that are used
     pub with: BTreeMap<RelId, WithDoc>,
@@ -143,6 +145,7 @@ pub struct FunctionDoc {
     /// Name, type and description. The last one is `result`
     pub params: Vec<(String, &'static str, Option<String>)>,
     pub statements: Vec<Statement>,
+    pub contracts: Counts,
     pub calculation: String,
     pub file: String,
     pub models: BTreeSet<RelId>,
@@ -156,6 +159,8 @@ pub struct Catalog {
     pub title: String,
     pub tables: BTreeMap<RelId, TableDoc>,
     pub functions: Vec<FunctionDoc>,
+    /// How many models have a contract other than `grain`, and how many models there are
+    pub beyond_grain: (usize, usize),
 }
 
 pub(super) fn is_table(p: &Program, r: RelId) -> bool {
@@ -265,6 +270,10 @@ fn table_doc(sql: &Emitter, proof: &Proof, files: &[SourceFile], r: RelId) -> Ta
         grain: grain_names(p, r, grain.as_ref()),
         columns: (0..rel.cols.len()).map(|c| column_doc(p, proof, (r, c), &statements)).collect(),
         statements: statements.into_iter().map(|s| s.statement).collect(),
+        contracts: match &rel.kind {
+            RelKind::Model { ctes, .. } => Some(Counts::new(proof, ctes.iter().copied().chain([r]))),
+            _ => None,
+        },
         with: inside(p, r)
             .into_iter()
             .filter(|x| matches!(p.rels[*x].kind, RelKind::Cte { .. }))
@@ -314,6 +323,7 @@ fn function_doc(p: &Program, f: &Function, proof: &Proof, files: &[SourceFile]) 
         description: rel.docs.table.clone(),
         params: params.chain([("result".into(), f.returns.name(), about(0))]).collect(),
         statements: statements(&f.program, proof, 1).into_iter().map(|s| s.statement).collect(),
+        contracts: Counts::new(proof, [1]),
         calculation: f.program.show(q, &q.items[0]),
         file: file_name(p, files, f.span),
         models: BTreeSet::new(),
@@ -334,11 +344,22 @@ impl Catalog {
         let mut functions: Vec<_> = functions.map(|(f, proof)| function_doc(p, f, proof, files)).collect();
         use_of_tables(p, &mut tables);
         use_of_functions(p, &mut tables, &mut functions);
-        Catalog { title, tables, functions }
+        Catalog {
+            title,
+            tables,
+            functions,
+            beyond_grain: report::beyond_grain(p),
+        }
     }
 
     pub fn column(&self, (r, c): Column) -> &ColumnDoc {
         &self.tables[&r].columns[c]
+    }
+
+    /// The contracts of all models and functions, the same as `check` counts
+    pub fn contracts(&self) -> Counts {
+        let tables = self.tables.values().filter_map(|t| t.contracts);
+        tables.chain(self.functions.iter().map(|f| f.contracts)).sum()
     }
 
     /// How many columns have a description, and how many columns there are

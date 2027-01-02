@@ -4,6 +4,7 @@ use super::catalog::*;
 use super::graph::{Node, draw, graph};
 use super::html::{count, escape, url};
 use super::known::one_row;
+use crate::report::Counts;
 use sqpt_core::ir::RelId;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -62,6 +63,14 @@ const LEGEND: &str = "<p class=\"note\"><b>Proven</b>: holds for any data that m
 <b>Proven if tests pass</b>: the proof uses a statement that is only checked by a test. \
 <b>Checked by a test</b>: held for the data when the test ran. \
 <b>Declared</b>: stated about a table of the database, and checked by <code>sqpt run</code>, or about a file, and checked by <code>sqpt check</code>.</p>\n";
+
+/// Such as `3 of 5 (60%)`
+fn proven(n: &Counts) -> String {
+    match n.all() {
+        0 => "no contracts".into(),
+        all => format!("{} of {all}{}", n.proven, n.share()),
+    }
+}
 
 /// The id of a query in `with` on the page of its model. No column has a colon in its name
 fn with_id(name: &str) -> String {
@@ -259,6 +268,7 @@ impl Pages<'_> {
             );
         }
         row("Functions", self.functions(&t.functions));
+        row("Proven contracts", t.contracts.as_ref().map_or(String::new(), proven));
         s += "</dl>\n";
         if !t.statements.is_empty() {
             s += &format!("<h2>What is known</h2>\n{}{LEGEND}", statements(t.statements.iter()));
@@ -380,6 +390,14 @@ pub(super) fn index(c: &Catalog) -> String {
         "<h1>{}</h1>\n<p><input type=\"search\" aria-label=\"Search\" placeholder=\"Search names, columns and descriptions\" hidden></p>\n<p id=\"none\" class=\"none\" hidden>Nothing found</p>\n",
         escape(&c.title)
     );
+    if c.beyond_grain.1 > 0 {
+        s += &format!(
+            "<dl class=\"facts\">\n<dt>Proven contracts</dt><dd>{}</dd>\n<dt>Models with a contract other than <code>grain</code></dt><dd>{} of {}</dd>\n</dl>\n",
+            proven(&c.contracts()),
+            c.beyond_grain.0,
+            c.beyond_grain.1
+        );
+    }
     let row = |href: &str, name: &str, d: Option<&str>, middle: String, uses: usize, search: String| {
         format!(
             "<tr data-search=\"{}\"><td class=\"name\"><a href=\"{}\">{}</a></td><td>{}</td>{middle}<td class=\"number\">{uses}</td></tr>\n",
@@ -389,7 +407,12 @@ pub(super) fn index(c: &Catalog) -> String {
             d.map_or("<span class=\"none\">No description</span>".into(), escape)
         )
     };
+    let number = |s: &str| format!("<td class=\"number\">{s}</td>");
     for (title, kind) in [("Models", "model"), ("Sources", "source")] {
+        let contracts = match kind {
+            "model" => "<th class=\"number\">Proven contracts</th>",
+            _ => "",
+        };
         let mut rows = String::new();
         for t in c.tables.values().filter(|t| t.kind == kind) {
             let mut search = format!("{} {} {}", t.name, t.database_name, t.description.as_deref().unwrap_or(""));
@@ -397,12 +420,13 @@ pub(super) fn index(c: &Catalog) -> String {
                 search += &format!(" {} {}", x.name, x.description.as_ref().map_or("", |d| &d.text));
             }
             let grain = t.grain.as_ref().map_or("not known".into(), |g| escape(&g.join(", ")));
-            let middle = format!("<td>{grain}</td><td class=\"number\">{}</td>", t.columns.len());
+            let contracts = t.contracts.as_ref().map_or(String::new(), |n| number(&proven(n)));
+            let middle = format!("<td>{grain}</td>{}{contracts}", number(&t.columns.len().to_string()));
             rows += &row(&t.page, &t.name, t.description.as_deref(), middle, t.read_by.len(), search);
         }
         if !rows.is_empty() {
             s += &format!(
-                "<section><h2>{title}</h2>\n<div class=\"scroll\"><table>\n<thead><tr><th>Name</th><th>Description</th><th>One row for each</th><th class=\"number\">Columns</th><th class=\"number\">Used by</th></tr></thead>\n<tbody>\n{rows}</tbody></table></div></section>\n"
+                "<section><h2>{title}</h2>\n<div class=\"scroll\"><table>\n<thead><tr><th>Name</th><th>Description</th><th>One row for each</th><th class=\"number\">Columns</th>{contracts}<th class=\"number\">Used by</th></tr></thead>\n<tbody>\n{rows}</tbody></table></div></section>\n"
             );
         }
     }
@@ -410,11 +434,18 @@ pub(super) fn index(c: &Catalog) -> String {
     for f in &c.functions {
         let search = format!("{} {}", f.name, f.description.as_deref().unwrap_or(""));
         let uses = f.models.len() + f.functions.len();
-        rows += &row(&f.page, &f.name, f.description.as_deref(), String::new(), uses, search);
+        rows += &row(
+            &f.page,
+            &f.name,
+            f.description.as_deref(),
+            number(&proven(&f.contracts)),
+            uses,
+            search,
+        );
     }
     if !rows.is_empty() {
         s += &format!(
-            "<section><h2>Functions</h2>\n<div class=\"scroll\"><table>\n<thead><tr><th>Name</th><th>Description</th><th class=\"number\">Used by</th></tr></thead>\n<tbody>\n{rows}</tbody></table></div></section>\n"
+            "<section><h2>Functions</h2>\n<div class=\"scroll\"><table>\n<thead><tr><th>Name</th><th>Description</th><th class=\"number\">Proven contracts</th><th class=\"number\">Used by</th></tr></thead>\n<tbody>\n{rows}</tbody></table></div></section>\n"
         );
     }
     s + "<p class=\"note\">Used by: the number of models and functions that use it directly. The same information is in <a href=\"catalog.json\">catalog.json</a>.</p>\n"

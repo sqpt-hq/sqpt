@@ -373,10 +373,10 @@ fn accept(summary: &report::Summary, strict: bool) -> Result<(), Stop> {
     if summary.failed() {
         return Err(unproven(summary.problems()));
     }
-    if strict && summary.tested > 0 {
+    if strict && summary.contracts.tested > 0 {
         return Err(unproven(format!(
             "with --strict, `tested` contracts are not allowed ({})",
-            summary.tested
+            summary.contracts.tested
         )));
     }
     Ok(())
