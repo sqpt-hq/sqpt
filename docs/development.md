@@ -28,6 +28,9 @@ cargo build && npm --prefix editors/vscode test
 # Compare with PostgreSQL (requires Node.js)
 npm install --ignore-scripts --prefix crates/testing/postgres
 cargo run --release -p sqpt-testing -- export 1000 | node crates/testing/postgres/check.mjs
+
+# Compare with BigQuery (requires Python and a login with gcloud). See below
+cargo run --release -p sqpt-testing -- export 100 1 bigquery | python3 crates/testing/bigquery/check.py PROJECT
 ```
 
 `sqpt-testing` builds DuckDB from source, so the first build takes about 5 minutes. With `--no-default-features`, it downloads a prebuilt DuckDB instead, which is faster.
@@ -37,6 +40,28 @@ The fault tests first try the programs in `crates/testing/src/faults.txt`, which
 `random` also prints the number of the program with the slowest proof. `show <number> <seed>` prints that program.
 
 GitHub Actions runs the same tests for pull requests and `main` (`.github/workflows/ci.yml`). The random tests use fewer cases there, and a different seed for each run. They are skipped if only documents or the VS Code extension changed, and on `main` if the pull request already tested the same files (`.github/needs-random-tests.sh`). If one fails, use the seed shown in the log to reproduce it locally.
+
+### BigQuery
+
+The comparison with BigQuery must not cost anything. Use a project for this alone that has **no billing account**. The script stops if the project has one, if somebody else used the project in the last 24 hours, or if BigQuery counts any bytes for a query. The queries have their data inside them, so it counts none.
+
+On GitHub, start the workflow "BigQuery" by hand on the Actions page. It never runs on its own. To set it up for a project, where `NUMBER` is the number of the project and `REPOSITORY` the numeric id of the repository on GitHub:
+
+```sh
+gcloud services enable iam.googleapis.com cloudresourcemanager.googleapis.com iamcredentials.googleapis.com \
+  sts.googleapis.com cloudbilling.googleapis.com --project=PROJECT
+gcloud iam workload-identity-pools create github --project=PROJECT --location=global
+gcloud iam workload-identity-pools providers create-oidc sqpt --project=PROJECT --location=global \
+  --workload-identity-pool=github --issuer-uri=https://token.actions.githubusercontent.com \
+  --attribute-mapping='google.subject=assertion.sub,attribute.repository_id=assertion.repository_id' \
+  --attribute-condition="assertion.repository_id == 'REPOSITORY' && assertion.event_name == 'workflow_dispatch'"
+for role in bigquery.jobUser bigquery.resourceViewer; do
+  gcloud projects add-iam-policy-binding PROJECT --role=roles/$role --condition=None \
+    --member='principalSet://iam.googleapis.com/projects/NUMBER/locations/global/workloadIdentityPools/github/attribute.repository_id/REPOSITORY'
+done
+```
+
+Then set two variables of the repository: `BIGQUERY_PROJECT` to the project, and `BIGQUERY_LOGIN` to `projects/NUMBER/locations/global/workloadIdentityPools/github/providers/sqpt`. There is no key to keep secret. The roles can run queries and list jobs, but cannot read or create tables.
 
 The random tests found bugs in DuckDB itself. See [DuckDB bugs](duckdb-bugs.md).
 

@@ -1,0 +1,61 @@
+# Compares generated programs with BigQuery. Only runs when somebody with write access starts it on the Actions page.
+# The setup of Google Cloud is in docs/development.md
+name: BigQuery
+
+on:
+  workflow_dispatch:
+    inputs:
+      count:
+        description: Number of programs. Each is one job on BigQuery that reads no tables
+        type: choice
+        options: ["100", "500", "2000"]
+        default: "500"
+
+permissions:
+  contents: read
+
+# The script stops if it does not know who uses the project, so do not run twice at the same time
+concurrency:
+  group: bigquery
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  compare:
+    name: Compare with BigQuery
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      # To log in to Google Cloud without a key
+      id-token: write
+    env:
+      RUST_VERSION: "1.99.1"
+      PROJECT: ${{ vars.BIGQUERY_PROJECT }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUST_VERSION" --profile minimal && rustup default "$RUST_VERSION"
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: random-${{ runner.os }}-${{ env.RUST_VERSION }}-${{ hashFiles('Cargo.lock') }}
+      - run: cargo build --locked --release -p sqpt-testing --no-default-features
+      # If the comparison fails, use the seed in the log to reproduce it locally
+      - name: Write the queries
+        run: cargo run --locked --release -p sqpt-testing --no-default-features -- export "$COUNT" "$SEED" bigquery > "$RUNNER_TEMP/queries.jsonl"
+        env:
+          COUNT: ${{ inputs.count }}
+          SEED: ${{ github.run_number }}
+      # As late as possible, because the login is short
+      - uses: google-github-actions/auth@v3
+        with:
+          project_id: ${{ vars.BIGQUERY_PROJECT }}
+          workload_identity_provider: ${{ vars.BIGQUERY_LOGIN }}
+      - name: Compare
+        run: python3 crates/testing/bigquery/check.py "$PROJECT" < "$RUNNER_TEMP/queries.jsonl"
