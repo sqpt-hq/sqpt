@@ -4,10 +4,11 @@
 
 ```sh
 sqpt docs examples/docs                # writes to sqpt-out/docs
+sqpt docs --open examples/docs         # also opens it in the web browser
 sqpt docs --out site --title 'Shop data' examples/docs
 ```
 
-Open `index.html` to read it. No server is needed.
+With `--open`, the website opens in your web browser. You can also open `index.html` yourself. No server is needed.
 
 ## What it shows
 

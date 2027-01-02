@@ -8,7 +8,7 @@ use crate::docs::Catalog;
 use crate::project::{self, Env, Input, Output};
 use crate::report::Unit;
 use crate::sql_files::Written;
-use crate::{ERROR, UNPROVEN, docs, exec, render, report, sql_files};
+use crate::{ERROR, UNPROVEN, browser, docs, exec, render, report, sql_files};
 use sqpt_core::dialect::{self, Dialect};
 use sqpt_core::emit::Emitter;
 use sqpt_core::{EXTENSIONS, ir::*};
@@ -79,6 +79,8 @@ pub struct Build {
 pub struct Docs {
     pub out: PathBuf,
     pub title: String,
+    /// Show the website in the web browser
+    pub open: bool,
 }
 
 pub struct Run {
@@ -167,18 +169,25 @@ impl Command for Docs {
         if let Err(e) = docs::write(&self.out, &docs::files(&catalog)) {
             return error(&format!("cannot write the documentation: {e}"));
         }
+        let index = self.out.join("index.html");
         let (described, all) = catalog.described();
         println!(
             "wrote the documentation to {} (tables: {}, functions: {}). Open {}",
             self.out.display(),
             catalog.tables.len(),
             catalog.functions.len(),
-            self.out.join("index.html").display()
+            index.display()
         );
         println!("columns with a description: {described} of {all}");
         eprintln!(
             "note: the pages contain the names of tables and columns, conditions and SQL. Check who can read them before you publish them"
         );
+        // The website is complete, so this is not an error. A server may have no browser
+        if self.open
+            && let Err(e) = browser::open(&index)
+        {
+            eprintln!("note: cannot open the web browser: {e}");
+        }
         0
     }
 }
