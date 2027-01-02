@@ -66,7 +66,7 @@ pub fn postgres(count: u64, seed: u64) -> bool {
                 if !proof.stable(r) {
                     continue;
                 }
-                if matches!(rel.kind, RelKind::Model { .. }) {
+                if rel.is_model() {
                     let cols: Vec<_> = rel
                         .cols
                         .iter()

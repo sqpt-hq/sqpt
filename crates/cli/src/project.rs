@@ -470,111 +470,49 @@ struct Settings {
     output: Output,
 }
 
+/// A value in the settings, and where it is
+type Setting<'a> = Spanned<DeValue<'a>>;
+
+fn at(r: std::ops::Range<usize>) -> Span {
+    Span {
+        file: 0,
+        start: r.start,
+        end: r.end,
+    }
+}
+
+/// `wanted` says what should be there
+fn string(v: &Setting, wanted: &str) -> Result<String, Diagnostic> {
+    match v.get_ref().as_str() {
+        Some(s) => Ok(s.to_string()),
+        None => Err(Diagnostic::new(at(v.span()), format!("expected {wanted}"))),
+    }
+}
+
+fn schema(v: &Setting) -> Result<String, Diagnostic> {
+    let name = string(v, "the name of a schema in quotes")?;
+    if valid_schema(&name) {
+        Ok(name)
+    } else {
+        Err(Diagnostic::new(at(v.span()), format!("`{name}` cannot be used as a schema name")))
+    }
+}
+
 impl Settings {
     fn parse(text: &str) -> Result<Settings, Diagnostic> {
-        let at = |r: std::ops::Range<usize>| Span {
-            file: 0,
-            start: r.start,
-            end: r.end,
-        };
         let table = DeTable::parse(text).map_err(|e| Diagnostic::new(at(e.span().unwrap_or(0..0)), e.message().to_string()))?;
-        let string = |v: &Spanned<DeValue>, wanted: &str| match v.get_ref().as_str() {
-            Some(s) => Ok(s.to_string()),
-            None => Err(Diagnostic::new(at(v.span()), format!("expected {wanted}"))),
-        };
         let mut s = Settings {
             sqls: (SQLS.into(), Span::default()),
             saved: BTreeMap::new(),
             output: Output::default(),
         };
-        let schema = |v: &Spanned<DeValue>| {
-            let name = string(v, "the name of a schema in quotes")?;
-            if valid_schema(&name) {
-                Ok(name)
-            } else {
-                Err(Diagnostic::new(at(v.span()), format!("`{name}` cannot be used as a schema name")))
-            }
-        };
         for (key, value) in table.get_ref() {
             match key.get_ref().as_ref() {
-                "sqls" => {
-                    let dir = string(value, "the name of a directory in quotes")?;
-                    let dir = dir.trim_end_matches('/');
-                    let inside = dir == "." || dir.split('/').all(|p| !matches!(p, "" | "." | ".."));
-                    if !inside || dir.contains(['\\', ':']) {
-                        return Err(Diagnostic::new(
-                            at(value.span()),
-                            "`sqls` must be a directory inside the project, such as \"sqls\"",
-                        ));
-                    }
-                    s.sqls = (dir.into(), at(value.span()));
-                }
-                "dialect" => {
-                    let name = string(value, "the name of a dialect in quotes")?;
-                    s.output.dialect = Some(dialect::find(&name).ok_or_else(|| {
-                        Diagnostic::new(at(value.span()), format!("there is no dialect `{name}`"))
-                            .note(format!("available dialects: {}", dialect::names()))
-                    })?);
-                }
+                "sqls" => s.sqls = (directory(value)?, at(value.span())),
+                "dialect" => s.output.dialect = Some(dialect_named(value)?),
                 "schema" => s.output.schema = Some(schema(value)?),
-                "env" => {
-                    let wrong =
-                        |r| Diagnostic::new(at(r), "write an environment as a section with its schema").note("[env.dev]\nschema = \"dev\"");
-                    for (name, env) in value.get_ref().as_table().ok_or_else(|| wrong(value.span()))? {
-                        let settings = env.get_ref().as_table().ok_or_else(|| wrong(env.span()))?;
-                        let (mut target, mut sources) = (None, BTreeMap::new());
-                        for (key, value) in settings {
-                            match key.get_ref().as_ref() {
-                                "schema" => target = Some(schema(value)?),
-                                "source_schemas" => {
-                                    let Some(pairs) = value.get_ref().as_table() else {
-                                        return Err(Diagnostic::new(at(value.span()), "write `source_schemas` as a section")
-                                            .note("[env.dev.source_schemas]\n\"shop\" = \"shop_dev\""));
-                                    };
-                                    for (from, to) in pairs {
-                                        if sources.insert(from.get_ref().to_ascii_lowercase(), schema(to)?).is_some() {
-                                            return Err(Diagnostic::new(at(from.span()), format!("`{}` is set twice", from.get_ref())));
-                                        }
-                                    }
-                                }
-                                other => {
-                                    return Err(Diagnostic::new(
-                                        at(key.span()),
-                                        format!("an environment can only set `schema` and `source_schemas`, not `{other}`"),
-                                    )
-                                    .note("everything else is the same in all environments, so that the queries you test are the queries you run"));
-                                }
-                            }
-                        }
-                        // Falling back to the shared schema could replace its tables with the data of this environment
-                        let schema = target.ok_or_else(|| wrong(name.span()))?;
-                        s.output.envs.insert(name.get_ref().to_string(), Env { schema, sources });
-                    }
-                }
-                "materialization" => {
-                    let Some(dirs) = value.get_ref().as_table() else {
-                        return Err(Diagnostic::new(
-                            at(value.span()),
-                            "`materialization` must be a section, `[materialization]`",
-                        ));
-                    };
-                    for (dir, how) in dirs {
-                        let wanted = "\"view\" or \"table\"";
-                        let table = match string(how, wanted)?.as_str() {
-                            "table" => true,
-                            "view" => false,
-                            o => return Err(Diagnostic::new(at(how.span()), format!("expected {wanted}, but found \"{o}\""))),
-                        };
-                        let name = dir.get_ref().to_ascii_lowercase();
-                        let namespace = match name.trim_matches('/') {
-                            "." => String::new(),
-                            d => format!("/{d}"),
-                        };
-                        if s.saved.insert(namespace, (table, at(dir.span()))).is_some() {
-                            return Err(Diagnostic::new(at(dir.span()), format!("`{name}` is set twice")));
-                        }
-                    }
-                }
+                "env" => s.output.envs = environments(value)?,
+                "materialization" => s.saved = materialization(value)?,
                 o => {
                     return Err(Diagnostic::new(at(key.span()), format!("there is no setting `{o}`"))
                         .note("the settings are `sqls`, `dialect`, `schema`, `[env.name]` and `[materialization]`"));
@@ -583,6 +521,96 @@ impl Settings {
         }
         Ok(s)
     }
+}
+
+/// `sqls`
+fn directory(value: &Setting) -> Result<String, Diagnostic> {
+    let dir = string(value, "the name of a directory in quotes")?;
+    let dir = dir.trim_end_matches('/');
+    let inside = dir == "." || dir.split('/').all(|p| !matches!(p, "" | "." | ".."));
+    if !inside || dir.contains(['\\', ':']) {
+        return Err(Diagnostic::new(
+            at(value.span()),
+            "`sqls` must be a directory inside the project, such as \"sqls\"",
+        ));
+    }
+    Ok(dir.into())
+}
+
+fn dialect_named(value: &Setting) -> Result<&'static dyn Dialect, Diagnostic> {
+    let name = string(value, "the name of a dialect in quotes")?;
+    dialect::find(&name).ok_or_else(|| {
+        Diagnostic::new(at(value.span()), format!("there is no dialect `{name}`")).note(format!("available dialects: {}", dialect::names()))
+    })
+}
+
+/// `[env.name]`
+fn environments(value: &Setting) -> Result<BTreeMap<String, Env>, Diagnostic> {
+    let wrong = |r| Diagnostic::new(at(r), "write an environment as a section with its schema").note("[env.dev]\nschema = \"dev\"");
+    let mut envs = BTreeMap::new();
+    for (name, env) in value.get_ref().as_table().ok_or_else(|| wrong(value.span()))? {
+        let settings = env.get_ref().as_table().ok_or_else(|| wrong(env.span()))?;
+        let (mut target, mut sources) = (None, BTreeMap::new());
+        for (key, value) in settings {
+            match key.get_ref().as_ref() {
+                "schema" => target = Some(schema(value)?),
+                "source_schemas" => sources = source_schemas(value)?,
+                other => {
+                    return Err(Diagnostic::new(
+                        at(key.span()),
+                        format!("an environment can only set `schema` and `source_schemas`, not `{other}`"),
+                    )
+                    .note("everything else is the same in all environments, so that the queries you test are the queries you run"));
+                }
+            }
+        }
+        // Falling back to the shared schema could replace its tables with the data of this environment
+        let schema = target.ok_or_else(|| wrong(name.span()))?;
+        envs.insert(name.get_ref().to_string(), Env { schema, sources });
+    }
+    Ok(envs)
+}
+
+fn source_schemas(value: &Setting) -> Result<BTreeMap<String, String>, Diagnostic> {
+    let Some(pairs) = value.get_ref().as_table() else {
+        return Err(Diagnostic::new(at(value.span()), "write `source_schemas` as a section")
+            .note("[env.dev.source_schemas]\n\"shop\" = \"shop_dev\""));
+    };
+    let mut sources = BTreeMap::new();
+    for (from, to) in pairs {
+        if sources.insert(from.get_ref().to_ascii_lowercase(), schema(to)?).is_some() {
+            return Err(Diagnostic::new(at(from.span()), format!("`{}` is set twice", from.get_ref())));
+        }
+    }
+    Ok(sources)
+}
+
+/// `[materialization]`
+fn materialization(value: &Setting) -> Result<BTreeMap<String, (bool, Span)>, Diagnostic> {
+    let Some(dirs) = value.get_ref().as_table() else {
+        return Err(Diagnostic::new(
+            at(value.span()),
+            "`materialization` must be a section, `[materialization]`",
+        ));
+    };
+    let mut saved = BTreeMap::new();
+    for (dir, how) in dirs {
+        let wanted = "\"view\" or \"table\"";
+        let table = match string(how, wanted)?.as_str() {
+            "table" => true,
+            "view" => false,
+            o => return Err(Diagnostic::new(at(how.span()), format!("expected {wanted}, but found \"{o}\""))),
+        };
+        let name = dir.get_ref().to_ascii_lowercase();
+        let namespace = match name.trim_matches('/') {
+            "." => String::new(),
+            d => format!("/{d}"),
+        };
+        if saved.insert(namespace, (table, at(dir.span()))).is_some() {
+            return Err(Diagnostic::new(at(dir.span()), format!("`{name}` is set twice")));
+        }
+    }
+    Ok(saved)
 }
 
 /// The setting of the deepest directory that has one

@@ -22,18 +22,7 @@ impl Builder<'_> {
                 let t = self.lookup(table, ctes)?;
                 no_agg(&cl.expr, "`all`")?;
                 let rel = &self.program.rels[t];
-                let scope = Scope {
-                    tables: vec![(rel.short_name().to_string(), &rel.cols)],
-                    fns: &self.fns,
-                    args: None,
-                    merged: vec![],
-                    either: vec![],
-                    unnamed: None,
-                    windows: false,
-                    given: Given::none(),
-                };
-                let cond = scope.boolean(&cl.expr, "`where`")?.0;
-                no_strict_cast(&cond, cl.expr.span, "a contract")?;
+                let cond = self.condition(&cl.expr, rel.short_name(), &rel.cols, "`where`")?;
                 out.push(Claim {
                     kind: ClaimKind::All(t, Some(cond).filter(|c| *c != Expr::Bool(true))),
                     tested: cl.tested.clone(),
@@ -73,18 +62,7 @@ impl Builder<'_> {
                         )));
                     }
                     no_agg(a, "`implies`")?;
-                    let scope = Scope {
-                        tables: vec![(String::new(), cols)],
-                        fns: &self.fns,
-                        args: None,
-                        merged: vec![],
-                        either: vec![],
-                        unnamed: None,
-                        windows: false,
-                        given: Given::none(),
-                    };
-                    let when = scope.boolean(a, "the left side of `implies`")?.0;
-                    no_strict_cast(&when, a.span, "a contract")?;
+                    let when = self.condition(a, "", cols, "the left side of `implies`")?;
                     kind = ClaimKind::Implies(when, Box::new(kind));
                 }
                 out.push(Claim {
@@ -171,20 +149,21 @@ impl Builder<'_> {
                     .note("for other totals, calculate them in a model, and write a contract on its columns"),
             ));
         }
-        let scope = Scope {
-            tables: vec![(String::new(), cols)],
-            fns: &self.fns,
-            args: None,
-            merged: vec![],
-            either: vec![],
-            unnamed: None,
-            windows: false,
-            given: Given::none(),
-        };
-        let (x, _) = scope.boolean(e, "a contract")?;
-        no_strict_cast(&x, e.span, "a contract")?;
+        let x = self.condition(e, "", cols, "a contract")?;
         Ok(classify(&x, cols).unwrap_or(ClaimKind::Row(x)))
     }
+
+    /// A condition on single rows of a table. `place` says where it is written
+    fn condition(&self, e: &ast::Expr, table: &str, cols: &[Col], place: &str) -> Result<Expr> {
+        let (x, _) = Scope::new(&self.fns, vec![(table.into(), cols)]).boolean(e, place)?;
+        no_strict_cast(&x, e.span, "a contract")?;
+        Ok(x)
+    }
+}
+
+/// A constant other than a number
+fn is_value(x: &Expr) -> bool {
+    x.is_const() && !matches!(x, Expr::Num { .. })
 }
 
 /// The simple forms, which say something about one column
@@ -215,22 +194,17 @@ fn classify(x: &Expr, cols: &[Col]) -> Option<ClaimKind> {
             _ => None,
         },
         // `=` on values other than numbers is the same as `in` with one value
-        Expr::Bin(BinOp::Eq, a, b) if b.is_const() && !matches!(**b, Expr::Num { .. }) => match **a {
-            Expr::Col(_, col) => Some(ClaimKind::OneOf {
-                col,
-                values: vec![(**b).clone()],
-                null: false,
-            }),
-            _ => None,
-        },
-        Expr::Bin(BinOp::Eq, a, b) if a.is_const() && !matches!(**a, Expr::Num { .. }) => match **b {
-            Expr::Col(_, col) => Some(ClaimKind::OneOf {
-                col,
-                values: vec![(**a).clone()],
-                null: false,
-            }),
-            _ => None,
-        },
+        Expr::Bin(BinOp::Eq, a, b) if is_value(a) || is_value(b) => {
+            let (x, value) = if is_value(b) { (a, b) } else { (b, a) };
+            match **x {
+                Expr::Col(_, col) => Some(ClaimKind::OneOf {
+                    col,
+                    values: vec![(**value).clone()],
+                    null: false,
+                }),
+                _ => None,
+            }
+        }
         Expr::Bin(op, a, b) if op.is_comparison() && *op != BinOp::Ne => {
             let (c, op, v) = match (&**a, &**b) {
                 (Expr::Col(_, c), Expr::Num { value, .. }) => (*c, *op, *value),

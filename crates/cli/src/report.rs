@@ -69,7 +69,7 @@ impl std::iter::Sum for Counts {
 /// How many models have a contract other than `grain`, and how many models there are.
 /// Every model needs a `grain`, so without this, a high share of proven contracts may say little about the calculations
 pub fn beyond_grain(p: &Program) -> (usize, usize) {
-    let models = || p.rels.iter().filter(|r| matches!(r.kind, RelKind::Model { .. }));
+    let models = || p.rels.iter().filter(|r| r.is_model());
     let more = models().filter(|r| r.claims.iter().any(|c| !matches!(c.kind, ClaimKind::Grain(_))));
     (more.count(), models().count())
 }

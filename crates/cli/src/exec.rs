@@ -124,7 +124,7 @@ pub fn show(sql: &Emitter, model: RelId, database: &OsStr, combine: bool, files:
 }
 
 pub fn models(p: &Program) -> impl Iterator<Item = RelId> {
-    (0..p.rels.len()).filter(|r| matches!(p.rels[*r].kind, RelKind::Model { .. }))
+    (0..p.rels.len()).filter(|r| p.rels[*r].is_model())
 }
 
 /// What `run` creates: the tables of files, and then the models that can read them
