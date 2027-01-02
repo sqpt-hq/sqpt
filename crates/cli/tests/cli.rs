@@ -260,9 +260,27 @@ fn dialect_option() {
     assert!(d.files("models").is_empty());
     let (code, out) = d.run(&["build", "--dialect", "bigquery", "--schema", "my-project.marts"]);
     assert_eq!(code, 0, "{out}");
-    assert!(out.contains("has not been run on a real database yet"), "{out}");
+    let note = "has not been run on a real database yet";
+    assert!(!out.contains(note), "{out}");
     let sql = fs::read_to_string(d.0.join("sqpt-out/models/001_m.sql")).unwrap();
     assert!(sql.contains("view `my-project`.marts.m as"), "{sql}");
+    let (code, out) = d.run(&["build", "--dialect", "snowflake"]);
+    assert!(code == 0 && out.contains(note), "{out}");
+}
+
+#[test]
+fn a_file_with_one_column_on_bigquery() {
+    let d = Dir::new("one_column");
+    d.write("codes.csv", "code\nA\nB\n");
+    d.write(
+        "a.sqpt",
+        "source codes from 'codes.csv' (code text not null) grain code; model m grain code as select code from codes;",
+    );
+    let (code, out) = d.run(&["build", "--dialect", "bigquery", "--schema", "marts"]);
+    assert_eq!(code, 0, "{out}");
+    let sql = fs::read_to_string(d.0.join("sqpt-out/models/001_codes.sql")).unwrap();
+    // `('B')` would be a text and not a row
+    assert!(sql.contains("  struct('B')\n"), "{sql}");
 }
 
 #[test]
@@ -1231,10 +1249,7 @@ fn output_settings_of_projects() {
         let (code, out, sql) = build(all, args);
         assert_eq!(code, 0, "{out}");
         assert!(sql.contains(&format!("view {schema}.raw__orders as")), "{sql}");
-        assert!(
-            out.contains("bigquery") && out.contains(&format!("in the schema {schema}\n")),
-            "{out}"
-        );
+        assert!(out.contains(&format!("in the schema {schema}\n")), "{out}");
         queries.push(sql.replace(&format!("{schema}.raw__orders"), "NAME"));
     }
     // Only the name of the output differs

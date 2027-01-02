@@ -9,6 +9,7 @@ fn display(e: &Expr, col: &dyn Fn(usize, usize) -> String, ty: &dyn Fn(usize, us
         col,
         ty,
         digits: &|_, _| unreachable!("only for SQL"),
+        named: &|_| None,
         language: true,
     }
     .expr(e)

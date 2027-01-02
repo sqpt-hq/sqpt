@@ -72,6 +72,17 @@ pub trait Dialect: Sync {
         format!("string_agg({x}, {separator} order by {order})")
     }
 
+    /// Whether an aggregate function accepts any `nulls first` and `nulls last` in its order.
+    /// If not, it has to accept those that put NULLs where the smallest values are
+    fn places_nulls_in_aggregates(&self) -> bool {
+        true
+    }
+
+    /// Whether `group by f(a)` allows `f(a)` in `having` and inside other expressions. If not, it needs `unnest` and `struct`
+    fn finds_keys_in_expressions(&self) -> bool {
+        true
+    }
+
     /// Whether it has `qualify`
     fn has_qualify(&self) -> bool {
         false
@@ -156,6 +167,11 @@ pub trait Dialect: Sync {
 
     /// The type that makes divisions and avg floating point. None if they are floating point without a cast
     fn float_type(&self) -> Option<&'static str>;
+
+    /// If `avg` of decimals rounds the result, a type with more decimal places to convert them to first
+    fn wide_average(&self) -> Option<&'static str> {
+        None
+    }
 
     /// Rounds a decimal half away from zero
     fn round(&self, x: &str, places: i64) -> String {
