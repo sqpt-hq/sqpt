@@ -40,6 +40,12 @@ GitHub Actions runs the same tests for pull requests and `main` (`.github/workfl
 
 The random tests found bugs in DuckDB itself. See [DuckDB bugs](duckdb-bugs.md).
 
+## Two documents about SQPL
+
+[`docs/syntax.md`](syntax.md) is for people. [`docs/okf/`](okf/index.md) is for AI agents that write SQPL. It is shorter, and uses the [Open Knowledge Format](https://github.com/open-knowledge-format/open-knowledge-format). If you change one of them, check whether the other one needs the same change.
+
+`cargo test` checks all examples in both, and that both mention every function and keyword. It cannot tell whether an explanation is still right.
+
 ## Releasing
 
 To make a release:

@@ -568,7 +568,9 @@ from paid_orders
 group by customer_id;
 ```
 
-A later query knows only what these contracts say. For example, `total >= 0` of the model above is proven because `paid_orders` ensures `amount >= 0`. If a contract cannot be proven because one is missing in a `with` query or in another model, sqpt shows which one to add and where. It tries this first, so the suggestion is known to work.
+A later query, or another model, knows some things without a contract: whether a column can be NULL, its range and possible values, references and totals. So `total >= 0` above would also be proven without `ensures amount >= 0`. It knows a rule between columns, such as `paid <= total` or one with `implies`, only if it is a contract here.
+
+If a contract cannot be proven because one is missing in a `with` query or in another model, sqpt shows which one to add and where. It tries this first, so the suggestion is known to work.
 
 ## `function`
 
@@ -896,7 +898,7 @@ qualify row_number() over (partition by customer_id order by order_id desc) = 1;
 - PostgreSQL has no `qualify`. There, the output uses a SELECT inside a SELECT, which means the same
 - You can also number the rows in a `with`, and write `where n = 1` in the next SELECT
 - sqpt warns you if the order may have ties, because it is then undefined which row is kept and the result can change between runs. The exit code does not change
-- NULLs come last, even with `desc`. Write `nulls first` to put them first. The output SQL always states the position, so that dialects do not differ
+- NULLs come last, with `asc` and even with `desc`. Write `nulls first` to put them first. The output SQL always states the position, so that dialects do not differ
 
 Example: `sqpt check examples/latest`
 
@@ -1086,7 +1088,7 @@ group by customer_id;
 | Subqueries except for [`exists` and `in`](#keeping-rows-with-a-match-exists-in), and `with` inside `with` | Another query in the same `with` |
 | `schema.table` in `from` | A [`source`](#source), and its name |
 | `right join` | `left join`, with the two tables swapped |
-| `natural join`, joining with a comma | `join ... on`, or `join ... using` |
+| `natural join`, joining with a comma | `join ... on`, or `join ... using`. For every combination of two tables, `cross join` |
 | `group by 1`, `group by all` | The column names |
 | `order by`, `limit` in a query | For the first 10 rows, `qualify row_number() over (order by amount desc) <= 10`. Otherwise nothing, because the rows of a model have no order |
 | `value::date` | `cast(value as date)` |
