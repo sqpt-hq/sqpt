@@ -402,3 +402,22 @@ fn files_can_have_either_extension() {
     c.change(&new, 2, &model.replace("select id", "select nope"));
     assert!(first_line(&c.wait(&new, 2)[0]).contains("`nope`"));
 }
+
+#[test]
+fn files_with_the_other_extension_are_left_out() {
+    let root = dir("choose_extension");
+    fs::create_dir(root.join("sqls")).unwrap();
+    fs::write(root.join("sqpt.toml"), "extension = \"sqpt\"").unwrap();
+    fs::write(root.join("sqls/a.sqpt"), SOURCE).unwrap();
+    let mut c = Client::start(&root, json!({}));
+    // Neither saved nor new files of another tool get errors
+    let (saved, new) = (root.join("sqls/saved.sqpl"), root.join("sqls/new.sqpl"));
+    fs::write(&saved, "name: another tool").unwrap();
+    for path in [saved, new] {
+        c.open(&path, "name: another tool");
+        assert!(c.wait(&path, 1).is_empty());
+    }
+    let wrong = root.join("sqls/b.sqpt");
+    c.open(&wrong, "model m grain id as select nope from orders;");
+    assert!(!c.wait(&wrong, 1).is_empty());
+}

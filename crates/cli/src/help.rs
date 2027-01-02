@@ -2,7 +2,7 @@
 
 use crate::exec;
 use crate::project::{self, CONFIG};
-use sqpt_core::{NAME, dialect};
+use sqpt_core::{EXTENSIONS, NAME, dialect};
 
 struct Command {
     name: &'static str,
@@ -142,7 +142,7 @@ pub fn command(name: &str) -> Option<String> {
             "\nEach path is a {} file or a directory (default: the current directory).
 In a project (a directory with {CONFIG}), all of its files are used together.
 Give no path inside it, or only the directory of the project.\n",
-            project::extensions()
+            project::show_extensions(&EXTENSIONS)
         );
     }
     s += "\nOptions:\n";

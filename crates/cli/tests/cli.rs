@@ -1521,3 +1521,27 @@ fn files_can_have_either_extension() {
     assert!(code == 0 && out.contains("model /facts/m"), "{out}");
     assert!(p.run(&["check", "--help"]).1.contains("a .sqpl or .sqpt file or a directory"));
 }
+
+#[test]
+fn a_project_can_choose_the_extension() {
+    let d = Dir::new("choose_extension");
+    d.write("sqls/theirs.sqpl", "name: another tool");
+    d.write("sqpt.toml", "extension = \"sqpt\"");
+    let (code, out) = d.run(&["check"]);
+    assert!(
+        code == 2 && out.contains("no .sqpt files yet") && out.contains("orders.sqpt:"),
+        "{out}"
+    );
+    d.write("sqls/m.sqpt", &format!("{SOURCE}model m grain id as select id from orders;"));
+    let (code, out) = d.run(&["check"]);
+    assert!(code == 0 && out.contains("✓ proven       grain id"), "{out}");
+    // Without the setting, both are read
+    d.write("sqpt.toml", "");
+    let (code, out) = d.run(&["check"]);
+    assert!(code == 2 && out.contains("theirs.sqpl:1:5"), "{out}");
+    for wrong in ["\"sql\"", "\".sqpt\"", "1"] {
+        d.write("sqpt.toml", &format!("extension = {wrong}"));
+        let (code, out) = d.run(&["check"]);
+        assert!(code == 2 && out.contains("expected \"sqpl\" or \"sqpt\""), "{out}");
+    }
+}

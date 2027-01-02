@@ -8,7 +8,7 @@ use crate::report::{self, Finding};
 use serde_json::{Value, json};
 use sqpt_core::dialect::{self, Dialect};
 use sqpt_core::prove::{Outcome, Proof};
-use sqpt_core::{NAME, ir::*};
+use sqpt_core::{EXTENSIONS, NAME, ir::*};
 use sqpt_syntax::{SourceFile, Span};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{self, BufRead, Write};
@@ -366,7 +366,7 @@ fn load(dir: &Path, docs: &HashMap<PathBuf, Doc>) -> Result<Input, String> {
     };
     let new = docs
         .keys()
-        .filter(|d| d.starts_with(dir) && project::is_source_file(d) && !d.exists());
+        .filter(|d| d.starts_with(dir) && project::is_source_file(d, &EXTENSIONS) && !d.exists());
     if project::is_project(dir) {
         return project::load(dir, &read, &new.cloned().collect::<Vec<_>>());
     }

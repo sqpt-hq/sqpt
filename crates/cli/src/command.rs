@@ -11,7 +11,7 @@ use crate::sql_files::Written;
 use crate::{ERROR, UNPROVEN, docs, exec, render, report, sql_files};
 use sqpt_core::dialect::{self, Dialect};
 use sqpt_core::emit::Emitter;
-use sqpt_core::ir::*;
+use sqpt_core::{EXTENSIONS, ir::*};
 use sqpt_syntax::{Diagnostic, SourceFile};
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
@@ -427,8 +427,8 @@ fn load(args: &args::Input) -> Result<Input, String> {
     if input.files.is_empty() {
         return Err(format!(
             "the project has no {} files yet\n\n{}",
-            project::extensions(),
-            project::first_step(&input.sqls)
+            project::show_extensions(input.extensions),
+            project::first_step(&input.sqls, input.extensions[0])
         ));
     }
     Ok(input)
@@ -451,7 +451,7 @@ fn load_files(paths: &[PathBuf]) -> Result<Input, String> {
     let mut seen = HashSet::new();
     found.retain(|p| seen.insert(fs::canonicalize(p).unwrap_or_else(|_| p.clone())));
     if found.is_empty() {
-        return Err(format!("no {} files found", project::extensions()));
+        return Err(format!("no {} files found", project::show_extensions(&EXTENSIONS)));
     }
     let files = found
         .iter()

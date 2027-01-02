@@ -141,6 +141,7 @@ select
 
 ```toml
 sqls = "sqls"
+extension = "sqpl"
 dialect = "bigquery"
 schema = "marts"
 
@@ -156,6 +157,7 @@ schema = "dev"
 ```
 
 - **`sqls`**: the directory with the SQPL files (`.sqpl` or `.sqpt`). The default is `sqls`. Files outside it are not read
+- **`extension`**: `"sqpl"` or `"sqpt"`. Reads only the files with this extension, for example if another tool uses the other one. Without it, both are read. The editor follows it too
 - **`dialect`**: the [SQL dialect](dialects.md). The default is `duckdb`. The option `--dialect` has priority
 - **`schema`**: where to create the views and tables (a dataset on BigQuery). The option `--schema` has priority
 - **`[env.name]`**: other schemas to write and read, for `--env name`. See [Environments](#environments)
