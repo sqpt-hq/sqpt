@@ -117,6 +117,10 @@ The SQL for BigQuery and Snowflake has not been run on a real database yet.
 Please open an issue instead of a pull request. [CONTRIBUTING.md](CONTRIBUTING.md) says what helps the most.
 To look inside sqpt, start with [Development](docs/development.md).
 
+## Disclaimer
+
+Use sqpt at your own risk. It is provided as is, without warranties of any kind. To the extent permitted by law, the authors and contributors are not liable for any problem or damage that results from using it, such as wrong results, lost data or the costs of a database. Sections 7 and 8 of the [license](LICENSE) have the full terms.
+
 ## License
 
 [Apache License 2.0](LICENSE)
