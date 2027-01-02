@@ -211,6 +211,6 @@ The SQL is still correct, but the data is not what you declared. Either fix the 
 
 ## Next steps
 
-- [Syntax reference](syntax.md): the promises you can write, and everything else that sqpt adds to SQL
+- [SQPL reference](syntax.md): the promises you can write, and everything else that sqpt adds to SQL
 - [Editors](editors.md): see errors while you type
 - [`examples`](../examples): more models that succeed and fail

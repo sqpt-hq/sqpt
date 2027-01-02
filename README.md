@@ -10,6 +10,8 @@ Write down what must be true, and sqpt proves it before the query touches your d
 
 sqpt is a data transformation tool, the T in ETL and ELT: it turns the tables already in your analytical database into the tables you report from. It does not extract data from other systems or load it into the database, except small tables that you keep as [CSV files](docs/syntax.md#a-source-in-a-csv-file) next to your SQL.
 
+You write the transformations in **SQPL** (Structured Query and Proof Language): SQL with contracts that sqpt proves. sqpt turns it into ordinary SQL for your database.
+
 sqpt is an alpha version: the syntax and the commands may still change.
 
 - **Prove**: sqpt checks the contracts without reading any data. If one cannot be proven, you get an error with the reason, and no SQL
@@ -46,7 +48,7 @@ This installs the `sqpt` command in `~/.cargo/bin`. Run it again after you updat
 
 ## Quick start
 
-Write a query together with what must be true about its result:
+Write a query in SQPL, together with what must be true about its result:
 
 ```
 source orders from orders (
@@ -100,7 +102,7 @@ The SQL for BigQuery and Snowflake has not been run on a real database yet.
 
 **To write queries**
 
-- [Syntax](docs/syntax.md): `source`, `grain`, `ensures` and the other additions to SQL
+- [SQPL](docs/syntax.md): `source`, `grain`, `ensures` and the other additions to SQL
 - [Projects](docs/projects.md): directories, settings and environments
 - [Editors](docs/editors.md): see errors while you type, in VS Code and others
 - [Examples](examples/README.md): try `sqpt check examples/ok`, and `sqpt check examples/fanout` for one that fails

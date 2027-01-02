@@ -1007,7 +1007,7 @@ fn init_creates_a_project() {
     assert!(!out.contains("Add this line") && out.contains("Then run `sqpt check p`"), "{out}");
     // The settings can be read, and there is nothing to check yet. Both messages have an example, and it passes
     let (code, missing) = d.run(&["check", "p"]);
-    assert!(code == 2 && missing.contains("no .sqpt files yet"), "{missing}");
+    assert!(code == 2 && missing.contains("no .sqpt or .sqpl files yet"), "{missing}");
     for text in [out, missing] {
         let file = Path::new("p").join("sqls").join("raw").join("orders.sqpt");
         let (_, example) = text.split_once(&format!("in {}:\n", file.display())).expect(&text);
@@ -1494,4 +1494,30 @@ fn tested_contracts_that_need_no_test() {
             .1
             .contains("needs no test")
     );
+}
+
+#[test]
+fn files_can_have_either_extension() {
+    let model = "model m grain id as select id from orders;";
+    let d = Dir::new("either_extension");
+    d.write("a.sqpt", SOURCE);
+    d.write("b.sqpl", model);
+    // Not the extension of a source file
+    d.write("c.sqplx", "not SQPL");
+    for args in [&["check"][..], &["check", "a.sqpt", "b.sqpl"]] {
+        let (code, out) = d.run(args);
+        assert!(code == 0 && out.contains("✓ proven       grain id"), "{out}");
+    }
+    // The same name in files with both extensions is an error, as in any two files
+    d.write("b.sqpt", model);
+    let (code, out) = d.run(&["check"]);
+    assert!(code == 2 && out.contains("b.sqpt") && out.contains("`m`"), "{out}");
+
+    let p = Dir::new("either_extension_project");
+    p.write("sqpt.toml", "");
+    p.write("sqls/raw/orders.sqpl", SOURCE);
+    p.write("sqls/facts/m.sqpt", &model.replace("from orders", "from ../raw/orders"));
+    let (code, out) = p.run(&["check"]);
+    assert!(code == 0 && out.contains("model /facts/m"), "{out}");
+    assert!(p.run(&["check", "--help"]).1.contains("a .sqpt or .sqpl file or a directory"));
 }

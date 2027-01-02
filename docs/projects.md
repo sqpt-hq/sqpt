@@ -155,7 +155,7 @@ schema = "dev"
 "facts/daily" = "view"
 ```
 
-- **`sqls`**: the directory with the `.sqpt` files. The default is `sqls`. Files outside it are not read
+- **`sqls`**: the directory with the SQPL files (`.sqpt` or `.sqpl`). The default is `sqls`. Files outside it are not read
 - **`dialect`**: the [SQL dialect](dialects.md). The default is `duckdb`. The option `--dialect` has priority
 - **`schema`**: where to create the views and tables (a dataset on BigQuery). The option `--schema` has priority
 - **`[env.name]`**: other schemas to write and read, for `--env name`. See [Environments](#environments)

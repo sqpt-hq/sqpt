@@ -2,7 +2,7 @@
 
 use sqpt_core::dialect::{self, Dialect};
 use sqpt_core::ir::{Program, RelKind};
-use sqpt_core::{EXTENSION, NAME, csv, resolve, resolve_project};
+use sqpt_core::{EXTENSIONS, NAME, csv, resolve, resolve_project};
 use sqpt_syntax::ast::Item;
 use sqpt_syntax::{Diagnostic, SourceFile, Span, parse};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -12,12 +12,12 @@ use toml::Spanned;
 use toml::de::{DeTable, DeValue};
 
 pub const CONFIG: &str = "sqpt.toml";
-/// The directory with the .sqpt files, unless the settings give another one
+/// The directory with the SQPL files, unless the settings give another one
 const SQLS: &str = "sqls";
 /// The directories below it that `init` creates
 const SKELETON: [&str; 3] = ["raw", "facts", "dimensions"];
 
-const TEMPLATE: &str = r#"# The directory with the .sqpt files. Each directory below it is a namespace
+const TEMPLATE: &str = r#"# The directory with the SQPL files. Each directory below it is a namespace
 sqls = "sqls"
 
 # The SQL dialect, and the schema for the views and tables (a dataset on BigQuery)
@@ -61,7 +61,7 @@ See the [documentation of sqpt](https://github.com/sqpt-hq/sqpt#documentation).
 /// Where `build` and `docs` write
 const IGNORED: &str = "/sqpt-out/";
 
-/// What to write first in a project, with the directory of the .sqpt files
+/// What to write first in a project, with the directory of the SQPL files
 pub fn first_step(sqls: &Path) -> String {
     format!(
         "To start, describe a table of your database. For example, in {}:
@@ -79,21 +79,21 @@ pub fn first_step(sqls: &Path) -> String {
   from src_orders;
 
 The quick start explains each part: https://github.com/sqpt-hq/sqpt/blob/main/docs/quickstart.md",
-        sqls.join("raw").join(format!("orders.{EXTENSION}")).display()
+        sqls.join("raw").join(format!("orders.{}", EXTENSIONS[0])).display()
     )
 }
 
-/// The files that are checked together. The CSV files of sources come after the .sqpt files
+/// The files that are checked together. The CSV files of sources come after the source files
 #[derive(Default)]
 pub struct Input {
     pub paths: Vec<PathBuf>,
     pub files: Vec<SourceFile>,
     pub output: Output,
-    /// The directory with the .sqpt files of a project
+    /// The directory with the source files of a project
     pub sqls: PathBuf,
     /// None outside a project
     layout: Option<Layout>,
-    /// For each place in a .sqpt file that names a CSV file, its index in `files`, or why it cannot be read
+    /// For each place in a source file that names a CSV file, its index in `files`, or why it cannot be read
     data: HashMap<Span, Result<usize, String>>,
     /// Problems with the settings or directories. If there are any, `files` may contain only the settings
     errors: Vec<Diagnostic>,
@@ -206,7 +206,7 @@ impl Input {
         self.data.values().any(|i| *i == Ok(file))
     }
 
-    /// Reads the CSV files that the sources name. They must be in `root`, or next to or below the .sqpt file if there is no project
+    /// Reads the CSV files that the sources name. They must be in `root`, or next to or below the SQPL file if there is no project
     pub fn read_data(&mut self, root: Option<&Path>) {
         let mut found: HashMap<PathBuf, usize> = HashMap::new();
         for i in 0..self.files.len() {
@@ -221,7 +221,7 @@ impl Input {
                     Some(i) => Ok(*i),
                     None => read_csv(&name, &path, root.unwrap_or(&dir)).map(|text| {
                         let shown = path.strip_prefix("./").unwrap_or(&path);
-                        // Like the .sqpt files, whose names can be relative to the directory that is checked
+                        // Like the SQPL files, whose names can be relative to the directory that is checked
                         let shown = match self.paths[i].to_string_lossy().strip_suffix(self.files[i].name.as_str()) {
                             Some(start) => path.strip_prefix(start).unwrap_or(shown),
                             None => shown,
@@ -320,7 +320,7 @@ pub fn root_from(path: &Path) -> Option<PathBuf> {
     None
 }
 
-/// Finds the .sqpt files in a directory. Does not go into other projects, and adds their directories to `nested`
+/// Finds the SQPL files in a directory. Does not go into other projects, and adds their directories to `nested`
 pub fn walk(dir: &Path, out: &mut Vec<PathBuf>, nested: &mut Vec<PathBuf>) -> io::Result<()> {
     scan(dir, "", &mut |path, _, is_dir| {
         if !is_dir {
@@ -333,7 +333,16 @@ pub fn walk(dir: &Path, out: &mut Vec<PathBuf>, nested: &mut Vec<PathBuf>) -> io
     })
 }
 
-/// Calls `f` with each directory and .sqpt file, its namespace, and whether it is a directory. Skips a directory if `f` returns false
+pub fn is_source_file(path: &Path) -> bool {
+    path.extension().is_some_and(|x| EXTENSIONS.iter().any(|e| x == *e))
+}
+
+/// What to call source files in a message, such as `.sqpt or .sqpl`
+pub fn extensions() -> String {
+    EXTENSIONS.map(|e| format!(".{e}")).join(" or ")
+}
+
+/// Calls `f` with each directory and source file, its namespace, and whether it is a directory. Skips a directory if `f` returns false
 fn scan(dir: &Path, namespace: &str, f: &mut impl FnMut(PathBuf, &str, bool) -> bool) -> io::Result<()> {
     let mut entries = fs::read_dir(dir)?.collect::<Result<Vec<_>, _>>()?;
     entries.sort_by_key(|e| e.file_name());
@@ -347,7 +356,7 @@ fn scan(dir: &Path, namespace: &str, f: &mut impl FnMut(PathBuf, &str, bool) -> 
             if f(path.clone(), &inner, true) {
                 scan(&path, &inner, f)?;
             }
-        } else if path.extension().is_some_and(|x| x == EXTENSION) {
+        } else if is_source_file(&path) {
             f(path, namespace, false);
         }
     }
@@ -361,7 +370,7 @@ pub fn nested_error(nested: &Path) -> String {
     )
 }
 
-/// Reads a project. `read` returns the text of a .sqpt file, and `unsaved` are files that do not exist yet
+/// Reads a project. `read` returns the text of a source file, and `unsaved` are files that do not exist yet
 pub fn load(root: &Path, read: &dyn Fn(&Path) -> io::Result<String>, unsaved: &[PathBuf]) -> Result<Input, String> {
     let show = |p: &Path| p.strip_prefix("./").unwrap_or(p).display().to_string();
     let config = root.join(CONFIG);

@@ -18,6 +18,8 @@ async function test() {
   const doc = await vscode.workspace.openTextDocument(uri);
   const editor = await vscode.window.showTextDocument(doc);
   assert.equal(doc.languageId, "sqpt");
+  const other_extension = await vscode.workspace.openTextDocument(vscode.Uri.parse("untitled:new.sqpl"));
+  assert.equal(other_extension.languageId, "sqpt");
 
   const shown = await until("diagnostics", () => {
     const d = vscode.languages.getDiagnostics(uri);

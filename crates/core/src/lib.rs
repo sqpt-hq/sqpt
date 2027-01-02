@@ -16,5 +16,6 @@ pub use resolve::{resolve, resolve_project};
 
 /// Short for SQL Proof Tool
 pub const NAME: &str = "sqpt";
-/// The extension of source files
-pub const EXTENSION: &str = "sqpt";
+/// The extensions of source files, which are written in SQPL (Structured Query and Proof Language). They mean the same.
+/// `init` and the documentation use the first one
+pub const EXTENSIONS: [&str; 2] = ["sqpt", "sqpl"];

@@ -12,7 +12,7 @@ These issues help the most:
 For a bug, please include:
 
 - The output of `sqpt --version`, and the command that you ran
-- The smallest `.sqpt` file that shows the problem. Replace names and values that you cannot publish
+- The smallest SQPL file (`.sqpt` or `.sqpl`) that shows the problem. Replace names and values that you cannot publish
 - What you expected, and what happened
 
 You can use AI tools to write an issue, but run the example yourself first, and describe the problem in your own words. Issues that nobody has checked are closed.

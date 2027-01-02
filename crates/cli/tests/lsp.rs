@@ -386,3 +386,19 @@ fn contracts_that_need_no_test_are_information() {
         "{shown:?}"
     );
 }
+
+#[test]
+fn files_can_have_either_extension() {
+    let root = dir("either_extension");
+    fs::write(root.join("a.sqpt"), SOURCE).unwrap();
+    let mut c = Client::start(&root, json!({}));
+    // Not saved yet
+    let new = root.join("b.sqpl");
+    let model = "model m grain id as select id from orders;";
+    c.open(&new, model);
+    assert!(c.wait(&new, 1).is_empty());
+    let hover = c.at("textDocument/hover", &new, model, "orders");
+    assert!(hover["contents"]["value"].as_str().unwrap().contains("raw.orders"), "{hover}");
+    c.change(&new, 2, &model.replace("select id", "select nope"));
+    assert!(first_line(&c.wait(&new, 2)[0]).contains("`nope`"));
+}

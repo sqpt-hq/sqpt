@@ -37,7 +37,7 @@ body:
   - type: textarea
     id: source
     attributes:
-      label: The smallest .sqpt file that shows the problem
+      label: The smallest SQPL file that shows the problem
       description: Remove everything that is not needed. For a problem in the documentation, leave this empty
       render: sql
   - type: textarea
