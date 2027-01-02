@@ -819,6 +819,90 @@ fn syntax_reference_examples_pass() {
     assert!(code == 2 && out.contains(error), "{out}");
 }
 
+/// The text after `start` in the frontmatter of a page
+fn frontmatter<'a>(page: &'a str, start: &str) -> &'a str {
+    let head = page.strip_prefix("---\n").and_then(|p| p.split_once("\n---\n")).unwrap().0;
+    head.lines().find_map(|l| l.strip_prefix(start)).unwrap()
+}
+
+/// docs/okf is for AI agents. The examples on each page form one project without errors or warnings,
+/// and the index lists every page with its description
+#[test]
+fn okf_pages_pass() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/okf");
+    let index = fs::read_to_string(dir.join("index.md")).unwrap();
+    assert_eq!(frontmatter(&index, "okf_version: "), "\"0.3\"");
+    let mut examples = 0;
+    for file in fs::read_dir(&dir).unwrap() {
+        let name = file.unwrap().file_name().into_string().unwrap();
+        if name == "index.md" {
+            continue;
+        }
+        let page = fs::read_to_string(dir.join(&name)).unwrap();
+        assert!(!frontmatter(&page, "type: ").is_empty());
+        let entry = format!(
+            "* [{}]({name}) - {}\n",
+            frontmatter(&page, "title: "),
+            frontmatter(&page, "description: ")
+        );
+        assert!(index.contains(&entry), "{entry}");
+        let sql: String = page
+            .split("```")
+            .skip(1)
+            .step_by(2)
+            .filter_map(|b| b.strip_prefix("sql\n"))
+            .collect();
+        if sql.is_empty() {
+            continue;
+        }
+        let d = Dir::new(&format!("okf_{}", name.trim_end_matches(".md")));
+        d.write("a.sqpl", &sql);
+        let (code, out) = d.run(&["check"]);
+        assert!(code == 0 && !out.contains("warning"), "{name}: {out}");
+        examples += 1;
+    }
+    assert!(examples > 0);
+}
+
+/// Both documents about SQPL mention every function, and every word that the editor shows as a keyword
+#[test]
+fn documents_mention_all_words() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let d = Dir::new("words");
+    d.write(
+        "a.sqpl",
+        "source s from t (a int) grain unknown; model m grain unknown as select nope(a) as b from s;",
+    );
+    let (_, out) = d.run(&["check"]);
+    let functions = out.split("available functions: ").nth(1).unwrap().lines().next().unwrap();
+    let mut words: Vec<String> = functions.split(", ").map(str::to_string).collect();
+    // The patterns of the editor look like `(?i)\\b(sum|count|current\\s+row)\\b`
+    let grammar = fs::read_to_string(root.join("editors/vscode/syntaxes/sqpt.tmLanguage.json")).unwrap();
+    for list in grammar.split("(?i)\\\\b(").skip(1) {
+        let list = list.split(')').next().unwrap().replace("\\\\s+", " ");
+        words.extend(list.split('|').map(str::to_string));
+    }
+    assert!(words.len() > 100 && words.iter().any(|w| w == "at time zone"), "{words:?}");
+    let okf: String = fs::read_dir(root.join("docs/okf"))
+        .unwrap()
+        .map(|f| fs::read_to_string(f.unwrap().path()).unwrap())
+        .collect();
+    for (name, text) in [
+        ("docs/okf", okf),
+        ("docs/syntax.md", fs::read_to_string(root.join("docs/syntax.md")).unwrap()),
+    ] {
+        let text = text.to_lowercase();
+        let has = |w: &str| {
+            text.match_indices(w).any(|(i, _)| {
+                let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+                !word(text[..i].chars().next_back()) && !word(text[i + w.len()..].chars().next())
+            })
+        };
+        let missing: Vec<_> = words.iter().filter(|w| !has(w)).collect();
+        assert!(missing.is_empty(), "{name} does not mention {missing:?}");
+    }
+}
+
 const RATES: &str =
     "source rates from 'rates.csv' (code text not null, n int check (n > 0), d decimal(4, 2), day date, ok bool) grain code;
     model m grain code as select code, n from rates;";

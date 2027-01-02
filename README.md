@@ -104,6 +104,7 @@ The SQL for Snowflake has not been run on a real database yet.
 
 - [SQPL](docs/syntax.md): `source`, `grain`, `ensures` and the other additions to SQL
 - [Projects](docs/projects.md): directories, settings and environments
+- [SQPL for AI agents](docs/okf/index.md): a short version of the reference. If an AI writes SQPL for you, let it read this first
 - [Editors](docs/editors.md): see errors while you type, in VS Code and others
 - [Examples](examples/README.md): try `sqpt check examples/ok`, and `sqpt check examples/fanout` for one that fails
 
