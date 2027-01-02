@@ -22,7 +22,7 @@ insert into payments values (1, 1, 60), (2, 1, 40), (3, 3, 70);
 This file declares the `orders` table and a model that adds up the sales of each customer.
 
 ```sh
-cat > sales.sqpt <<'END'
+cat > sales.sqpl <<'END'
 source orders from orders (
   order_id    int not null,
   customer_id int not null,
@@ -47,7 +47,7 @@ END
 Run it:
 
 ```sh
-sqpt run --database shop.duckdb sales.sqpt
+sqpt run --database shop.duckdb sales.sqpl
 ```
 
 ```text
@@ -72,7 +72,7 @@ sqpt proved both promises from the SQL alone, checked that the data matches the 
 Look at the result:
 
 ```sh
-sqpt show --database shop.duckdb customer_sales sales.sqpt
+sqpt show --database shop.duckdb customer_sales sales.sqpl
 ```
 
 ```text
@@ -88,7 +88,7 @@ customer_sales
 Now add the paid amount by joining `payments`. This looks correct, but it has a common mistake.
 
 ```sh
-cat > sales.sqpt <<'END'
+cat > sales.sqpl <<'END'
 source orders from orders (
   order_id    int not null,
   customer_id int not null,
@@ -115,12 +115,12 @@ END
 ```
 
 ```sh
-sqpt run --database shop.duckdb sales.sqpt
+sqpt run --database shop.duckdb sales.sqpl
 ```
 
 ```text
 violated: contract `ensures sum(total) = sum(orders.amount)` is false (counterexample found)
-  --> sales.sqpt:17:9
+  --> sales.sqpl:17:9
    |
 17 | ensures sum(total) = sum(orders.amount)
    |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -140,7 +140,7 @@ The full output also shows the `JOIN` that causes the problem and a small exampl
 Follow the suggestion: group the payments into one row per order before joining.
 
 ```sh
-cat > sales.sqpt <<'END'
+cat > sales.sqpl <<'END'
 source orders from orders (
   order_id    int not null,
   customer_id int not null,
@@ -174,8 +174,8 @@ END
 ```
 
 ```sh
-sqpt run --database shop.duckdb sales.sqpt
-sqpt show --database shop.duckdb customer_sales sales.sqpt
+sqpt run --database shop.duckdb sales.sqpl
+sqpt show --database shop.duckdb customer_sales sales.sqpl
 ```
 
 ```text
@@ -194,7 +194,7 @@ The proofs rely on the `source` declarations. If someone adds an order with a ne
 
 ```sh
 duckdb shop.duckdb "insert into orders values (4, 2, -30)"
-sqpt run --database shop.duckdb sales.sqpt
+sqpt run --database shop.duckdb sales.sqpl
 ```
 
 ```text

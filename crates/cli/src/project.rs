@@ -40,7 +40,7 @@ sqls = "sqls"
 "#;
 
 const README: &str = "\
-Write what you know about the tables of your database, and the queries that use them, in the `.sqpt` files below `sqls`:
+Write what you know about the tables of your database, and the queries that use them, in the `.sqpl` files below `sqls`:
 
 - `raw`: each table of the database, and a view that gives its columns clear names
 - `facts`: what happened, such as orders or payments
@@ -337,7 +337,7 @@ pub fn is_source_file(path: &Path) -> bool {
     path.extension().is_some_and(|x| EXTENSIONS.iter().any(|e| x == *e))
 }
 
-/// What to call source files in a message, such as `.sqpt or .sqpl`
+/// What to call source files in a message, such as `.sqpl or .sqpt`
 pub fn extensions() -> String {
     EXTENSIONS.map(|e| format!(".{e}")).join(" or ")
 }

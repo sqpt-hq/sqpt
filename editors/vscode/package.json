@@ -1,7 +1,7 @@
 {
   "name": "sqpt",
   "displayName": "sqpt (SQL Proof Tool)",
-  "description": "Proves the contracts in SQPL files (.sqpt, .sqpl) as you write",
+  "description": "Proves the contracts in SQPL files (.sqpl, .sqpt) as you write",
   "version": "0.1.0-alpha.8",
   "publisher": "sqpt",
   "private": true,
@@ -15,7 +15,7 @@
       {
         "id": "sqpt",
         "aliases": ["SQPL", "sqpt"],
-        "extensions": [".sqpt", ".sqpl"],
+        "extensions": [".sqpl", ".sqpt"],
         "configuration": "./language-configuration.json"
       }
     ],

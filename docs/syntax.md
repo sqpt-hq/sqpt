@@ -31,7 +31,7 @@ In the patterns below, `[ ]` marks an optional part and `...` marks a part that 
 
 ## Files
 
-- The name of a file ends with `.sqpt` or `.sqpl`. Both mean the same, and you can use both in one project
+- The name of a file ends with `.sqpl` or `.sqpt`. Both mean the same, so if another tool uses one of them, choose the other. sqpt reads the files with either one
 - A file contains any number of `source`, `model` and `function` definitions, each ending with `;`
 - The order does not matter, and a definition can refer to those in other files. All the files that you pass to one command are read together, so each name must be unique among them. In a [project](projects.md), each directory has its own names, and `../raw/orders` refers to another directory
 - sqpt creates the models in the order that their references need. Circular references are an error

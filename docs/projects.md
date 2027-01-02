@@ -56,7 +56,7 @@ The names of the directories have no special meaning to sqpt. This is one way to
 **`raw`** has one view for each table of the database. The `source` declaration says what you know about the table, and the model next to it gives the columns the names and values that you want to work with. Both cannot have the same name in one directory, so the declarations here start with `src_`:
 
 ```sql
--- sqls/raw/orders.sqpt
+-- sqls/raw/orders.sqpl
 source src_orders from shop.orders (
   id   int not null,
   cust int not null references src_customers,
@@ -73,7 +73,7 @@ from src_orders;
 ```
 
 ```sql
--- sqls/raw/customers.sqpt
+-- sqls/raw/customers.sqpl
 source src_customers from shop.customers (
   id     int not null,
   region text not null
@@ -90,7 +90,7 @@ from src_customers;
 **`facts` and `dimensions`** read the views in `raw`, not the tables of the database:
 
 ```sql
--- sqls/dimensions/customers.sqpt
+-- sqls/dimensions/customers.sqpl
 model customers
 grain customer_id
 as
@@ -99,7 +99,7 @@ from ../raw/customers;
 ```
 
 ```sql
--- sqls/facts/orders.sqpt
+-- sqls/facts/orders.sqpl
 model orders
 grain order_id
 ensures customer_id references ../dimensions/customers
@@ -120,7 +120,7 @@ There is no directory for steps in between, because such a directory tends to co
 
 ## Names in the database
 
-The view or table of a model is named after its whole path, joined with `__`: `sqls/facts/orders.sqpt` above creates `facts__orders`. The directories are always included, so adding a file never changes the name of an existing view.
+The view or table of a model is named after its whole path, joined with `__`: `sqls/facts/orders.sqpl` above creates `facts__orders`. The directories are always included, so adding a file never changes the name of an existing view.
 
 - If two models would get the same name, sqpt reports an error
 - If you move a model to another directory, its name changes, and `run` creates it under the new name. The old view or table stays until you drop it
@@ -130,7 +130,7 @@ The SQL contains the path of the file as a comment, so that you can go from a qu
 
 ```text
 create or replace view facts__orders as
--- sqpt: sqls/facts/orders.sqpt
+-- sqpt: sqls/facts/orders.sqpl
 select
 ...
 ```
@@ -155,7 +155,7 @@ schema = "dev"
 "facts/daily" = "view"
 ```
 
-- **`sqls`**: the directory with the SQPL files (`.sqpt` or `.sqpl`). The default is `sqls`. Files outside it are not read
+- **`sqls`**: the directory with the SQPL files (`.sqpl` or `.sqpt`). The default is `sqls`. Files outside it are not read
 - **`dialect`**: the [SQL dialect](dialects.md). The default is `duckdb`. The option `--dialect` has priority
 - **`schema`**: where to create the views and tables (a dataset on BigQuery). The option `--schema` has priority
 - **`[env.name]`**: other schemas to write and read, for `--env name`. See [Environments](#environments)
