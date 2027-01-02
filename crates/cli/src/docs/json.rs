@@ -1,6 +1,7 @@
 //! `catalog.json`: the catalog for other tools
 
 use super::catalog::*;
+use crate::report::Counts;
 use serde_json::{Value, json};
 use sqpt_core::NAME;
 use sqpt_core::ir::RelId;
@@ -29,6 +30,11 @@ impl Statement {
     }
 }
 
+/// `docs` writes nothing if a contract is unproven, so that number is left out
+fn counts(n: &Counts) -> Value {
+    json!({ "proven": n.proven, "conditional": n.conditional, "tested": n.tested })
+}
+
 impl Catalog {
     pub fn json(&self) -> Value {
         let column = |(r, c): &Column| json!({ "table": self.tables[r].name, "column": self.column((*r, *c)).name });
@@ -53,6 +59,7 @@ impl Catalog {
                 "description": t.description,
                 "grain": t.grain,
                 "known": known(&t.statements),
+                "contracts": t.contracts.as_ref().map(counts),
                 "columns": t.columns.iter().zip(&t.inside).map(|(c, i)| json!({
                     "last_step": step(i),
                     "name": c.name,
@@ -96,6 +103,7 @@ impl Catalog {
                 "parameters": f.params[..f.params.len() - 1].iter().map(|(n, t, d)| json!({ "name": n, "type": t, "description": d })).collect::<Vec<_>>(),
                 "returns": f.params.last().map(|(_, t, d)| json!({ "type": t, "description": d })),
                 "known": known(&f.statements),
+                "contracts": counts(&f.contracts),
                 "calculation": f.calculation,
                 "used_in_models": names(&f.models),
                 "used_in_functions": function_names(&f.functions),
@@ -108,6 +116,9 @@ impl Catalog {
         json!({
             "generator": NAME,
             "title": self.title,
+            "contracts": counts(&self.contracts()),
+            "models": self.beyond_grain.1,
+            "models_with_more_than_grain": self.beyond_grain.0,
             "tables": tables.collect::<Vec<_>>(),
             "functions": functions.collect::<Vec<_>>(),
         })

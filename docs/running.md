@@ -19,6 +19,18 @@ sqpt check examples/ok   # files or directories. In a project, just `sqpt check`
 
 An unproven contract can still be correct. The message says `violated` if sqpt found example data that breaks it, and `unproven` if it did not.
 
+Below the list, `check` counts the results:
+
+```text
+contracts: 3 proven (60%), 1 conditional, 1 tested, 0 unproven
+models with a contract other than `grain`: 2 of 2
+```
+
+- The more contracts are proven, the less depends on tests on the real data. The share is rounded down, so 100% means that all of them are proven
+- The share says nothing about contracts that are missing. Every model needs a `grain`, so a project can reach 100% without any contract about its calculations. That is why the second line is there
+
+[`sqpt docs`](documentation.md) shows the same numbers for the project, and the share for each model.
+
 The last line says whether everything passed, and the exit code says the same to scripts and CI:
 
 | Exit code | Meaning |

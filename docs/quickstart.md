@@ -55,7 +55,8 @@ model customer_sales (view)
   ✓ proven       grain customer_id
   ✓ proven       ensures sum(total) = sum(orders.amount)
 
-contracts: 2 proven, 0 conditional, 0 tested, 0 unproven
+contracts: 2 proven (100%), 0 conditional, 0 tested, 0 unproven
+models with a contract other than `grain`: 1 of 1
 ✓ `source` declarations that match the real data: 8 (0.00 s)
 creating in shop.duckdb:
   view customer_sales    0.00 s
@@ -178,7 +179,8 @@ sqpt show --database shop.duckdb customer_sales sales.sqpt
 ```
 
 ```text
-contracts: 3 proven, 0 conditional, 0 tested, 0 unproven
+contracts: 3 proven (100%), 0 conditional, 0 tested, 0 unproven
+models with a contract other than `grain`: 1 of 1
 ...
   customer_id | total | paid
   ------------+-------+-----

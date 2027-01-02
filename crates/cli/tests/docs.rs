@@ -453,3 +453,65 @@ fn description_errors() {
     let (_, json) = d.build();
     assert_eq!(find(&find(&json["tables"], "m")["columns"], "description")["description"], "x");
 }
+
+/// The numbers are the same as those of `check`, and the ones of the models and functions add up to them
+#[test]
+fn share_of_proven_contracts() {
+    let d = Dir::new("share");
+    let check = || {
+        let o = Command::new(env!("CARGO_BIN_EXE_sqpt"))
+            .args(["check", "a.sqpt"])
+            .current_dir(&d.0)
+            .output()
+            .unwrap();
+        String::from_utf8(o.stdout).unwrap()
+    };
+    let source = "source s from t (id int not null, a int not null check (a > 0), b int not null) grain id;\n";
+    d.write(
+        "a.sqpt",
+        &format!(
+            "{source}function twice(x int) returns int ensures x is not null implies result is not null as x * 2;
+            model m grain id tested c > 0 because 'x' as
+            with w grain id ensures a > 0 as (select id, a, b from s) select id, a, a - b as c from w;
+            model n grain id ensures e > 1 as select id, c + 1 as e from m;
+            model only_grain grain id as select id, twice(a) as f from s;"
+        ),
+    );
+    let out = check();
+    assert!(
+        out.contains("contracts: 6 proven (75%), 1 conditional, 1 tested, 0 unproven\n"),
+        "{out}"
+    );
+    assert!(out.contains("models with a contract other than `grain`: 2 of 3\n"), "{out}");
+    let (site, json) = d.build();
+    let counts = |v: &Value| ["proven", "conditional", "tested"].map(|k| v["contracts"][k].as_u64().unwrap());
+    assert_eq!(counts(&json), [6, 1, 1]);
+    assert_eq!((&json["models"], &json["models_with_more_than_grain"]), (&3.into(), &2.into()));
+    assert_eq!(counts(find(&json["tables"], "m")), [3, 0, 1]);
+    assert_eq!(counts(find(&json["tables"], "n")), [1, 1, 0]);
+    assert_eq!(counts(find(&json["tables"], "only_grain")), [1, 0, 0]);
+    assert_eq!(counts(find(&json["functions"], "twice")), [1, 0, 0]);
+    assert_eq!(find(&json["tables"], "s")["contracts"], Value::Null);
+    assert!(site["index.html"].contains("<dd>6 of 8 (75%)</dd>") && site["index.html"].contains("<dd>2 of 3</dd>"));
+    assert!(site["tables/model.m.html"].contains("<dt>Proven contracts</dt><dd>3 of 4 (75%)</dd>"));
+    assert!(!site["tables/source.s.html"].contains("Proven contracts"));
+
+    // Rounded down, and no share without contracts
+    let tested = (0..150).map(|i| format!(" ensures id = id + {i} - {i}")).collect::<String>();
+    d.write(
+        "a.sqpt",
+        &format!("{source}model m grain id{tested} tested b > 0 because 'x' as select id, b from s;"),
+    );
+    let out = check();
+    assert!(out.contains("contracts: 151 proven (99%), 0 conditional, 1 tested"), "{out}");
+    d.write("a.sqpt", &format!("{source}function f(x int) returns int as x + 1;"));
+    let out = check();
+    assert!(
+        out.contains("contracts: 0 proven, 0 conditional") && !out.contains("other than"),
+        "{out}"
+    );
+    let (site, json) = d.build();
+    assert_eq!((&json["models"], counts(&json)), (&0.into(), [0, 0, 0]));
+    assert!(site["index.html"].contains("<td class=\"number\">no contracts</td>"));
+    assert!(!site["index.html"].contains("other than"));
+}

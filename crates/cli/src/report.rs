@@ -14,12 +14,67 @@ pub const GOOD: &str = "✓";
 pub const BAD: &str = "✗";
 const OPEN: &str = "•";
 
-#[derive(Default)]
-pub struct Summary {
+/// How many contracts have each result
+#[derive(Clone, Copy, Default)]
+pub struct Counts {
     pub proven: usize,
     pub conditional: usize,
     pub tested: usize,
     pub unproven: usize,
+}
+
+impl Counts {
+    /// The contracts of some tables. The ones of sources are declarations, and are not counted
+    pub fn new(proof: &Proof, rels: impl IntoIterator<Item = RelId>) -> Counts {
+        let mut n = Counts::default();
+        rels.into_iter().flat_map(|r| &proof.outcomes[r]).for_each(|o| n.add(o));
+        n
+    }
+
+    fn add(&mut self, o: &Outcome) {
+        *match o {
+            Outcome::Proven(tests) if tests.is_empty() => &mut self.proven,
+            Outcome::Proven(_) => &mut self.conditional,
+            Outcome::Tested => &mut self.tested,
+            Outcome::Unproven(_) => &mut self.unproven,
+        } += 1;
+    }
+
+    pub fn all(&self) -> usize {
+        self.proven + self.conditional + self.tested + self.unproven
+    }
+
+    /// The share of the proven ones, such as ` (60%)`. Rounded down, so 100% means all of them. Empty if there are no contracts
+    pub fn share(&self) -> String {
+        match (self.proven * 100).checked_div(self.all()) {
+            Some(n) => format!(" ({n}%)"),
+            None => String::new(),
+        }
+    }
+}
+
+impl std::iter::Sum for Counts {
+    fn sum<I: Iterator<Item = Counts>>(all: I) -> Counts {
+        all.fold(Counts::default(), |a, b| Counts {
+            proven: a.proven + b.proven,
+            conditional: a.conditional + b.conditional,
+            tested: a.tested + b.tested,
+            unproven: a.unproven + b.unproven,
+        })
+    }
+}
+
+/// How many models have a contract other than `grain`, and how many models there are.
+/// Every model needs a `grain`, so without this, a high share of proven contracts may say little about the calculations
+pub fn beyond_grain(p: &Program) -> (usize, usize) {
+    let models = || p.rels.iter().filter(|r| matches!(r.kind, RelKind::Model { .. }));
+    let more = models().filter(|r| r.claims.iter().any(|c| !matches!(c.kind, ClaimKind::Grain(_))));
+    (more.count(), models().count())
+}
+
+#[derive(Default)]
+pub struct Summary {
+    pub contracts: Counts,
     /// `cast`s that could fail
     pub casts: usize,
     /// `not in` that a NULL could make useless
@@ -29,13 +84,13 @@ pub struct Summary {
 
 impl Summary {
     pub fn failed(&self) -> bool {
-        self.unproven + self.casts + self.not_in > 0
+        self.contracts.unproven + self.casts + self.not_in > 0
     }
 
     /// What is wrong, in a few words
     pub fn problems(&self) -> String {
         let all = [
-            (self.unproven, "contract is not proven", "contracts are not proven"),
+            (self.contracts.unproven, "contract is not proven", "contracts are not proven"),
             (self.casts, "`cast` could fail", "`cast`s could fail"),
             (self.not_in, "`not in` could remove all rows", "`not in`s could remove all rows"),
         ];
@@ -47,13 +102,14 @@ impl Summary {
 
     /// What is fine. `ran` says whether the tests ran on the real data
     pub fn good(&self, ran: bool) -> String {
-        let mut s = match (self.proven + self.conditional + self.tested, self.proven) {
+        let n = &self.contracts;
+        let mut s = match (n.all(), n.proven) {
             (0, _) => "there are no contracts".into(),
             (1, 1) => "the contract is proven".into(),
             (all, n) if n == all => format!("all {n} contracts are proven"),
             (all, n) => format!("{n} of {all} contracts are proven"),
         };
-        if self.tested + self.conditional > 0 {
+        if n.tested + n.conditional > 0 {
             s += if ran {
                 ", and the tests of the others hold on the real data"
             } else {
@@ -413,9 +469,17 @@ pub fn print(units: &[Unit], d: &dyn Dialect, files: &[SourceFile], list: bool) 
     }
     if list {
         println!(
-            "contracts: {} proven, {} conditional, {} tested, {} unproven",
-            s.proven, s.conditional, s.tested, s.unproven
+            "contracts: {} proven{}, {} conditional, {} tested, {} unproven",
+            s.contracts.proven,
+            s.contracts.share(),
+            s.contracts.conditional,
+            s.contracts.tested,
+            s.contracts.unproven
         );
+        let (more, models) = units.last().map_or((0, 0), |u| beyond_grain(u.program));
+        if models > 0 {
+            println!("models with a contract other than `grain`: {more} of {models}");
+        }
     }
     s
 }
@@ -433,13 +497,12 @@ fn print_claims(p: &Program, proof: &Proof, s: &mut Summary, list: bool) {
         say!("{} {}{}", kind_name(p, r), name(r), storage(p, r));
         for (c, o) in rel.claims.iter().zip(&proof.outcomes[r]) {
             let text = p.claim_text(r, c);
+            s.contracts.add(o);
             match o {
                 Outcome::Proven(d) if d.is_empty() => {
-                    s.proven += 1;
                     say!("  {GOOD} proven       {text}");
                 }
                 Outcome::Proven(deps) => {
-                    s.conditional += 1;
                     say!("  {OPEN} conditional  {text}");
                     for (t, m) in deps {
                         say!(
@@ -450,11 +513,9 @@ fn print_claims(p: &Program, proof: &Proof, s: &mut Summary, list: bool) {
                     }
                 }
                 Outcome::Tested => {
-                    s.tested += 1;
                     say!("  {OPEN} tested       {text}");
                 }
                 Outcome::Unproven(_) => {
-                    s.unproven += 1;
                     say!("  {BAD} unproven     {text}");
                 }
             }
