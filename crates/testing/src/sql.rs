@@ -72,10 +72,11 @@ fn create_models(e: &Emitter) -> String {
     sql
 }
 
-/// Replaces the rows of the sources
-pub fn insert_rows(e: &Emitter, db: &Db) -> String {
-    let literal = |v: &Value| match v {
+/// A value of a source column
+fn literal(e: &Emitter, ty: Type, v: &Value) -> String {
+    match v {
         Value::Null => "null".into(),
+        Value::Num(d) if ty == Type::Decimal => e.d.decimal(*d),
         Value::Num(d) => d.to_string(),
         Value::Text(s) => e.d.string(s),
         Value::Date(s) => format!("date '{s}'"),
@@ -83,17 +84,41 @@ pub fn insert_rows(e: &Emitter, db: &Db) -> String {
         Value::TimestampTz(t) => format!("timestamptz '{}+00:00'", format_timestamp(*t)),
         Value::Bool(b) => b.to_string(),
         Value::Float(_) => unreachable!("a source has no float"),
-    };
+    }
+}
+
+fn row(e: &Emitter, cols: &[Col], r: &[Value]) -> String {
+    let values: Vec<_> = r.iter().zip(cols).map(|(v, c)| literal(e, c.ty, v)).collect();
+    values.join(", ")
+}
+
+/// The sources and models as queries in a `with`, so that nothing has to be created in the database
+pub fn with_rows(e: &Emitter, db: &Db) -> String {
+    let mut parts = vec![];
+    for (r, rel) in e.p.rels.iter().enumerate() {
+        let sql = if is_source(rel) {
+            let cols: Vec<_> = rel.cols.iter().map(|c| (e.d.ident(&c.name), e.d.column_type(c.ty, None))).collect();
+            let rows: Vec<_> = db[r].as_ref().unwrap().iter().map(|x| row(e, &rel.cols, x)).collect();
+            format!("select * from {}", e.d.values(&cols, &rows, "v"))
+        } else if rel.is_model() {
+            e.model_sql(r)
+        } else {
+            continue;
+        };
+        parts.push(format!("{} as (\n{sql}\n)", e.physical(r)));
+    }
+    format!("with {}\n", parts.join(",\n"))
+}
+
+/// Replaces the rows of the sources
+pub fn insert_rows(e: &Emitter, db: &Db) -> String {
     let mut sql = String::new();
-    for (r, _) in e.p.rels.iter().enumerate().filter(|(_, rel)| is_source(rel)) {
+    for (r, rel) in e.p.rels.iter().enumerate().filter(|(_, rel)| is_source(rel)) {
         let t = e.physical(r);
         sql += &format!("delete from {t};");
         let rows = db[r].as_ref().unwrap();
         if !rows.is_empty() {
-            let v: Vec<_> = rows
-                .iter()
-                .map(|r| format!("({})", r.iter().map(literal).collect::<Vec<_>>().join(", ")))
-                .collect();
+            let v: Vec<_> = rows.iter().map(|r| format!("({})", row(e, &rel.cols, r))).collect();
             sql += &format!("insert into {t} values {};", v.join(", "));
         }
     }

@@ -1,7 +1,8 @@
 //! Random tests and fault tests.
 //!
 //! - `random [count] [seed]`: runs proven contracts on data that satisfies the assumptions, and checks that none is violated
-//! - `export [count] [seed]`: writes SQL and expected results to compare on PostgreSQL (read by postgres/check.mjs)
+//! - `export [count] [seed]`: writes SQL and expected results to compare on PostgreSQL (read by postgres/check.mjs).
+//!   With `bigquery` after the seed, for BigQuery
 //! - `faults [--save]`: puts errors into the prover on purpose, and checks that the random tests find them. It first tries the programs in
 //!   `faults.txt` that found them before, and searches again for the others. `--save` updates that file
 
@@ -43,9 +44,10 @@ fn main() -> ExitCode {
             true
         }
         Some("faults") => faults(args.get(1).is_some_and(|a| a == "--save")),
+        Some("export") if args.get(3).is_some_and(|d| d == "bigquery") => export::bigquery(num(1, 100), num(2, 1)),
         Some("export") => export::postgres(num(1, 1_000), num(2, 1)),
         _ => {
-            eprintln!("usage: random [count] [seed] | show [program] [seed] | faults [--save] | export [count] [seed]");
+            eprintln!("usage: random [count] [seed] | show [program] [seed] | faults [--save] | export [count] [seed] [bigquery]");
             false
         }
     };
