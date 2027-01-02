@@ -1,9 +1,10 @@
 sqpt is an alpha version. Try it on a copy of your data, not in production.
 
-**New since 0.1.0-alpha.7**
+**New since 0.1.0-alpha.8**
 
-- `sqpt check` shows the share of proven contracts, and how many models have a contract other than `grain`. `sqpt docs` shows it for each model and function too, and `catalog.json` has the counts. [What the numbers mean](https://github.com/sqpt-hq/sqpt/blob/main/docs/running.md#prove-the-contracts)
-- If a `tested` contract can be proven, `sqpt check` and the editor say so and show what to write instead
+- The language that you write now has a name: [SQPL](https://github.com/sqpt-hq/sqpt/blob/main/docs/syntax.md), Structured Query and Proof Language
+- Files can end with `.sqpl` or `.sqpt`, and `sqpt init` suggests `.sqpl`. Existing `.sqpt` files work as before
+- If another tool uses one of these extensions, a project can [choose the other one](https://github.com/sqpt-hq/sqpt/blob/main/docs/projects.md#settings) with `extension` in `sqpt.toml`. Without it, sqpt reads both
 
 **What works**
 
