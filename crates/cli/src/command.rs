@@ -451,7 +451,11 @@ fn load_files(paths: &[PathBuf]) -> Result<Input, String> {
     let mut seen = HashSet::new();
     found.retain(|p| seen.insert(fs::canonicalize(p).unwrap_or_else(|_| p.clone())));
     if found.is_empty() {
-        return Err(format!("no {} files found", project::show_extensions(&EXTENSIONS)));
+        // Full paths, because the current directory may not be the one that the user thinks of
+        let full = |p: &PathBuf| std::path::absolute(p).unwrap_or_else(|_| p.clone()).display().to_string();
+        let dirs: Vec<_> = paths.iter().map(full).collect();
+        let extensions = project::show_extensions(&EXTENSIONS);
+        return Err(format!("no {extensions} files found in {}", dirs.join(", ")));
     }
     let files = found
         .iter()

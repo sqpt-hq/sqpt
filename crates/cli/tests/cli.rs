@@ -1545,3 +1545,17 @@ fn a_project_can_choose_the_extension() {
         assert!(code == 2 && out.contains("expected \"sqpl\" or \"sqpt\""), "{out}");
     }
 }
+
+#[test]
+fn says_where_it_found_no_files() {
+    let d = Dir::new("nothing_found");
+    for name in ["a", "b"] {
+        fs::create_dir(d.0.join(name)).unwrap();
+    }
+    let full = |name: &str| d.0.join(name).display().to_string();
+    let (code, out) = d.run(&["check", "a", "b"]);
+    let wanted = format!("no .sqpl or .sqpt files found in {}, {}\n", full("a"), full("b"));
+    assert!(code == 2 && out.contains(&wanted), "{out}");
+    let (code, out) = d.run(&["check"]);
+    assert!(code == 2 && out.contains(&format!("files found in {}\n", d.0.display())), "{out}");
+}
