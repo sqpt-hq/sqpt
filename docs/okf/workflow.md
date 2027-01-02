@@ -35,6 +35,19 @@ from orders
 group by customer_id;
 ```
 
+# Contracts instead of comments
+
+If you would write a comment about what a row is, NULL, possible values or totals, write a contract instead. A comment can be wrong without anyone noticing.
+
+| Comment | Contract |
+|---|---|
+| `-- one row per customer` | `grain customer_id` |
+| `-- cancelled orders have no sales` | `ensures status = 'cancelled' implies sales = 0` |
+| `-- includes customers without orders` | `ensures customer_id covers customers` |
+| `-- no sales are lost or counted twice` | `ensures sum(total) = sum(orders.amount)` |
+
+Comments are still useful for what a contract cannot say, such as why a rule exists.
+
 # What not to do
 
 The user relies on the contracts, so a check that passes after you weakened them is worse than one that fails. **Ask the user before you do any of these:**
