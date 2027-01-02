@@ -2,7 +2,7 @@
 
 use sqpt_core::dialect::{self, Dialect};
 use sqpt_core::ir::{Program, RelKind};
-use sqpt_core::{EXTENSION, NAME, csv, resolve, resolve_project};
+use sqpt_core::{EXTENSIONS, NAME, csv, resolve, resolve_project};
 use sqpt_syntax::ast::Item;
 use sqpt_syntax::{Diagnostic, SourceFile, Span, parse};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -12,13 +12,17 @@ use toml::Spanned;
 use toml::de::{DeTable, DeValue};
 
 pub const CONFIG: &str = "sqpt.toml";
-/// The directory with the .sqpt files, unless the settings give another one
+/// The directory with the SQPL files, unless the settings give another one
 const SQLS: &str = "sqls";
 /// The directories below it that `init` creates
 const SKELETON: [&str; 3] = ["raw", "facts", "dimensions"];
 
-const TEMPLATE: &str = r#"# The directory with the .sqpt files. Each directory below it is a namespace
+const TEMPLATE: &str = r#"# The directory with the SQPL files. Each directory below it is a namespace
 sqls = "sqls"
+
+# Reads only the files with this extension, for example if another tool uses the other one.
+# Without it, both `.sqpl` and `.sqpt` are read
+# extension = "sqpl"
 
 # The SQL dialect, and the schema for the views and tables (a dataset on BigQuery)
 # dialect = "duckdb"
@@ -40,7 +44,7 @@ sqls = "sqls"
 "#;
 
 const README: &str = "\
-Write what you know about the tables of your database, and the queries that use them, in the `.sqpt` files below `sqls`:
+Write what you know about the tables of your database, and the queries that use them, in the `.sqpl` files below `sqls`:
 
 - `raw`: each table of the database, and a view that gives its columns clear names
 - `facts`: what happened, such as orders or payments
@@ -61,8 +65,8 @@ See the [documentation of sqpt](https://github.com/sqpt-hq/sqpt#documentation).
 /// Where `build` and `docs` write
 const IGNORED: &str = "/sqpt-out/";
 
-/// What to write first in a project, with the directory of the .sqpt files
-pub fn first_step(sqls: &Path) -> String {
+/// What to write first in a project, with the directory of the SQPL files and their extension
+pub fn first_step(sqls: &Path, extension: &str) -> String {
     format!(
         "To start, describe a table of your database. For example, in {}:
 
@@ -79,21 +83,22 @@ pub fn first_step(sqls: &Path) -> String {
   from src_orders;
 
 The quick start explains each part: https://github.com/sqpt-hq/sqpt/blob/main/docs/quickstart.md",
-        sqls.join("raw").join(format!("orders.{EXTENSION}")).display()
+        sqls.join("raw").join(format!("orders.{extension}")).display()
     )
 }
 
-/// The files that are checked together. The CSV files of sources come after the .sqpt files
-#[derive(Default)]
+/// The files that are checked together. The CSV files of sources come after the source files
 pub struct Input {
     pub paths: Vec<PathBuf>,
     pub files: Vec<SourceFile>,
     pub output: Output,
-    /// The directory with the .sqpt files of a project
+    /// The directory with the source files of a project
     pub sqls: PathBuf,
+    /// The extensions of the source files
+    pub extensions: &'static [&'static str],
     /// None outside a project
     layout: Option<Layout>,
-    /// For each place in a .sqpt file that names a CSV file, its index in `files`, or why it cannot be read
+    /// For each place in a source file that names a CSV file, its index in `files`, or why it cannot be read
     data: HashMap<Span, Result<usize, String>>,
     /// Problems with the settings or directories. If there are any, `files` may contain only the settings
     errors: Vec<Diagnostic>,
@@ -168,7 +173,12 @@ impl Input {
         Input {
             paths,
             files,
-            ..Input::default()
+            output: Output::default(),
+            sqls: PathBuf::new(),
+            extensions: &EXTENSIONS,
+            layout: None,
+            data: HashMap::new(),
+            errors: vec![],
         }
     }
 
@@ -206,7 +216,7 @@ impl Input {
         self.data.values().any(|i| *i == Ok(file))
     }
 
-    /// Reads the CSV files that the sources name. They must be in `root`, or next to or below the .sqpt file if there is no project
+    /// Reads the CSV files that the sources name. They must be in `root`, or next to or below the SQPL file if there is no project
     pub fn read_data(&mut self, root: Option<&Path>) {
         let mut found: HashMap<PathBuf, usize> = HashMap::new();
         for i in 0..self.files.len() {
@@ -221,7 +231,7 @@ impl Input {
                     Some(i) => Ok(*i),
                     None => read_csv(&name, &path, root.unwrap_or(&dir)).map(|text| {
                         let shown = path.strip_prefix("./").unwrap_or(&path);
-                        // Like the .sqpt files, whose names can be relative to the directory that is checked
+                        // Like the SQPL files, whose names can be relative to the directory that is checked
                         let shown = match self.paths[i].to_string_lossy().strip_suffix(self.files[i].name.as_str()) {
                             Some(start) => path.strip_prefix(start).unwrap_or(shown),
                             None => shown,
@@ -320,9 +330,9 @@ pub fn root_from(path: &Path) -> Option<PathBuf> {
     None
 }
 
-/// Finds the .sqpt files in a directory. Does not go into other projects, and adds their directories to `nested`
+/// Finds the SQPL files in a directory. Does not go into other projects, and adds their directories to `nested`
 pub fn walk(dir: &Path, out: &mut Vec<PathBuf>, nested: &mut Vec<PathBuf>) -> io::Result<()> {
-    scan(dir, "", &mut |path, _, is_dir| {
+    scan(dir, "", &EXTENSIONS, &mut |path, _, is_dir| {
         if !is_dir {
             out.push(path);
         } else if is_project(&path) {
@@ -333,8 +343,17 @@ pub fn walk(dir: &Path, out: &mut Vec<PathBuf>, nested: &mut Vec<PathBuf>) -> io
     })
 }
 
-/// Calls `f` with each directory and .sqpt file, its namespace, and whether it is a directory. Skips a directory if `f` returns false
-fn scan(dir: &Path, namespace: &str, f: &mut impl FnMut(PathBuf, &str, bool) -> bool) -> io::Result<()> {
+pub fn is_source_file(path: &Path, extensions: &[&str]) -> bool {
+    path.extension().is_some_and(|x| extensions.iter().any(|e| x == *e))
+}
+
+/// What to call source files in a message, such as `.sqpl or .sqpt`
+pub fn show_extensions(extensions: &[&str]) -> String {
+    extensions.iter().map(|e| format!(".{e}")).collect::<Vec<_>>().join(" or ")
+}
+
+/// Calls `f` with each directory and each file with one of these extensions, its namespace, and whether it is a directory. Skips a directory if `f` returns false
+fn scan(dir: &Path, namespace: &str, extensions: &[&str], f: &mut impl FnMut(PathBuf, &str, bool) -> bool) -> io::Result<()> {
     let mut entries = fs::read_dir(dir)?.collect::<Result<Vec<_>, _>>()?;
     entries.sort_by_key(|e| e.file_name());
     for e in entries {
@@ -345,9 +364,9 @@ fn scan(dir: &Path, namespace: &str, f: &mut impl FnMut(PathBuf, &str, bool) -> 
         if e.file_type()?.is_dir() {
             let inner = format!("{namespace}/{name}");
             if f(path.clone(), &inner, true) {
-                scan(&path, &inner, f)?;
+                scan(&path, &inner, extensions, f)?;
             }
-        } else if path.extension().is_some_and(|x| x == EXTENSION) {
+        } else if is_source_file(&path, extensions) {
             f(path, namespace, false);
         }
     }
@@ -361,7 +380,7 @@ pub fn nested_error(nested: &Path) -> String {
     )
 }
 
-/// Reads a project. `read` returns the text of a .sqpt file, and `unsaved` are files that do not exist yet
+/// Reads a project. `read` returns the text of a source file, and `unsaved` are files that do not exist yet
 pub fn load(root: &Path, read: &dyn Fn(&Path) -> io::Result<String>, unsaved: &[PathBuf]) -> Result<Input, String> {
     let show = |p: &Path| p.strip_prefix("./").unwrap_or(p).display().to_string();
     let config = root.join(CONFIG);
@@ -387,7 +406,7 @@ pub fn load(root: &Path, read: &dyn Fn(&Path) -> io::Result<String>, unsaved: &[
         )]));
     }
     let (mut found, mut dirs, mut nested) = (vec![], BTreeSet::from([String::new()]), None);
-    scan(&sqls, "", &mut |path, namespace, is_dir| {
+    scan(&sqls, "", s.extensions, &mut |path, namespace, is_dir| {
         if !is_dir {
             found.push((path, namespace.to_string()));
         } else if is_project(&path) {
@@ -402,7 +421,7 @@ pub fn load(root: &Path, read: &dyn Fn(&Path) -> io::Result<String>, unsaved: &[
     if let Some(n) = nested {
         return Err(nested_error(&n));
     }
-    for path in unsaved {
+    for path in unsaved.iter().filter(|p| is_source_file(p, s.extensions)) {
         let Some(dir) = path.parent().and_then(|d| d.strip_prefix(&sqls).ok()) else {
             continue;
         };
@@ -426,7 +445,8 @@ pub fn load(root: &Path, read: &dyn Fn(&Path) -> io::Result<String>, unsaved: &[
     let mut input = Input {
         output: s.output,
         sqls: sqls.strip_prefix("./").unwrap_or(&sqls).into(),
-        ..Input::default()
+        extensions: s.extensions,
+        ..Input::new(vec![], vec![])
     };
     let mut layout = Layout::default();
     let mut reported = BTreeSet::new();
@@ -465,6 +485,7 @@ fn is_name(s: &str) -> bool {
 
 struct Settings {
     sqls: (String, Span),
+    extensions: &'static [&'static str],
     /// Whether the models of a namespace are saved as tables
     saved: BTreeMap<String, (bool, Span)>,
     output: Output,
@@ -503,19 +524,21 @@ impl Settings {
         let table = DeTable::parse(text).map_err(|e| Diagnostic::new(at(e.span().unwrap_or(0..0)), e.message().to_string()))?;
         let mut s = Settings {
             sqls: (SQLS.into(), Span::default()),
+            extensions: &EXTENSIONS,
             saved: BTreeMap::new(),
             output: Output::default(),
         };
         for (key, value) in table.get_ref() {
             match key.get_ref().as_ref() {
                 "sqls" => s.sqls = (directory(value)?, at(value.span())),
+                "extension" => s.extensions = extension(value)?,
                 "dialect" => s.output.dialect = Some(dialect_named(value)?),
                 "schema" => s.output.schema = Some(schema(value)?),
                 "env" => s.output.envs = environments(value)?,
                 "materialization" => s.saved = materialization(value)?,
                 o => {
                     return Err(Diagnostic::new(at(key.span()), format!("there is no setting `{o}`"))
-                        .note("the settings are `sqls`, `dialect`, `schema`, `[env.name]` and `[materialization]`"));
+                        .note("the settings are `sqls`, `extension`, `dialect`, `schema`, `[env.name]` and `[materialization]`"));
                 }
             }
         }
@@ -535,6 +558,16 @@ fn directory(value: &Setting) -> Result<String, Diagnostic> {
         ));
     }
     Ok(dir.into())
+}
+
+/// Only the extension that the settings choose
+fn extension(value: &Setting) -> Result<&'static [&'static str], Diagnostic> {
+    let wanted = EXTENSIONS.map(|e| format!("\"{e}\"")).join(" or ");
+    let name = string(value, &wanted)?;
+    EXTENSIONS
+        .chunks(1)
+        .find(|e| e[0] == name)
+        .ok_or_else(|| Diagnostic::new(at(value.span()), format!("expected {wanted}, but found \"{name}\"")))
 }
 
 fn dialect_named(value: &Setting) -> Result<&'static dyn Dialect, Diagnostic> {
@@ -666,7 +699,7 @@ pub fn init(dir: &Path) -> Result<(), String> {
             ignore.display()
         );
     }
-    println!("\n{}", first_step(&dir.join(SQLS)));
+    println!("\n{}", first_step(&dir.join(SQLS), EXTENSIONS[0]));
     let check = format!("{NAME} check {}", dir.display());
     println!("\nThen run `{}`", check.trim_end());
     Ok(())

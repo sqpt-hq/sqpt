@@ -1,6 +1,6 @@
-# Syntax reference
+# SQPL reference
 
-A `.sqpt` file is SQL with a few additions. This page describes the additions. The rest is ordinary `select` statements, with the limits listed in [SQL that is not supported](#sql-that-is-not-supported).
+SQPL (Structured Query and Proof Language) is SQL with a few additions, mainly contracts. sqpt proves the contracts and turns SQPL into ordinary SQL. This page describes the additions. The rest is ordinary `select` statements, with the limits listed in [SQL that is not supported](#sql-that-is-not-supported).
 
 | Syntax | What it is for |
 |---|---|
@@ -31,6 +31,7 @@ In the patterns below, `[ ]` marks an optional part and `...` marks a part that 
 
 ## Files
 
+- The name of a file ends with `.sqpl` or `.sqpt`. Both mean the same, so if another tool uses one of them, choose the other. sqpt reads the files with either one, unless the [settings of a project](projects.md#settings) say which
 - A file contains any number of `source`, `model` and `function` definitions, each ending with `;`
 - The order does not matter, and a definition can refer to those in other files. All the files that you pass to one command are read together, so each name must be unique among them. In a [project](projects.md), each directory has its own names, and `../raw/orders` refers to another directory
 - sqpt creates the models in the order that their references need. Circular references are an error
@@ -121,7 +122,7 @@ error: more than one row has code = 'RI'
 
 `sqpt run` creates the table again each time, before the models. It gets a [name](projects.md#names-in-the-database) like a model. `sqpt show` uses the values without creating the table. `sqpt build` writes the values into the SQL.
 
-- The path starts at the directory of the `.sqpt` file. The file must be in the same project, or, without a project, in that directory or below it
+- The path starts at the directory of the SQPL file. The CSV file must be in the same project, or, without a project, in that directory or below it
 - The file follows [RFC 4180](https://www.rfc-editor.org/rfc/rfc4180): values are separated with commas, and a value that contains a comma, a line break or a `"` is in quotes, with each `"` in it written twice. Lines can end with LF or CRLF. The encoding is UTF-8
 - The first line has the names of the columns, in any order. Columns that are not declared are ignored
 - **An empty field is NULL, and `""` is an empty text.** Programs such as Excel do not keep this difference when they save a file. Add `not null` to notice it

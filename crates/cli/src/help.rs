@@ -1,8 +1,8 @@
 //! The text of `--help`: a short list of the commands, and the options of each command
 
 use crate::exec;
-use crate::project::CONFIG;
-use sqpt_core::{EXTENSION, NAME, dialect};
+use crate::project::{self, CONFIG};
+use sqpt_core::{EXTENSIONS, NAME, dialect};
 
 struct Command {
     name: &'static str,
@@ -139,9 +139,10 @@ pub fn command(name: &str) -> Option<String> {
     };
     if c.usage.contains("[path...]") {
         s += &format!(
-            "\nEach path is a .{EXTENSION} file or a directory (default: the current directory).
+            "\nEach path is a {} file or a directory (default: the current directory).
 In a project (a directory with {CONFIG}), all of its files are used together.
-Give no path inside it, or only the directory of the project.\n"
+Give no path inside it, or only the directory of the project.\n",
+            project::show_extensions(&EXTENSIONS)
         );
     }
     s += "\nOptions:\n";

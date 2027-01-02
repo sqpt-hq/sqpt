@@ -1007,11 +1007,11 @@ fn init_creates_a_project() {
     assert!(!out.contains("Add this line") && out.contains("Then run `sqpt check p`"), "{out}");
     // The settings can be read, and there is nothing to check yet. Both messages have an example, and it passes
     let (code, missing) = d.run(&["check", "p"]);
-    assert!(code == 2 && missing.contains("no .sqpt files yet"), "{missing}");
+    assert!(code == 2 && missing.contains("no .sqpl or .sqpt files yet"), "{missing}");
     for text in [out, missing] {
-        let file = Path::new("p").join("sqls").join("raw").join("orders.sqpt");
+        let file = Path::new("p").join("sqls").join("raw").join("orders.sqpl");
         let (_, example) = text.split_once(&format!("in {}:\n", file.display())).expect(&text);
-        d.write("p/sqls/raw/orders.sqpt", example.split("The quick start").next().unwrap());
+        d.write("p/sqls/raw/orders.sqpl", example.split("The quick start").next().unwrap());
         let (code, out) = d.run(&["check", "p"]);
         assert!(code == 0 && out.contains("1 proven"), "{out}");
     }
@@ -1047,18 +1047,18 @@ fn directories_are_namespaces() {
     );
     let sql = fs::read_to_string(d.0.join("sqpt-out/models/004_facts__orders.sql")).unwrap();
     assert!(
-        sql.contains("view facts__orders as\n-- sqpt: sqls/facts/orders.sqpt\nselect") && sql.contains("from raw__orders as orders"),
+        sql.contains("view facts__orders as\n-- sqpt: sqls/facts/orders.sqpl\nselect") && sql.contains("from raw__orders as orders"),
         "{sql}"
     );
     let test = fs::read_to_string(d.0.join("sqpt-out/tests/source_raw__src_orders__grain.sql")).unwrap();
-    assert!(test.contains("-- sqpt: sqls/raw/orders.sqpt\nselect"), "{test}");
+    assert!(test.contains("-- sqpt: sqls/raw/orders.sqpl\nselect"), "{test}");
 
     // The whole project is used from any directory inside it, but a part of it cannot be checked alone
     let inner = Dir(d.0.join("sqls/facts"));
     let (code, out) = inner.run(&["build"]);
     assert_eq!(code, 0, "{out}");
     assert!(!inner.0.join("sqpt-out").exists());
-    let (code, out) = inner.run(&["check", "orders.sqpt"]);
+    let (code, out) = inner.run(&["check", "orders.sqpl"]);
     assert!(code == 2 && out.contains("is in a project"), "{out}");
     // A project inside a directory that is not a project
     let (code, out) = Dir(d.0.parent().unwrap().into()).run(&["check", "namespaces"]);
@@ -1494,4 +1494,54 @@ fn tested_contracts_that_need_no_test() {
             .1
             .contains("needs no test")
     );
+}
+
+#[test]
+fn files_can_have_either_extension() {
+    let model = "model m grain id as select id from orders;";
+    let d = Dir::new("either_extension");
+    d.write("a.sqpt", SOURCE);
+    d.write("b.sqpl", model);
+    // Not the extension of a source file
+    d.write("c.sqplx", "not SQPL");
+    for args in [&["check"][..], &["check", "a.sqpt", "b.sqpl"]] {
+        let (code, out) = d.run(args);
+        assert!(code == 0 && out.contains("✓ proven       grain id"), "{out}");
+    }
+    // The same name in files with both extensions is an error, as in any two files
+    d.write("b.sqpt", model);
+    let (code, out) = d.run(&["check"]);
+    assert!(code == 2 && out.contains("b.sqpt") && out.contains("`m`"), "{out}");
+
+    let p = Dir::new("either_extension_project");
+    p.write("sqpt.toml", "");
+    p.write("sqls/raw/orders.sqpl", SOURCE);
+    p.write("sqls/facts/m.sqpt", &model.replace("from orders", "from ../raw/orders"));
+    let (code, out) = p.run(&["check"]);
+    assert!(code == 0 && out.contains("model /facts/m"), "{out}");
+    assert!(p.run(&["check", "--help"]).1.contains("a .sqpl or .sqpt file or a directory"));
+}
+
+#[test]
+fn a_project_can_choose_the_extension() {
+    let d = Dir::new("choose_extension");
+    d.write("sqls/theirs.sqpl", "name: another tool");
+    d.write("sqpt.toml", "extension = \"sqpt\"");
+    let (code, out) = d.run(&["check"]);
+    assert!(
+        code == 2 && out.contains("no .sqpt files yet") && out.contains("orders.sqpt:"),
+        "{out}"
+    );
+    d.write("sqls/m.sqpt", &format!("{SOURCE}model m grain id as select id from orders;"));
+    let (code, out) = d.run(&["check"]);
+    assert!(code == 0 && out.contains("✓ proven       grain id"), "{out}");
+    // Without the setting, both are read
+    d.write("sqpt.toml", "");
+    let (code, out) = d.run(&["check"]);
+    assert!(code == 2 && out.contains("theirs.sqpl:1:5"), "{out}");
+    for wrong in ["\"sql\"", "\".sqpt\"", "1"] {
+        d.write("sqpt.toml", &format!("extension = {wrong}"));
+        let (code, out) = d.run(&["check"]);
+        assert!(code == 2 && out.contains("expected \"sqpl\" or \"sqpt\""), "{out}");
+    }
 }

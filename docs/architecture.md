@@ -5,7 +5,7 @@ For people who change sqpt itself.
 ## From a file to SQL
 
 ```text
-.sqpt files -> syntax -> resolve -> prove -> command
+SQPL files  -> syntax -> resolve -> prove -> command
                (AST)     (IR)       (Proof)  check / build / docs / run / show
 ```
 

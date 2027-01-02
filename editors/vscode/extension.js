@@ -14,7 +14,7 @@ async function start() {
     server(command, vscode.workspace.workspaceFolders?.[0]?.uri.fsPath, home),
     {
       documentSelector: [{ scheme: "file", language: "sqpt" }],
-      synchronize: { fileEvents: vscode.workspace.createFileSystemWatcher("**/{*.sqpt,*.csv,sqpt.toml}") },
+      synchronize: { fileEvents: vscode.workspace.createFileSystemWatcher("**/{*.sqpt,*.sqpl,*.csv,sqpt.toml}") },
       initializationOptions: { projects: settings.get("projects"), dialect: settings.get("dialect") },
     },
   );

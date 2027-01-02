@@ -25,7 +25,7 @@ body:
     id: syntax
     attributes:
       label: How could it look?
-      description: If you have an idea, show it as `.sqpt`. Code for sqpt itself is not needed
+      description: If you have an idea, show it in SQPL. Code for sqpt itself is not needed
       render: sql
   - type: checkboxes
     id: checked
