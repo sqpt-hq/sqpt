@@ -434,19 +434,6 @@ fn load(args: &args::Input) -> Result<Input, String> {
     Ok(input)
 }
 
-/// Shows full paths, because the current directory may not be the one that the user thinks of
-fn nothing_found(dirs: &[PathBuf]) -> String {
-    // A terminal stays in a directory that was deleted, and it looks empty
-    if std::env::current_dir().is_err() && dirs.iter().any(|d| d.is_relative()) {
-        return "the current directory no longer exists. It was deleted or replaced, so go to another one with `cd`".into();
-    }
-    let dirs: Vec<_> = dirs
-        .iter()
-        .map(|d| std::path::absolute(d).unwrap_or_else(|_| d.clone()).display().to_string())
-        .collect();
-    format!("no {} files found in {}", project::show_extensions(&EXTENSIONS), dirs.join(", "))
-}
-
 fn load_files(paths: &[PathBuf]) -> Result<Input, String> {
     let (mut found, mut nested) = (vec![], vec![]);
     for p in paths {
@@ -464,7 +451,11 @@ fn load_files(paths: &[PathBuf]) -> Result<Input, String> {
     let mut seen = HashSet::new();
     found.retain(|p| seen.insert(fs::canonicalize(p).unwrap_or_else(|_| p.clone())));
     if found.is_empty() {
-        return Err(nothing_found(paths));
+        // Full paths, because the current directory may not be the one that the user thinks of
+        let full = |p: &PathBuf| std::path::absolute(p).unwrap_or_else(|_| p.clone()).display().to_string();
+        let dirs: Vec<_> = paths.iter().map(full).collect();
+        let extensions = project::show_extensions(&EXTENSIONS);
+        return Err(format!("no {extensions} files found in {}", dirs.join(", ")));
     }
     let files = found
         .iter()

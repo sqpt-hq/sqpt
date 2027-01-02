@@ -1559,24 +1559,3 @@ fn says_where_it_found_no_files() {
     let (code, out) = d.run(&["check"]);
     assert!(code == 2 && out.contains(&format!("files found in {}\n", d.0.display())), "{out}");
 }
-
-/// Windows does not delete the current directory of a program
-#[cfg(unix)]
-#[test]
-fn says_that_the_current_directory_was_deleted() {
-    let d = Dir::new("deleted_directory");
-    let o = Command::new("sh")
-        .args([
-            "-c",
-            "mkdir gone && cd gone && rmdir ../gone && \"$0\" check",
-            env!("CARGO_BIN_EXE_sqpt"),
-        ])
-        .current_dir(&d.0)
-        .output()
-        .unwrap();
-    let out = String::from_utf8(o.stderr).unwrap();
-    assert!(
-        o.status.code() == Some(2) && out.contains("the current directory no longer exists"),
-        "{out}"
-    );
-}
