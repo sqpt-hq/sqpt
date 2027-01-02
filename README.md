@@ -8,13 +8,23 @@ One wrong join, and sales are counted twice. No error, just a wrong number on a 
 
 Write down what must be true, and sqpt proves it before the query touches your data. If it can't, you get the reason, and no SQL.
 
-sqpt is a tool for the transform step: it turns the tables already in your analytical database into the tables you report from. It does not load data into the database, except small tables that you keep as [CSV files](docs/syntax.md#a-source-in-a-csv-file) next to your SQL.
+sqpt is a data transformation tool, the T in ETL and ELT: it turns the tables already in your analytical database into the tables you report from. It does not extract data from other systems or load it into the database, except small tables that you keep as [CSV files](docs/syntax.md#a-source-in-a-csv-file) next to your SQL.
 
 sqpt is an alpha version: the syntax and the commands may still change.
 
 - **Prove**: sqpt checks the contracts without reading any data. If one cannot be proven, you get an error with the reason, and no SQL
 - **Run**: it checks that the real data matches your assumptions, and then creates the views and tables on DuckDB or PostgreSQL
 - **Explain**: it writes a website that shows what is known about each table and column, and where each value comes from
+
+## Why proofs may help with AI
+
+sqpt has no AI features, and it does not call any AI service. But contracts and proofs may be useful when AI writes your SQL:
+
+- **AI writes SQL faster than people can review it.** You can review the contracts, which are usually shorter, and sqpt proves that the SQL keeps them
+- **An error says what is missing.** An AI agent can read the reason, fix the SQL and run `sqpt check` again, without a database
+- **The answer does not depend on an AI.** The same files always give the same result
+
+sqpt only proves what you write down. If a contract is wrong or missing, it cannot know that. We have not measured yet how much this helps.
 
 ## Installation
 
