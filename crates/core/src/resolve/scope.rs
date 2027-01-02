@@ -36,6 +36,14 @@ fn starts_a_month(e: &Expr) -> bool {
     }
 }
 
+/// The result of a calculation with a fixed date
+fn fixed_date(t: i64, span: Span) -> Result<Expr> {
+    if !in_range(t) {
+        return Err(Diagnostic::new(span, "dates are from year 1 to 9999"));
+    }
+    Ok(Expr::Date(date_of(t)))
+}
+
 /// The most days that can be added to a date
 const MAX_DAYS: i64 = 36_500;
 
@@ -217,6 +225,20 @@ pub(super) fn all_of(l: impl IntoIterator<Item = Expr>) -> Option<Expr> {
 
 // Lets a reference to Vec<Col> be passed directly
 impl<'a> Scope<'a> {
+    /// Only these tables, with nothing else to take into account
+    pub(super) fn new(fns: &'a Fns<'a>, tables: Vec<(String, &'a [Col])>) -> Self {
+        Scope {
+            tables,
+            fns,
+            args: None,
+            merged: vec![],
+            either: vec![],
+            unnamed: None,
+            windows: false,
+            given: Given::none(),
+        }
+    }
+
     pub(super) fn boolean(&self, e: &ast::Expr, place: &str) -> Result<(Expr, Type)> {
         let (x, t) = self.typed(e)?;
         if t != Type::Bool {
@@ -438,14 +460,9 @@ impl<'a> Scope<'a> {
         let mut tables = self.tables.clone();
         tables.push((alias.name.clone(), cols));
         let inner = Scope {
-            tables,
-            fns: self.fns,
-            args: None,
             merged: self.merged.clone(),
-            either: vec![],
             unnamed: Some(own),
-            windows: false,
-            given: Given::none(),
+            ..Scope::new(self.fns, tables)
         };
         let place = |e: &Expr| {
             e.replace(&|x| {
@@ -544,13 +561,7 @@ impl<'a> Scope<'a> {
         };
         let e = match (&x, n) {
             (_, 0) => x,
-            (Expr::Date(s), _) => {
-                let t = add_months(start_of_date(s).expect("checked by the parser"), n);
-                if !in_range(t) {
-                    return Err(Diagnostic::new(l.span, "dates are from year 1 to 9999"));
-                }
-                Expr::Date(date_of(t))
-            }
+            (Expr::Date(s), _) => fixed_date(add_months(start_of_date(s).expect("checked by the parser"), n), l.span)?,
             _ => Expr::AddMonths(Box::new(x), n),
         };
         Ok((e, Some(Type::Date)))
@@ -578,13 +589,7 @@ impl<'a> Scope<'a> {
         };
         let e = match (&x, n) {
             (_, 0) => x,
-            (Expr::Date(s), _) => {
-                let t = start_of_date(s).expect("checked by the parser") + n * DAY;
-                if !in_range(t) {
-                    return Err(Diagnostic::new(l.span.to(r.span), "dates are from year 1 to 9999"));
-                }
-                Expr::Date(date_of(t))
-            }
+            (Expr::Date(s), _) => fixed_date(start_of_date(s).expect("checked by the parser") + n * DAY, l.span.to(r.span))?,
             _ => Expr::AddDays(Box::new(x), n),
         };
         Ok((e, Some(Type::Date)))
@@ -774,14 +779,8 @@ impl<'a> Scope<'a> {
         self.fns.calls.borrow_mut().push((name.span, f.index));
         // Put in the arguments and go through the calculation again. Types are decided again from the arguments
         let inner = Scope {
-            tables: vec![],
-            fns: self.fns,
             args: Some(values),
-            merged: vec![],
-            either: vec![],
-            unnamed: None,
-            windows: false,
-            given: Given::none(),
+            ..Scope::new(self.fns, vec![])
         };
         let (x, t) = inner.typed(&f.body)?;
         check_size(&x, span)?;

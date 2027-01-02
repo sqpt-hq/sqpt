@@ -77,12 +77,9 @@ impl Builder<'_> {
                 continue;
             };
             if self.state[j] == State::Visiting {
-                let from = self.path.iter().position(|p| *p == j).unwrap();
-                let mut names: Vec<_> = self.path[from..].iter().map(|p| self.keys[*p].as_str()).collect();
-                names.push(&self.keys[j]);
                 self.errors.push(Diagnostic::new(
                     n.span,
-                    format!("recursive functions are not supported: {}", names.join(" → ")),
+                    format!("recursive functions are not supported: {}", self.cycle(j)),
                 ));
                 ok = false;
                 continue;
@@ -147,16 +144,7 @@ impl Builder<'_> {
             no_agg(&c.expr, "a function contract")?;
         }
         no_agg(&f.body, "a function")?;
-        let scope = Scope {
-            tables: vec![(String::new(), &params)],
-            fns: &self.fns,
-            args: None,
-            merged: vec![],
-            either: vec![],
-            unnamed: None,
-            windows: false,
-            given: Given::none(),
-        };
+        let scope = Scope::new(&self.fns, vec![(String::new(), &params)]);
         let (body, ty) = scope.typed(&f.body)?;
         check_size(&body, f.body.span)?;
         if !assignable(ty, f.returns) {

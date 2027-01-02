@@ -60,9 +60,7 @@ pub fn create_tables(e: &Emitter) -> String {
 /// Creates the views and tables of the models again
 fn create_models(e: &Emitter) -> String {
     let mut sql = String::new();
-    let models: Vec<_> = (0..e.p.rels.len())
-        .filter(|r| matches!(e.p.rels[*r].kind, RelKind::Model { .. }))
-        .collect();
+    let models: Vec<_> = (0..e.p.rels.len()).filter(|r| e.p.rels[*r].is_model()).collect();
     // PostgreSQL cannot drop a table that a view reads, so drop everything first
     for r in &models {
         let (kind, name) = (if e.p.rels[*r].is_materialized() { "table" } else { "view" }, e.physical(*r));

@@ -140,7 +140,7 @@ impl Duck {
             if !proof.stable(r) {
                 continue;
             }
-            if matches!(rel.kind, RelKind::Model { .. }) {
+            if rel.is_model() {
                 let cols: Vec<_> = rel.cols.iter().map(|c| shown(&e, c)).collect();
                 let mut from = vec![e.physical(r)];
                 // The calculation without views that `sqpt show` uses

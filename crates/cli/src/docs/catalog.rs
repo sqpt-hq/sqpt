@@ -164,7 +164,7 @@ pub struct Catalog {
 }
 
 pub(super) fn is_table(p: &Program, r: RelId) -> bool {
-    matches!(p.rels[r].kind, RelKind::Source { .. } | RelKind::Model { .. })
+    p.rels[r].is_source() || p.rels[r].is_model()
 }
 
 fn grain_names(p: &Program, r: RelId, k: Option<&ClaimKind>) -> Option<Vec<String>> {

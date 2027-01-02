@@ -5,6 +5,7 @@ mod functions;
 mod paths;
 mod scalar;
 mod scope;
+mod select;
 
 use functions::*;
 use paths::*;
@@ -152,21 +153,6 @@ fn item_name(it: &Item) -> &ast::Ident {
     }
 }
 
-/// An output column of a SELECT. If the type is None, the column is only `null`
-struct Output {
-    name: String,
-    ty: Option<Type>,
-    span: Span,
-}
-
-/// The position of the first `select` keyword instead of the whole SELECT
-fn keyword(select: Span) -> Span {
-    Span {
-        end: select.start + "select".len(),
-        ..select
-    }
-}
-
 #[derive(Clone, Copy, PartialEq)]
 enum State {
     New,
@@ -211,6 +197,13 @@ impl Builder<'_> {
         };
     }
 
+    /// The way from an item that is being visited back to itself
+    fn cycle(&self, i: usize) -> String {
+        let from = self.path.iter().position(|p| *p == i).expect("it is being visited");
+        let names = self.path[from..].iter().chain([&i]).map(|p| self.keys[*p].as_str());
+        names.collect::<Vec<_>>().join(" → ")
+    }
+
     /// Finds what a name refers to. Err(None) if that already failed, to avoid another error with the same cause
     fn lookup(&mut self, n: &ast::Ident, ctes: &[RelId]) -> std::result::Result<RelId, Option<Diagnostic>> {
         if let Some(c) = ctes.iter().find(|c| self.program.rels[**c].name == n.name) {
@@ -232,10 +225,7 @@ impl Builder<'_> {
             )));
         }
         if self.state[i] == State::Visiting {
-            let from = self.path.iter().position(|p| *p == i).unwrap();
-            let mut names: Vec<_> = self.path[from..].iter().map(|p| self.keys[*p].as_str()).collect();
-            names.push(&self.keys[i]);
-            return Err(Some(Diagnostic::new(n.span, format!("circular reference: {}", names.join(" → ")))));
+            return Err(Some(Diagnostic::new(n.span, format!("circular reference: {}", self.cycle(i)))));
         }
         self.visit(i);
         match self.state[i] {
@@ -271,16 +261,7 @@ impl Builder<'_> {
         }
         let grain = s.grain.as_ref().map(|g| columns(g, &cols)).transpose()?;
         let mut checks = vec![];
-        let scope = Scope {
-            tables: vec![(s.name.name.clone(), &cols)],
-            fns: &self.fns,
-            args: None,
-            merged: vec![],
-            either: vec![],
-            unnamed: None,
-            windows: false,
-            given: Given::none(),
-        };
+        let scope = Scope::new(&self.fns, vec![(s.name.name.clone(), &cols)]);
         for c in &s.columns {
             if let Some(e) = &c.check {
                 let (x, _) = scope.boolean(e, "check")?;
@@ -441,322 +422,6 @@ impl Builder<'_> {
             docs,
         }))
     }
-
-    fn body(&mut self, owner: &str, b: &ast::Body, ctes: &[RelId]) -> std::result::Result<(Body, Vec<Col>), Option<Diagnostic>> {
-        let mut selects = vec![];
-        for s in &b.selects {
-            selects.push(self.select(s, ctes)?);
-        }
-        // Columns are matched by position. Different names often mean a wrong order
-        let first = &selects[0].1;
-        let op = b.op.name();
-        for (k, (_, cols)) in selects.iter().enumerate().skip(1) {
-            if cols.len() != first.len() {
-                return Err(Some(Diagnostic::new(
-                    keyword(b.selects[k].span),
-                    format!(
-                        "the SELECTs in this {op} have different numbers of columns: SELECT 1 has {}, but SELECT {} has {}",
-                        first.len(),
-                        k + 1,
-                        cols.len()
-                    ),
-                )));
-            }
-            if let Some((c, want)) = cols.iter().zip(first).find(|(c, want)| c.name != want.name) {
-                return Err(Some(
-                    Diagnostic::new(
-                        c.span,
-                        format!(
-                            "the SELECTs in this {op} have different column names: where SELECT 1 has `{}`, SELECT {} has `{}`",
-                            want.name,
-                            k + 1,
-                            c.name
-                        ),
-                    )
-                    .note(format!(
-                        "{op} matches columns by position, not by name. Use the same order, or give them the same name with `as`"
-                    )),
-                ));
-            }
-        }
-        let mut out = vec![];
-        for i in 0..first.len() {
-            let mut ty = None;
-            for (_, cols) in &selects {
-                ty = unify(ty, cols[i].ty).map_err(|()| {
-                    Diagnostic::new(
-                        cols[i].span,
-                        format!(
-                            "column `{}` has different types in this {op}: {} and {} cannot be combined",
-                            cols[i].name,
-                            ty.map_or("", Type::name),
-                            cols[i].ty.map_or("", Type::name)
-                        ),
-                    )
-                })?;
-            }
-            out.push(Col {
-                name: first[i].name.clone(),
-                ty: ty.ok_or_else(|| null_only(first[i].span))?,
-            });
-        }
-        let full = selects.iter().position(|(q, _)| q.has_full_join());
-        if let Some(k) = full.filter(|_| selects.len() > 1) {
-            return Err(Some(
-                Diagnostic::new(
-                    keyword(b.selects[k].span),
-                    format!("a SELECT with a FULL JOIN cannot be used directly in `{op}`"),
-                )
-                .note("give it a name with WITH"),
-            ));
-        }
-        if selects.len() == 1 {
-            let written = Box::new(selects.remove(0).0);
-            if full.is_none() {
-                return Ok((Body::Select(written), out));
-            }
-            let split = full::split(&written, 0, &self.program.query_col_ty(&written));
-            let parts = [split.left, split.rest].map(|query| {
-                self.push(Rel {
-                    name: format!("{owner} (FULL JOIN)"),
-                    span: keyword(b.selects[0].span),
-                    cols: out.clone(),
-                    kind: RelKind::Part { query },
-                    claims: vec![],
-                    docs: Docs::default(),
-                })
-            });
-            return Ok((Body::Full { written, parts }, out));
-        }
-        if matches!(b.op, SetOp::Except | SetOp::Intersect)
-            && let Some(i) = out.iter().position(|c| c.ty == Type::Float)
-        {
-            return Err(Some(
-                Diagnostic::new(
-                    first[i].span,
-                    format!("`{op}` cannot compare floating-point values, such as `{}`", out[i].name),
-                )
-                .note("because of rounding errors, results of division and avg that should be equal can differ"),
-            ));
-        }
-        let mut parts = vec![];
-        for (k, ((query, cols), s)) in selects.into_iter().zip(&b.selects).enumerate() {
-            let cols = cols.into_iter().zip(&out).map(|(c, o)| Col {
-                name: c.name,
-                // A column that is only `null` gets the type of the combined column
-                ty: c.ty.unwrap_or(o.ty),
-            });
-            parts.push(self.push(Rel {
-                name: format!("{owner} (SELECT {})", k + 1),
-                span: keyword(s.span),
-                cols: cols.collect(),
-                kind: RelKind::Part { query },
-                claims: vec![],
-                docs: Docs::default(),
-            }));
-        }
-        Ok((Body::Set { parts, op: b.op }, out))
-    }
-
-    fn select(&mut self, s: &ast::Select, ctes: &[RelId]) -> std::result::Result<(Query, Vec<Output>), Option<Diagnostic>> {
-        let mut refs = vec![(&s.from, None, None, &[][..])];
-        refs.extend(s.joins.iter().map(|j| (&j.table, Some(j.kind), j.on.as_ref(), &j.using[..])));
-        let mut ids = vec![];
-        for (t, ..) in &refs {
-            ids.push(self.lookup(&t.name, ctes)?);
-        }
-        // Each `exists` and `in` becomes a table that only tests the rows, and the rest stays in WHERE
-        let (mut tests, mut rest) = (vec![], vec![]);
-        for e in s.where_.iter().flat_map(conjuncts) {
-            match Test::find(e) {
-                Some(t) => tests.push((self.lookup(&t.query.table.name, ctes)?, t)),
-                None => rest.push(e),
-            }
-        }
-        let mut scope = Scope {
-            tables: vec![],
-            fns: &self.fns,
-            args: None,
-            merged: vec![],
-            either: vec![],
-            unnamed: None,
-            windows: false,
-            given: Given::Later(s.items.iter().filter_map(|i| Some(i.alias.as_ref()?.name.as_str())).collect()),
-        };
-        let mut tables: Vec<Table> = vec![];
-        for ((t, join, on, using), rel) in refs.into_iter().zip(ids) {
-            if scope.tables.iter().any(|(a, _)| *a == t.alias.name) {
-                return Err(Some(Diagnostic::new(
-                    t.alias.span,
-                    format!("table name `{}` is used twice. Give one of them an alias", t.alias.name),
-                )));
-            }
-            if join == Some(JoinKind::Full) && !tables.is_empty() && tables.len() != 1 {
-                return Err(Some(
-                    Diagnostic::new(t.name.span, "a FULL JOIN must be the first join of a SELECT").note("do the joins before it in a WITH"),
-                ));
-            }
-            // The columns of the earlier tables that `using` means
-            let left = using.iter().map(|n| scope.column(None, n)).collect::<Result<Vec<_>>>()?;
-            scope.tables.push((t.alias.name.clone(), &self.program.rels[rel].cols));
-            let mut equal = vec![];
-            for (n, (x, ty)) in using.iter().zip(left) {
-                let (y, other) = scope.column(Some(&t.alias), n)?;
-                let at = ast::Expr {
-                    kind: ExprKind::Null,
-                    span: n.span,
-                };
-                let known = |t: Option<Type>| t.expect("a column has a type");
-                scope::same_kind(&at, known(ty), &at, known(other))?;
-                if join == Some(JoinKind::Full) {
-                    // Either table can have no row
-                    let at = |e: &Expr| e.columns()[0];
-                    scope.either.push((at(&x), at(&y)));
-                }
-                scope.merged.extend(y.columns());
-                equal.push(Expr::Bin(BinOp::Eq, Box::new(x), Box::new(y)));
-            }
-            let equal = all_of(equal);
-            let ast_on = on;
-            let on = match on {
-                None if equal.is_some() => equal,
-                None => None,
-                Some(e) => {
-                    no_agg(e, "ON")?;
-                    Some(scope.boolean(e, "ON")?.0)
-                }
-            };
-            if join == Some(JoinKind::Full) && !on.iter().flat_map(Expr::conjuncts).all(|e| full::sides(e).is_some()) {
-                return Err(Some(
-                    Diagnostic::new(
-                        ast_on.map_or(t.name.span, |e| e.span),
-                        "the ON of a FULL JOIN can only have `=` between a value of each table, joined with `and`",
-                    )
-                    .note("PostgreSQL cannot do other FULL JOINs")
-                    .note("to filter the rows of one table, do it in a WITH first. In ON, the other rows would stay in the result without a match"),
-                ));
-            }
-            tables.push(Table {
-                rel,
-                alias: t.alias.name.clone(),
-                span: t.name.span.to(t.alias.span),
-                join,
-                on,
-                not_in: None,
-            });
-        }
-        let mut where_ = vec![];
-        for e in rest {
-            no_agg(e, "WHERE")?;
-            where_.push(scope.boolean(e, "WHERE")?.0);
-        }
-        for (rel, t) in &tests {
-            tables.push(scope.test(t, *rel, &self.program.rels[*rel].cols, tables.len())?);
-        }
-        let mut items = vec![];
-        let mut cols: Vec<Output> = vec![];
-        scope.windows = true;
-        for it in &s.items {
-            let (e, ty) = match &it.expr.kind {
-                // The type may come from the other SELECTs in a union
-                ExprKind::Null => (Expr::Null, None),
-                _ => scope.typed(&it.expr).map(|(e, t)| (e, Some(t)))?,
-            };
-            let name = match (&it.alias, &it.expr.kind) {
-                (Some(a), _) => a,
-                (None, ExprKind::Column { name, .. }) => name,
-                _ => {
-                    return Err(Some(Diagnostic::new(
-                        it.expr.span,
-                        "a calculated column needs a name. Add `as name`",
-                    )));
-                }
-            };
-            if cols.iter().any(|c| c.name == name.name) {
-                return Err(Some(Diagnostic::new(
-                    name.span,
-                    format!("output column `{}` appears twice", name.name),
-                )));
-            }
-            cols.push(Output {
-                name: name.name.clone(),
-                ty,
-                span: it.expr.span,
-            });
-            items.push(e);
-        }
-        scope.windows = false;
-        let given: Vec<_> = cols
-            .iter()
-            .zip(&items)
-            .filter_map(|(c, e)| Some((c.name.clone(), e.clone(), c.ty?)))
-            .collect();
-        scope.given = Given::Known(&given);
-        let mut group_by = vec![];
-        for e in &s.group_by {
-            no_agg(e, "GROUP BY")?;
-            let k = scope.typed(e)?.0;
-            if k.has_agg() || !k.windows().is_empty() {
-                return Err(Some(Diagnostic::new(
-                    e.span,
-                    "GROUP BY cannot use the result of an aggregate or of a function with `over`",
-                )));
-            }
-            if k.columns().is_empty() {
-                return Err(Some(Diagnostic::new(e.span, "GROUP BY cannot contain a constant")));
-            }
-            group_by.push(k);
-        }
-        let having = s.having.as_ref().map(|e| scope.boolean(e, "HAVING").map(|x| x.0)).transpose()?;
-        let named: Vec<_> = cols.iter().map(|c| c.name.clone()).zip(items.iter().cloned()).collect();
-        let qualify = s.qualify.as_ref().map(|e| scope.qualify(e, &named)).transpose()?;
-        let q = Query {
-            distinct: s.distinct,
-            items,
-            tables,
-            where_: all_of(where_),
-            group_by,
-            having,
-            qualify,
-        };
-        if q.has_full_join()
-            && (q.distinct || q.is_aggregate() || s.items.iter().any(|i| find_window(&i.expr).is_some()) || q.qualify.is_some())
-        {
-            return Err(Some(
-                Diagnostic::new(
-                    s.joins[0].table.name.span,
-                    "a SELECT with a FULL JOIN cannot have GROUP BY, aggregates, DISTINCT, `over` or QUALIFY",
-                )
-                .note("join in a WITH, and do the rest in the next SELECT"),
-            ));
-        }
-        if q.is_aggregate() {
-            let windows = s.items.iter().find_map(|i| find_window(&i.expr));
-            if let Some(span) = windows.or(s.qualify.as_ref().map(|q| q.span)) {
-                return Err(Some(grouped_window(span)));
-            }
-            for (e, a) in q
-                .items
-                .iter()
-                .zip(&s.items)
-                .map(|(e, a)| (e, &a.expr))
-                .chain(q.having.iter().zip(&s.having))
-            {
-                if let Some((t, c)) = ungrouped(e, &q.group_by) {
-                    let name = format!("{}.{}", scope.tables[t].0, scope.tables[t].1[c].name);
-                    let d = Diagnostic::new(a.span, format!("`{name}` is neither in GROUP BY nor aggregated"));
-                    return Err(Some(if q.group_by.is_empty() {
-                        d.note("an aggregate makes one row of all rows. For a total next to each row, write `sum(amount) over ()`")
-                    } else {
-                        d.note(format!(
-                            "add it to GROUP BY, or choose one value of each group, such as `max({name})`"
-                        ))
-                    }));
-                }
-            }
-        }
-        Ok((q, cols))
-    }
 }
 
 fn column(n: &ast::Ident, cols: &[Col]) -> Result<usize> {
@@ -790,15 +455,4 @@ fn columns(names: &[ast::Ident], cols: &[Col]) -> Result<Vec<usize>> {
         v.push(i);
     }
     Ok(v)
-}
-
-/// Finds a column that is neither a GROUP BY key nor aggregated
-fn ungrouped(e: &Expr, keys: &[Expr]) -> Option<(usize, usize)> {
-    if keys.contains(e) || matches!(e, Expr::Agg(..) | Expr::StringAgg(_)) {
-        return None;
-    }
-    if let Expr::Col(t, c) = e {
-        return Some((*t, *c));
-    }
-    e.children().into_iter().find_map(|x| ungrouped(x, keys))
 }

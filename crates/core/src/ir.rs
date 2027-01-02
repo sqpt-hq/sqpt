@@ -214,7 +214,10 @@ impl Rel {
     }
     /// Whether sqpt creates it in the database
     pub fn is_created(&self) -> bool {
-        matches!(self.kind, RelKind::Model { .. }) || self.csv().is_some()
+        self.is_model() || self.csv().is_some()
+    }
+    pub fn is_model(&self) -> bool {
+        matches!(self.kind, RelKind::Model { .. })
     }
     pub fn is_source(&self) -> bool {
         matches!(self.kind, RelKind::Source { .. })
