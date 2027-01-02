@@ -4,7 +4,8 @@ use crate::render;
 use sqpt_core::dialect::{self, Dialect};
 use sqpt_core::ir::*;
 use sqpt_core::prove::{
-    BadCast, BadNotIn, Explanation, Fix, Outcome, Proof, Unit as RowUnit, explain, grain_candidates, missing_contracts, prove_for,
+    self, BadCast, BadNotIn, Deps, Explanation, Fix, Outcome, Proof, Unit as RowUnit, Verdict, explain, grain_candidates,
+    missing_contracts, prove_for,
 };
 use sqpt_core::search::{Counterexample, counterexample};
 use sqpt_syntax::{Diagnostic, SourceFile, Span};
@@ -33,11 +34,11 @@ impl Counts {
     }
 
     fn add(&mut self, o: &Outcome) {
-        *match o {
-            Outcome::Proven(tests) if tests.is_empty() => &mut self.proven,
-            Outcome::Proven(_) => &mut self.conditional,
-            Outcome::Tested => &mut self.tested,
-            Outcome::Unproven(_) => &mut self.unproven,
+        *match o.verdict() {
+            Verdict::Proven => &mut self.proven,
+            Verdict::Conditional => &mut self.conditional,
+            Verdict::Tested => &mut self.tested,
+            Verdict::Unproven => &mut self.unproven,
         } += 1;
     }
 
@@ -328,7 +329,19 @@ pub fn storage(p: &Program, r: RelId) -> &'static str {
     }
 }
 
-pub fn missing_grain(p: &Program, r: RelId, candidates: &[Vec<usize>]) -> Diagnostic {
+/// What makes the proofs useless, in the order of the steps: a missing grain, and then SQL that the dialect does not support.
+/// The CLI and the editor both stop here if there is any. Without a dialect, only the first step
+pub fn errors(p: &Program, target: Option<(&dyn Dialect, Option<&str>)>) -> Vec<Diagnostic> {
+    let missing = prove::prove(p).missing_grain;
+    if !missing.is_empty() {
+        return missing.iter().map(|(r, candidates)| missing_grain(p, *r, candidates)).collect();
+    }
+    let mut unsupported = target.map_or(vec![], |(d, schema)| dialect::check(p, d, schema));
+    unsupported.sort_by_key(|d| (d.span.file, d.span.start));
+    unsupported
+}
+
+fn missing_grain(p: &Program, r: RelId, candidates: &[Vec<usize>]) -> Diagnostic {
     let rel = &p.rels[r];
     Diagnostic::new(
         rel.span,
@@ -357,8 +370,10 @@ pub fn full_name(p: &Program, r: RelId) -> String {
     owner.map_or(String::new(), |m| format!("{}.", m.name)) + &p.rels[r].name
 }
 
-fn is_unproven(o: &Outcome) -> bool {
-    matches!(o, Outcome::Unproven(_))
+/// The `tested` contracts that a proof relies on: the name of the table, and the contract
+pub fn tests<'a>(p: &'a Program, deps: &'a Deps) -> impl Iterator<Item = (String, String)> + 'a {
+    deps.iter()
+        .map(|(r, n)| (full_name(p, *r), p.claim_text(*r, &p.rels[*r].claims[*n])))
 }
 
 /// Explains a contract that cannot be proven only on dialects that round products
@@ -385,9 +400,9 @@ pub fn compare(p: &Program, dialects: &[&'static dyn Dialect], schema: Option<&s
             .flat_map(|u| u.program.rels.iter().enumerate().map(move |(r, rel)| (u.program, r, rel, u)))
         {
             for ((c, here), base) in rel.claims.iter().zip(&u.proof.outcomes[r]).zip(&u.exact.outcomes[r]) {
-                unproven |= is_unproven(here);
+                unproven |= here.is_unproven();
                 if let Outcome::Unproven(why) = here
-                    && !is_unproven(base)
+                    && !base.is_unproven()
                 {
                     only_here += 1;
                     let mut diagnostic = Diagnostic::new(
@@ -471,7 +486,7 @@ pub fn suggest_for_all(units: &mut [Unit], dialects: &[&'static dyn Dialect]) {
 /// Shows the list of contracts and the problems. If `list` is false, leaves out the list and the notes unless something is unproven
 pub fn print(units: &[Unit], d: &dyn Dialect, files: &[SourceFile], list: bool) -> Summary {
     let mut s = Summary::default();
-    let list = list || units.iter().any(|u| u.proof.outcomes.iter().flatten().any(is_unproven));
+    let list = list || units.iter().any(|u| u.proof.outcomes.iter().flatten().any(Outcome::is_unproven));
     for u in units {
         s.casts += casts(u.program, &u.proof).count();
         s.not_in += not_in(u.program, &u.proof).count();
@@ -507,34 +522,23 @@ fn print_claims(p: &Program, proof: &Proof, s: &mut Summary, list: bool) {
     macro_rules! say {
         ($($t:tt)*) => { if list { println!($($t)*) } };
     }
-    let name = |r: RelId| full_name(p, r);
     for (r, rel) in p.rels.iter().enumerate() {
         if rel.is_source() || rel.is_part() {
             continue;
         }
-        say!("{} {}{}", kind_name(p, r), name(r), storage(p, r));
+        say!("{} {}{}", kind_name(p, r), full_name(p, r), storage(p, r));
         for (c, o) in rel.claims.iter().zip(&proof.outcomes[r]) {
-            let text = p.claim_text(r, c);
             s.contracts.add(o);
-            match o {
-                Outcome::Proven(d) if d.is_empty() => {
-                    say!("  {GOOD} proven       {text}");
-                }
-                Outcome::Proven(deps) => {
-                    say!("  {OPEN} conditional  {text}");
-                    for (t, m) in deps {
-                        say!(
-                            "                 holds only if this test passes: {}: {}",
-                            name(*t),
-                            p.claim_text(*t, &p.rels[*t].claims[*m])
-                        );
-                    }
-                }
-                Outcome::Tested => {
-                    say!("  {OPEN} tested       {text}");
-                }
-                Outcome::Unproven(_) => {
-                    say!("  {BAD} unproven     {text}");
+            let verdict = o.verdict();
+            let mark = match verdict {
+                Verdict::Proven => GOOD,
+                Verdict::Conditional | Verdict::Tested => OPEN,
+                Verdict::Unproven => BAD,
+            };
+            say!("  {mark} {:<12} {}", verdict.name(), p.claim_text(r, c));
+            if let Outcome::Proven(deps) = o {
+                for (table, test) in tests(p, deps) {
+                    say!("{:17}holds only if this test passes: {table}: {test}", "");
                 }
             }
         }
@@ -573,7 +577,7 @@ pub fn findings(p: &Program, proof: &Proof, exact: &Proof, d: &dyn Dialect) -> V
         for (n, o) in proof.outcomes[r].iter().enumerate() {
             let Outcome::Unproven(why) = o else { continue };
             let mut why: Vec<String> = why.iter().map(|w| format!("reason: {w}")).collect();
-            if !is_unproven(&exact.outcomes[r][n]) {
+            if !exact.outcomes[r][n].is_unproven() {
                 why.push(rounding_note(d));
             }
             out.push(failure(p, proof, r, n, why, d.product_scale()));
@@ -636,13 +640,8 @@ fn needs_no_test(p: &Program, r: RelId, n: usize, o: &Outcome) -> Finding {
     let proven = Claim { tested: None, ..c.clone() };
     d.notes.push(format!("write `{}` instead", p.claim_text(r, &proven)));
     if let Outcome::Proven(deps) = o {
-        d.notes.extend(deps.iter().map(|(t, m)| {
-            format!(
-                "the proof relies on {}: {}",
-                full_name(p, *t),
-                p.claim_text(*t, &p.rels[*t].claims[*m])
-            )
-        }));
+        d.notes
+            .extend(tests(p, deps).map(|(table, test)| format!("the proof relies on {table}: {test}")));
     }
     Finding::new("note", d)
 }
@@ -749,7 +748,7 @@ fn failure(p: &Program, proof: &Proof, r: RelId, n: usize, mut notes: Vec<String
             .upstream(r)
             .into_iter()
             .filter(|u| *u != r)
-            .any(|u| proof.outcomes[u].iter().any(|o| matches!(o, Outcome::Unproven(_))));
+            .any(|u| proof.outcomes[u].iter().any(Outcome::is_unproven));
         let missing = missing_contracts(p, proof, r, n, product_scale);
         if let Some(missing) = &missing {
             notes.push(add_contracts(p, missing));

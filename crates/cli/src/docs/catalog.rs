@@ -8,7 +8,7 @@ use super::lineage::*;
 use crate::report::{self, Counts};
 use sqpt_core::emit::Emitter;
 use sqpt_core::ir::*;
-use sqpt_core::prove::Proof;
+use sqpt_core::prove::{Proof, Verdict};
 use sqpt_core::sql_name;
 use sqpt_syntax::{SourceFile, Span};
 use std::collections::{BTreeMap, BTreeSet};
@@ -32,9 +32,9 @@ pub enum Status {
 impl Status {
     pub fn name(&self) -> &'static str {
         match self {
-            Status::Proven => "proven",
-            Status::Conditional(_) => "conditional",
-            Status::Tested(_) => "tested",
+            Status::Proven => Verdict::Proven.name(),
+            Status::Conditional(_) => Verdict::Conditional.name(),
+            Status::Tested(_) => Verdict::Tested.name(),
             Status::Declared => "declared",
         }
     }
