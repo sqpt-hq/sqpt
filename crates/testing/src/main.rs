@@ -78,6 +78,12 @@ fn violations(p: &Program, db: &Db, proven: &[(RelId, usize, &Outcome)]) -> Vec<
         .collect()
 }
 
+/// The proven contracts, and the `tested` ones that could be proven instead
+fn proven_or_provable(proof: &Proof) -> Vec<(RelId, usize, &Outcome)> {
+    let provable = proof.provable.iter().map(|(r, n, o)| (*r, *n, o));
+    proven(&proof.outcomes).into_iter().chain(provable).collect()
+}
+
 fn proven(outcomes: &[Vec<Outcome>]) -> Vec<(RelId, usize, &Outcome)> {
     let all = outcomes
         .iter()
@@ -304,6 +310,19 @@ fn check_missing(p: &Program, proof: &Proof, rng: &mut Rng) -> Result<u64, Strin
     Ok(found)
 }
 
+/// Writes the `tested` contracts that could be proven as normal contracts, one at a time, and checks that the whole proof agrees
+fn check_provable(p: &Program, proof: &Proof) -> Result<u64, String> {
+    for (r, n, o) in &proof.provable {
+        let mut with = p.clone();
+        with.rels[*r].claims[*n].tested = None;
+        if prove(&with).outcomes[*r][*n] != *o {
+            let text = p.claim_text(*r, &p.rels[*r].claims[*n]);
+            return Err(format!("the contract is not proven without `tested`: {}: {text}", p.rels[*r].name));
+        }
+    }
+    Ok(proof.provable.len() as u64)
+}
+
 /// Checks the proven contracts of functions on various arguments. Returns the number of proven contracts
 fn check_functions(p: &Program, rng: &mut Rng) -> Result<u64, String> {
     let mut n = 0;
@@ -418,6 +437,7 @@ fn random(count: u64, seed: u64) -> bool {
     // case expressions reported complete, those warned about, and how many of those really had a gap
     let (complete, warned, leaked) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
     let (fixes, missing, functions) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
+    let provable = AtomicU64::new(0);
     // Row numbers reported without ties, those warned about, and tables calculated again in another row order
     let (unique, tied, repeated) = (AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0));
     let (safe_casts, bad_casts) = (AtomicU64::new(0), AtomicU64::new(0));
@@ -464,7 +484,13 @@ fn random(count: u64, seed: u64) -> bool {
                 }
                 Err(e) => failures.lock().unwrap().push(format!("[wrong suggested contract]\n{e}\n{text}")),
             }
-            let proven = proven(&proof.outcomes);
+            match check_provable(&p, proof) {
+                Ok(n) => {
+                    provable.fetch_add(n, Relaxed);
+                }
+                Err(e) => failures.lock().unwrap().push(format!("[wrong suggestion to prove]\n{e}\n{text}")),
+            }
+            let proven = proven_or_provable(proof);
             for (r, n, o) in &proven {
                 let k = match p.rels[*r].claims[*n].kind {
                     ClaimKind::Grain(_) => 0,
@@ -584,7 +610,7 @@ fn random(count: u64, seed: u64) -> bool {
             }
             // The proof for a dialect that rounds products. No rounding mode may violate it
             let proof = prove_for(&p, Some(ROUND_SCALE));
-            let proven = self::proven(&proof.outcomes);
+            let proven = proven_or_provable(&proof);
             for i in 0..DATASETS / 2 {
                 let mode = MODES[i % MODES.len()];
                 let Some(db) = dataset(&p, &pool, &mut rng, Some((ROUND_SCALE, mode))) else {
@@ -631,6 +657,7 @@ fn random(count: u64, seed: u64) -> bool {
     println!("proven function contracts: {}", functions.into_inner());
     println!("suggested fixes applied and checked: {}", fixes.into_inner());
     println!("suggested contracts added and checked: {}", missing.into_inner());
+    println!("`tested` contracts that could be proven: {}", provable.into_inner());
     println!("data sets run with rounded products: {}", rounded.into_inner());
     println!(
         "tables and contracts compared with DuckDB: {}, data sets with a runtime overflow: {}",

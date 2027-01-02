@@ -14,7 +14,7 @@ sqpt check examples/ok   # files or directories. In a project, just `sqpt check`
 |---|---|
 | `✓ proven` | Holds for any data that matches the `source` declarations |
 | `• conditional` | Proven, but the proof uses a `tested` contract. It holds if that test passes |
-| `• tested` | Written with [`tested`](syntax.md#tested). `sqpt run` checks it on the real data, and `check` does not |
+| `• tested` | Written with [`tested`](syntax.md#tested). `sqpt run` checks it on the real data, and `check` does not. A note says if it could be proven instead |
 | `✗ unproven` | Not accepted. Below the list, sqpt shows the reason, a suggested fix if it knows one, and example data that breaks the contract if it finds any |
 
 An unproven contract can still be correct. The message says `violated` if sqpt found example data that breaks it, and `unproven` if it did not.
@@ -27,6 +27,7 @@ models with a contract other than `grain`: 2 of 2
 ```
 
 - The more contracts are proven, the less depends on tests on the real data. The share is rounded down, so 100% means that all of them are proven
+- 100% is not the goal. Some contracts cannot be proven, for example because they depend on a rule of another system. What matters is that you can see them: each `tested` contract is listed with its reason
 - The share says nothing about contracts that are missing. Every model needs a `grain`, so a project can reach 100% without any contract about its calculations. That is why the second line is there
 
 [`sqpt docs`](documentation.md) shows the same numbers for the project, and the share for each model.

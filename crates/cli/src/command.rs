@@ -354,7 +354,9 @@ fn prove_and_execute(args: &args::Input, command: &dyn Command) -> Result<String
 /// `check --dialect all`: shows the result with exact arithmetic first, and then what changes between the dialects
 fn compare(args: &args::Input, p: &Program, target: &Target, files: &[SourceFile]) -> Result<String, Stop> {
     let exact = dialect::ALL[0];
-    let summary = report::print(&report::units(p, exact), exact, files, true);
+    let mut units = report::units(p, exact);
+    report::suggest_for_all(&mut units, &target.dialects);
+    let summary = report::print(&units, exact, files, true);
     let (not_everywhere, errors) = report::compare(p, &target.dialects, target.schema, files);
     if errors {
         return Err(Stop {

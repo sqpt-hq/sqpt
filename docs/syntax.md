@@ -533,6 +533,7 @@ where discount is not null;
 - The condition can be any condition on the columns of one row, including comparisons between columns. It can also be one of the forms for whole tables, such as totals
 - It holds only for the data at the time of the check, while a proven contract holds for any data that matches the `source` declarations
 - A contract that is proven using a `tested` contract is shown as `conditional`
+- If sqpt can prove the contract after all, `sqpt check` and the editor say so and show what to write instead. This is only a note, and does not change the exit code
 - `--strict` makes sqpt fail if there is any `tested` contract
 
 ## Contracts in `with`

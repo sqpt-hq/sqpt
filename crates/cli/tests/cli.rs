@@ -1442,3 +1442,66 @@ fn ties_in_qualify_are_a_warning() {
     assert_eq!(code, 0, "{out}");
     assert!(out.contains("the order of QUALIFY in `m` can have ties"), "{out}");
 }
+
+/// A `tested` contract that could be proven gets a note, which changes nothing else
+#[test]
+fn tested_contracts_that_need_no_test() {
+    let d = Dir::new("needs_no_test");
+    let source = "source o from raw.o (id int not null, a int not null check (a > 0), b int not null, t text not null) grain id;\n";
+    let check = |model: &str, args: &[&str]| {
+        d.write("a.sqpt", &format!("{source}{model}"));
+        d.run(args)
+    };
+    let (code, out) = check(
+        "model m grain id tested a > 0 because 'x' tested b > 0 because 'y' tested a = 1 implies a > 0 because 'z' as select id, a, b from o;",
+        &["check", "--dialect", "all"],
+    );
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("note: contract `tested a > 0 because 'x'` can be proven, so it needs no test"),
+        "{out}"
+    );
+    assert!(
+        out.contains("= write `ensures a > 0` instead") && out.contains("= write `ensures a = 1 implies a > 0` instead"),
+        "{out}"
+    );
+    assert!(!out.contains("write `ensures b") && !out.contains("warning"), "{out}");
+    assert!(out.contains("1 proven (25%), 0 conditional, 3 tested"), "{out}");
+    // Only commands that list the contracts show it
+    assert!(!d.run(&["docs"]).1.contains("needs no test"));
+
+    // What it suggests works, also for a grain and for a proof that relies on another test
+    let (_, out) = check("model m grain id tested because 'x' as select id from o;", &["check"]);
+    assert!(out.contains("= write `grain id` instead"), "{out}");
+    let two = |last: &str| {
+        format!(
+            "model m grain id tested b > 0 because 'y' as select id, b from o; model n grain id {last} as select id, b + 1 as c from m;"
+        )
+    };
+    let (_, out) = check(&two("tested c > 1 because 'x'"), &["check"]);
+    assert!(
+        out.contains("= write `ensures c > 1` instead\n  = the proof relies on m: tested b > 0 because 'y'"),
+        "{out}"
+    );
+    let (code, out) = check(&two("ensures c > 1"), &["check"]);
+    assert!(
+        code == 0 && out.contains("• conditional  ensures c > 1") && !out.contains("needs no test"),
+        "{out}"
+    );
+
+    // With several dialects, it must be true on all of them. Some round this product to 0
+    let source = "source p from raw.p (id int not null, x decimal not null check (x >= 0.0000001)) grain id;";
+    let product = |claim: &str| format!("{source} model q grain id tested {claim} because 'x' as select id, x * x as y from p;");
+    assert!(check(&product("y > 0"), &["check"]).1.contains("needs no test"));
+    assert!(
+        !check(&product("y > 0"), &["check", "--dialect", "snowflake"])
+            .1
+            .contains("needs no test")
+    );
+    assert!(!check(&product("y > 0"), &["check", "--dialect", "all"]).1.contains("needs no test"));
+    assert!(
+        check(&product("y >= 0"), &["check", "--dialect", "all"])
+            .1
+            .contains("needs no test")
+    );
+}
