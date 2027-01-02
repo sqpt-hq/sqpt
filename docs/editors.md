@@ -8,7 +8,7 @@
 
 ## VS Code
 
-The extension works with `.sqpl` and `.sqpt` files. VS Code shows their language as SQPL.
+The extension works with `.sqpl` and `.sqpt` files. VS Code shows their language as SQPL, and gives them the icon of sqpt unless your icon theme has its own.
 
 The extension is not in the Marketplace. Install the `sqpt` command first. Then download `sqpt.vsix` from the same [release](https://github.com/sqpt-hq/sqpt/releases), and install it:
 
