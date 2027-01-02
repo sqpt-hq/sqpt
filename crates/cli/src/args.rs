@@ -38,6 +38,7 @@ struct Extra {
     combine: bool,
     out: Option<OsString>,
     title: Option<String>,
+    open: bool,
     database: Option<OsString>,
 }
 
@@ -87,6 +88,7 @@ fn command(name: &str, mut args: impl Iterator<Item = OsString>) -> Result<Reque
         match option {
             "--strict" => strict = true,
             "--verify" => extra.verify = true,
+            "--open" => extra.open = true,
             "--combine-checks" => extra.combine = true,
             "--dialect" => dialects = find_dialects(name, &text().unwrap_or_default())?,
             "--schema" => {
@@ -129,6 +131,7 @@ fn command(name: &str, mut args: impl Iterator<Item = OsString>) -> Result<Reque
                 .title
                 .or_else(|| directory_name(project.as_deref()?))
                 .unwrap_or("Tables".into()),
+            open: extra.open,
         }),
         "run" => Box::new(Run {
             database,

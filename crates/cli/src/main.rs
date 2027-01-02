@@ -9,6 +9,7 @@ macro_rules! eprintln {
 }
 
 mod args;
+mod browser;
 mod command;
 mod docs;
 mod duckdb;

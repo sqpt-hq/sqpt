@@ -60,7 +60,7 @@ Needs the `duckdb` or `psql` command.",
 ];
 
 /// Each option with the commands that accept it. `args` uses it too, so that the help is always complete
-const OPTIONS: [(&str, &[&str], &str); 10] = [
+const OPTIONS: [(&str, &[&str], &str); 11] = [
     (
         "--database DB",
         &["run", "show"],
@@ -100,6 +100,7 @@ so that the table is read fewer times",
         &["docs"],
         "Title of the website (default: the name of the project directory)",
     ),
+    ("--open", &["docs"], "Open the website in the web browser"),
     (
         "--help, -h",
         &["init", "check", "build", "docs", "run", "show", "lsp"],

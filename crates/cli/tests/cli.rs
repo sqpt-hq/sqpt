@@ -1381,6 +1381,7 @@ fn help_and_version() {
                 "--combine-checks",
                 "--out",
                 "--title",
+                "--open",
             ] {
                 let accepted = !run(&[c, o, "x"]).2.contains("has no option");
                 assert_eq!(out.contains(&format!("\n  {o}")), accepted, "{c} {o}");

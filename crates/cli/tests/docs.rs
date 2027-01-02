@@ -505,3 +505,57 @@ fn share_of_proven_contracts() {
     assert!(site["index.html"].contains("<td class=\"number\">no contracts</td>"));
     assert!(!site["index.html"].contains("other than"));
 }
+
+/// Uses a script in place of the command that opens the browser
+#[cfg(unix)]
+#[test]
+fn opens_the_website() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = Dir::new("open");
+    d.write(
+        "a.sqpt",
+        "source s from t (id int not null) grain id; model m grain id as select id from s;",
+    );
+    let opener = d.0.join("bin").join(if cfg!(target_os = "macos") { "open" } else { "xdg-open" });
+    let script = |text: &str| {
+        common::write(&opener, &format!("#!/bin/sh\n{text}\n"));
+        fs::set_permissions(&opener, fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let docs = |args: &[&str]| {
+        common::result(
+            Command::new(env!("CARGO_BIN_EXE_sqpt"))
+                .arg("docs")
+                .args(args)
+                .current_dir(&d.0)
+                .env("PATH", d.0.join("bin"))
+                .output()
+                .unwrap(),
+        )
+    };
+    let opened = d.0.join("opened.txt");
+    script("echo \"$#:$1\" > opened.txt");
+    assert_eq!(docs(&[]).0, 0);
+    assert!(!opened.exists());
+    let (code, out) = docs(&["--open", "--out", "my site & more"]);
+    assert!(code == 0 && !out.contains("cannot open"), "{out}");
+    let index = d.0.join("my site & more/index.html");
+    assert_eq!(fs::read_to_string(&opened).unwrap(), format!("1:{}\n", index.display()));
+
+    // The website is there, so a missing browser is not an error
+    script("exit 3");
+    let (code, out) = docs(&["--open"]);
+    assert!(code == 0 && out.contains("note: cannot open the web browser"), "{out}");
+    fs::remove_file(&opener).unwrap();
+    let (code, out) = docs(&["--open"]);
+    assert!(code == 0 && out.contains("there is no `"), "{out}");
+
+    // Nothing is opened if nothing was written
+    fs::remove_file(&opened).unwrap();
+    script("echo > opened.txt");
+    d.write(
+        "a.sqpt",
+        "source s from t (id int) grain unknown; model m grain id as select id from s;",
+    );
+    assert_eq!(docs(&["--open"]).0, 1);
+    assert!(!opened.exists());
+}
