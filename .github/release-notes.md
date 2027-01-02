@@ -1,9 +1,9 @@
 sqpt is an alpha version. Try it on a copy of your data, not in production.
 
-**New since 0.1.0-alpha.6**
+**New since 0.1.0-alpha.7**
 
-- A small table that people edit by hand can be a CSV file next to the SQL, as in `source foods from 'foods.csv' (...)`. `sqpt check` compares it with the declaration and shows the line of each problem, and `sqpt run` turns it into a table. [How to use it](https://github.com/sqpt-hq/sqpt/blob/main/docs/syntax.md#a-source-in-a-csv-file)
-- The VS Code extension checks again when a CSV file changes
+- `sqpt check` shows the share of proven contracts, and how many models have a contract other than `grain`. `sqpt docs` shows it for each model and function too, and `catalog.json` has the counts. [What the numbers mean](https://github.com/sqpt-hq/sqpt/blob/main/docs/running.md#prove-the-contracts)
+- If a `tested` contract can be proven, `sqpt check` and the editor say so and show what to write instead
 
 **What works**
 
