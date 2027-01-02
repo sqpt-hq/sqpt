@@ -17,7 +17,7 @@ sqpt is an alpha version. Try it on a copy of your data, not in production.
 **What to know first**
 
 - The syntax and the commands may still change between versions
-- For BigQuery and Snowflake, sqpt only writes SQL files. They have not been run on a real database yet
+- For BigQuery and Snowflake, sqpt only writes SQL files. Those for Snowflake have not been run on a real database yet
 - The files are not signed, so macOS and Windows may block them when they are downloaded with a browser
 - Some common SQL is not supported. [The list](https://github.com/sqpt-hq/sqpt/blob/main/docs/syntax.md#sql-that-is-not-supported) says what to write instead
 

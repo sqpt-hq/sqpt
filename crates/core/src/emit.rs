@@ -21,6 +21,8 @@ struct Printer<'a> {
     col: &'a dyn Fn(usize, usize) -> String,
     ty: &'a dyn Fn(usize, usize) -> Type,
     digits: &'a dyn Fn(usize, usize) -> Digits,
+    /// The name of an expression that was already calculated
+    named: &'a dyn Fn(&Expr) -> Option<String>,
     /// Whether to write expressions as in a `.sqpt` file, for messages
     language: bool,
 }
@@ -37,6 +39,19 @@ fn nullif<'e>(whens: &'e [(Expr, Expr)], els: Option<&Expr>) -> Option<(&'e Expr
 fn is_test(e: &Expr) -> bool {
     let e = if let Expr::Not(x) = e { x } else { e };
     matches!(e, Expr::Func(Func::Like(_), _)) || sides_of_same(e).is_some()
+}
+
+/// Whether a calculated key of `group by` is used in `having` or inside another expression, such as `f(a) + 1` with `group by f(a)`
+fn uses_keys(q: &Query) -> bool {
+    let key = |e: &Expr| !matches!(e, Expr::Col(..)) && q.group_by.contains(e);
+    fn inside(e: &Expr, key: &dyn Fn(&Expr) -> bool) -> bool {
+        e.children().into_iter().any(|c| key(c) || inside(c, key))
+    }
+    let in_items = q.items.iter().any(|e| !key(e) && inside(e, &key));
+    let Some(h) = &q.having else { return in_items };
+    // With any `having`, BigQuery does not find a key that is in two columns
+    let twice = q.items.iter().enumerate().any(|(i, e)| key(e) && q.items[..i].contains(e));
+    in_items || twice || key(h) || inside(h, &key)
 }
 
 /// Converts one of several values that are combined, if decimal places could be lost
@@ -103,6 +118,15 @@ impl Printer<'_> {
         }
     }
 
+    /// The argument of an aggregate function
+    fn aggregated(&self, f: AggFunc, x: &Expr) -> String {
+        let sql = self.expr(x);
+        match self.d.wide_average() {
+            Some(t) if f == AggFunc::Avg && x.ty(&self.ty) == Some(Type::Decimal) => format!("cast({sql} as {t})"),
+            _ => sql,
+        }
+    }
+
     /// Converts the result of `avg` to floating point
     fn average(&self, sql: String) -> String {
         match self.d.float_type() {
@@ -111,11 +135,17 @@ impl Printer<'_> {
         }
     }
 
-    fn order(&self, l: &[Order]) -> String {
+    /// `aggregate` is whether the order belongs to an aggregate function, such as `sum(x) over (order by y)`
+    fn order(&self, l: &[Order], aggregate: bool) -> String {
         // The position of NULLs differs between dialects, so always write it
         let key = |o: &Order| {
             let (desc, nulls) = (if o.desc { " desc" } else { "" }, if o.nulls_first { "first" } else { "last" });
-            format!("{}{desc} nulls {nulls}", self.expr(&o.expr))
+            let x = self.expr(&o.expr);
+            // NULLs are the smallest values there
+            if aggregate && !self.d.places_nulls_in_aggregates() && o.nulls_first == o.desc {
+                return format!("{} is null{desc}, {x}{desc}", self.sub(&o.expr));
+            }
+            format!("{x}{desc} nulls {nulls}")
         };
         l.iter().map(key).collect::<Vec<_>>().join(", ")
     }
@@ -126,7 +156,7 @@ impl Printer<'_> {
             let desc = if s.order[0].desc { " desc" } else { "" };
             return self.d.string_agg(&format!("distinct {x}"), &separator, &format!("{x}{desc}"));
         }
-        self.d.string_agg(&x, &separator, &self.order(&s.order))
+        self.d.string_agg(&x, &separator, &self.order(&s.order, true))
     }
 
     fn window(&self, w: &Window) -> String {
@@ -135,7 +165,7 @@ impl Printer<'_> {
             WindowFunc::Rank { dense: false } => "rank()".into(),
             WindowFunc::Rank { dense: true } => "dense_rank()".into(),
             WindowFunc::Agg(_, None) => "count(*)".into(),
-            WindowFunc::Agg(f, Some(x)) => format!("{}({})", self.aggregate(*f, x), self.expr(x)),
+            WindowFunc::Agg(f, Some(x)) => format!("{}({})", self.aggregate(*f, x), self.aggregated(*f, x)),
             WindowFunc::Shift { x, by, default } => {
                 let name = if *by < 0 { "lag" } else { "lead" };
                 let rest = match default {
@@ -151,7 +181,10 @@ impl Printer<'_> {
             over.push(format!("partition by {}", self.list(&w.partition)));
         }
         if !w.order.is_empty() {
-            over.push(format!("order by {}", self.order(&w.order)));
+            over.push(format!(
+                "order by {}",
+                self.order(&w.order, matches!(w.func, WindowFunc::Agg(..)) && w.frame.is_none())
+            ));
         }
         if let Some(Frame { from, to }) = w.frame {
             let bound = |n: Option<i64>, unlimited: &str| match n {
@@ -190,6 +223,9 @@ impl Printer<'_> {
 
     /// Adds parentheses if necessary
     fn sub(&self, x: &Expr) -> String {
+        if let Some(name) = (self.named)(x) {
+            return name;
+        }
         let bare = match x {
             Expr::Num { value, .. } => !value.is_negative(),
             Expr::Bin(BinOp::Div, ..) | Expr::Neg(_) | Expr::Not(_) | Expr::Bin(..) => false,
@@ -207,6 +243,9 @@ impl Printer<'_> {
     }
 
     fn expr(&self, e: &Expr) -> String {
+        if let Some(name) = (self.named)(e) {
+            return name;
+        }
         let not = |n: bool| if n { "not " } else { "" };
         match e {
             Expr::Col(t, c) => (self.col)(*t, *c),
@@ -309,7 +348,7 @@ impl Printer<'_> {
                 } else {
                     ""
                 };
-                let s = format!("{name}({distinct}{})", self.expr(a));
+                let s = format!("{name}({distinct}{})", self.aggregated(*f, a));
                 if *f == AggFunc::Avg { self.average(s) } else { s }
             }
         }
@@ -331,6 +370,10 @@ impl Emitter<'_> {
     }
 
     fn query_expr(&self, q: &Query, e: &Expr) -> String {
+        self.query_expr_with(q, e, &|_| None)
+    }
+
+    fn query_expr_with(&self, q: &Query, e: &Expr, named: &dyn Fn(&Expr) -> Option<String>) -> String {
         let col = |t: usize, c: usize| {
             format!(
                 "{}.{}",
@@ -343,6 +386,7 @@ impl Emitter<'_> {
             col: &col,
             ty: &self.p.query_col_ty(q),
             digits: &|t, c| self.p.digits[q.tables[t].rel][c],
+            named,
             language: false,
         }
         .expr(e)
@@ -356,6 +400,7 @@ impl Emitter<'_> {
             col: &|_, c| self.ident(&cols[c].name),
             ty: &|_, c| cols[c].ty,
             digits: &|_, c| self.p.digits[r][c],
+            named: &|_| None,
             language: false,
         }
         .expr(e)
@@ -394,6 +439,17 @@ impl Emitter<'_> {
 
     /// `places` has the decimal places that the values of each column must be converted to, if any
     fn query_sql(&self, q: &Query, cols: &[Col], places: &[Option<u32>]) -> String {
+        // Calculate the keys of `group by` first if the dialect cannot find them inside other expressions
+        let first = !self.d.finds_keys_in_expressions() && uses_keys(q);
+        let mut keys = "group_keys".to_string();
+        while q.tables.iter().any(|t| t.alias.eq_ignore_ascii_case(&keys)) {
+            keys += "_";
+        }
+        let named = |e: &Expr| {
+            let n = q.group_by.iter().position(|k| first && k == e && !matches!(k, Expr::Col(..)))?;
+            Some(format!("{keys}.key_{}", n + 1))
+        };
+        let grouped = |e: &Expr| self.query_expr_with(q, e, &named);
         let items: Vec<_> = q
             .items
             .iter()
@@ -403,7 +459,7 @@ impl Emitter<'_> {
                 let value = if *e == Expr::Null {
                     self.d.null(c.ty)
                 } else {
-                    converted(self.d, e, self.query_expr(q, e), *places)
+                    converted(self.d, e, grouped(e), *places)
                 };
                 format!("  {value} as {}", self.ident(&c.name))
             })
@@ -415,7 +471,7 @@ impl Emitter<'_> {
             while cols.iter().any(|c| c.name == name) {
                 name += "_";
             }
-            (self.query_expr(q, number), self.ident(&name))
+            (grouped(number), self.ident(&name))
         });
         let mut s = match &numbered {
             Some((number, name)) => format!("select\n{},\n  {number} as {name}", items.join(",\n")),
@@ -435,6 +491,13 @@ impl Emitter<'_> {
                 s += &format!(" on {}", self.query_expr(q, on));
             }
         }
+        if first {
+            let keys_sql = q.group_by.iter().enumerate().filter(|(_, k)| !matches!(k, Expr::Col(..)));
+            let keys_sql: Vec<_> = keys_sql
+                .map(|(n, k)| format!("{} as key_{}", self.query_expr(q, k), n + 1))
+                .collect();
+            s += &format!("\ncross join unnest([struct({})]) as {keys}", keys_sql.join(", "));
+        }
         let tests: Vec<_> = q.tables.iter().filter(|t| t.is_test()).map(|t| self.test_sql(q, t)).collect();
         let own = q.where_.as_ref().map(|w| match w {
             Expr::Bin(BinOp::Or, ..) if !tests.is_empty() => format!("({})", self.query_expr(q, w)),
@@ -445,11 +508,11 @@ impl Emitter<'_> {
             s += &format!("\nwhere {}", conditions.join("\n  and "));
         }
         if !q.group_by.is_empty() {
-            let keys: Vec<_> = q.group_by.iter().map(|k| self.query_expr(q, k)).collect();
+            let keys: Vec<_> = q.group_by.iter().map(grouped).collect();
             s += &format!("\ngroup by {}", keys.join(", "));
         }
         if let Some(h) = &q.having {
-            s += &format!("\nhaving {}", self.query_expr(q, h));
+            s += &format!("\nhaving {}", grouped(h));
         }
         match (&q.qualify, numbered) {
             (Some(Expr::Bin(op, _, n)), Some((_, name))) => {
@@ -462,7 +525,7 @@ impl Emitter<'_> {
                     self.query_expr(q, n)
                 )
             }
-            (Some(e), _) => s + &format!("\nqualify {}", self.query_expr(q, e)),
+            (Some(e), _) => s + &format!("\nqualify {}", grouped(e)),
             _ => s,
         }
     }

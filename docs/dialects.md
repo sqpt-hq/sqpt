@@ -11,7 +11,7 @@ sqpt check --dialect all examples/tax   # compare what changes between dialects
 |---|---|---|
 | `duckdb` | Yes (2.0.1) | Decimals have at most 38 digits. See [Digits of decimals](syntax.md#digits-of-decimals) |
 | `postgres` | Yes (PGlite, PostgreSQL 19) | Converting a text to a date needs PostgreSQL 16 or later. If you change the columns of a view or their types, drop the view by hand first. `create or replace view` cannot replace it: it fails and the old view remains. A table cannot be rebuilt while a view reads from it, so drop that view first. `sqpt run` does both for the models in your files |
-| `bigquery` | **Not yet** | `--schema dataset` is required. Products of two decimals may be rounded. `timestamp`, `timestamptz`, `date_trunc`, `today`, `start_of_day`, `interval`, adding days, subtracting dates, `trim`, `round`, `greatest`, `least`, `%`, `extract` and `like` are not supported yet |
+| `bigquery` | Yes (January 2027) | `--schema dataset` is required. Products of two decimals may be rounded. `create or replace` cannot turn a view into a table or the other way round, so drop it by hand first. `timestamp`, `timestamptz`, `date_trunc`, `today`, `start_of_day`, `interval`, adding days, subtracting dates, `trim`, `round`, `greatest`, `least`, `%`, `extract` and `like` are not supported yet |
 | `snowflake` | **Not yet** | Products of two decimals may be rounded. `timestamp`, `timestamptz`, `date_trunc`, `today`, `start_of_day`, `interval`, adding days, subtracting dates, `trim`, `round`, `greatest`, `least`, `%`, `extract` and `like` are not supported yet |
 
 sqpt handles each difference between dialects in one of these ways, so that the meaning does not change without you noticing.

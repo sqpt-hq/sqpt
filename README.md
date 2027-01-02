@@ -96,7 +96,7 @@ violated: contract `ensures sum(total) = sum(orders.amount)` is false (counterex
 
 `sqpt check --help` shows the options of a command.
 
-The SQL for BigQuery and Snowflake has not been run on a real database yet.
+The SQL for Snowflake has not been run on a real database yet.
 
 ## Documentation
 

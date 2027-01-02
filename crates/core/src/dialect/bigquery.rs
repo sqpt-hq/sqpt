@@ -15,7 +15,7 @@ impl Dialect for BigQuery {
         "bigquery"
     }
     fn verified(&self) -> bool {
-        false
+        true
     }
     fn supports(&self, ty: Type) -> bool {
         !matches!(ty, Type::Timestamp | Type::TimestampTz)
@@ -58,7 +58,9 @@ impl Dialect for BigQuery {
     }
     fn values(&self, columns: &[(String, String)], rows: &[String], name: &str) -> String {
         let fields: Vec<_> = columns.iter().map(|(name, ty)| format!("{name} {ty}")).collect();
-        let rows: Vec<_> = rows.iter().map(|r| format!("  ({r})")).collect();
+        // One value in parentheses would not be a struct
+        let word = if columns.len() == 1 { "struct" } else { "" };
+        let rows: Vec<_> = rows.iter().map(|r| format!("  {word}({r})")).collect();
         format!("unnest(array<struct<{}>>[\n{}\n]) as {name}", fields.join(", "), rows.join(",\n"))
     }
     fn matches(&self, x: &str, pattern: &str) -> String {
@@ -69,6 +71,16 @@ impl Dialect for BigQuery {
     }
     fn float_type(&self) -> Option<&'static str> {
         Some("float64")
+    }
+    /// The average of NUMERIC is a NUMERIC
+    fn wide_average(&self) -> Option<&'static str> {
+        Some("bignumeric")
+    }
+    fn finds_keys_in_expressions(&self) -> bool {
+        false
+    }
+    fn places_nulls_in_aggregates(&self) -> bool {
+        false
     }
     /// NUMERIC has at most 9 decimal places
     fn product_scale(&self) -> Option<u32> {

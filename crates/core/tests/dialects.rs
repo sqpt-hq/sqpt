@@ -34,7 +34,8 @@ fn division_and_avg_are_floating_point() {
     for (n, t) in [("postgres", "double precision"), ("bigquery", "float64"), ("snowflake", "double")] {
         let sql = view(n, m);
         assert!(sql.contains(&format!("cast(sum(a.id) as {t}) / cast(2 as {t}) as h")), "{sql}");
-        assert!(sql.contains(&format!("cast(avg(a.d) as {t}) as v")), "{sql}");
+        let d = if n == "bigquery" { "cast(a.d as bignumeric)" } else { "a.d" };
+        assert!(sql.contains(&format!("cast(avg({d}) as {t}) as v")), "{sql}");
     }
 }
 
@@ -387,6 +388,60 @@ fn functions_with_over() {
     ] {
         assert!(sql.contains(want), "{want}{sql}");
     }
+}
+
+#[test]
+fn bigquery_calculates_keys_first() {
+    let model = "model m grain x as select coalesce(k, 0) + 1 as x, count(*) as n from a where id > 0
+        group by coalesce(k, 0) having coalesce(k, 0) > 1;";
+    let sql = view("bigquery", model);
+    let want = "select
+  group_keys.key_1 + 1 as x,
+  count(*) as n
+from Raw.T as a
+cross join unnest([struct(coalesce(a.k, 0) as key_1)]) as group_keys
+where a.id > 0
+group by group_keys.key_1
+having group_keys.key_1 > 1;
+";
+    assert!(sql.ends_with(want), "{sql}");
+    let sql = view("snowflake", model);
+    assert!(sql.contains("  coalesce(a.k, 0) + 1 as x") && !sql.contains("group_keys"), "{sql}");
+    // Not needed if the key is only a column of the result
+    let model = "model m grain x as select coalesce(k, 0) as x, count(*) as n from a group by coalesce(k, 0) having count(*) > 1;";
+    let sql = view("bigquery", model);
+    assert!(sql.contains("\ngroup by coalesce(a.k, 0)\nhaving count(*) > 1"), "{sql}");
+}
+
+#[test]
+fn bigquery_places_nulls_with_another_key() {
+    let model = "model m grain id as select id,
+        sum(k) over (order by id) as a,
+        sum(k) over (order by id desc nulls first) as b,
+        sum(k) over (order by id desc) as c,
+        sum(k) over (order by id nulls first) as d,
+        sum(k) over (order by id rows 1 preceding) as e,
+        rank() over (order by id) as f
+        from a;";
+    let sql = view("bigquery", model);
+    for want in [
+        "(order by a.id is null, a.id) as a",
+        "(order by a.id is null desc, a.id desc) as b",
+        "(order by a.id desc nulls last) as c",
+        "(order by a.id nulls first) as d",
+        "(order by a.id nulls last rows between 1 preceding and current row) as e",
+        "(order by a.id nulls last) as f",
+    ] {
+        assert!(sql.contains(want), "{want}\n{sql}");
+    }
+    let sql = view(
+        "bigquery",
+        "model m grain k as select k, string_agg(s, ', ' order by id, k desc) as x from a group by k;",
+    );
+    assert!(
+        sql.contains("string_agg(a.s, ', ' order by a.id is null, a.id, a.k desc nulls last) as x"),
+        "{sql}"
+    );
 }
 
 #[test]
