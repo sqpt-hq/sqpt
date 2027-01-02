@@ -1,13 +1,11 @@
 //! Writes SQL and expected results to compare on PostgreSQL, as one JSON object per line.
 
 use crate::sql::{at_fixed_time, create_tables, insert_rows, owners, shown};
-use crate::{case, comparable, dataset};
+use crate::{case, comparable, dataset, pool};
 use sqpt_core::dialect::{self, Postgres};
 use sqpt_core::emit::Emitter;
 use sqpt_core::eval::{Value, holds};
-use sqpt_core::ir::*;
 use sqpt_core::prove::prove;
-use sqpt_core::search::Pool;
 use sqpt_syntax::time::format_timestamp;
 use std::io::Write;
 
@@ -44,7 +42,7 @@ pub fn postgres(count: u64, seed: u64) -> bool {
             d: &Postgres,
             schema: None,
         };
-        let pool = Pool::new(&p, &(0..p.rels.len()).collect::<Vec<_>>());
+        let pool = pool(&p);
         let proof = prove(&p);
         let owner = owners(&p);
         let mut data = vec![];

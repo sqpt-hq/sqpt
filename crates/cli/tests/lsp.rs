@@ -9,6 +9,8 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
+mod common;
+
 const SOURCE: &str = "source orders from raw.orders (id int not null, amount int) grain id;\n";
 
 struct Client {
@@ -25,10 +27,7 @@ fn uri(p: &Path) -> String {
 }
 
 fn dir(name: &str) -> PathBuf {
-    let d = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("lsp_{name}"));
-    let _ = fs::remove_dir_all(&d);
-    fs::create_dir_all(&d).unwrap();
-    d
+    common::empty_dir(&format!("lsp_{name}"))
 }
 
 impl Client {

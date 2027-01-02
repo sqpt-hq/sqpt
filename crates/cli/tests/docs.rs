@@ -5,29 +5,19 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+mod common;
+
 struct Dir(PathBuf);
 
 impl Dir {
     fn new(name: &str) -> Dir {
-        let d = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("docs_{name}"));
-        let _ = fs::remove_dir_all(&d);
-        fs::create_dir_all(&d).unwrap();
-        Dir(d)
+        Dir(common::empty_dir(&format!("docs_{name}")))
     }
     fn write(&self, name: &str, text: &str) {
-        let path = self.0.join(name);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, text).unwrap();
+        common::write(&self.0.join(name), text);
     }
     fn docs(&self, args: &[&str]) -> (i32, String) {
-        let o = Command::new(env!("CARGO_BIN_EXE_sqpt"))
-            .arg("docs")
-            .args(args)
-            .current_dir(&self.0)
-            .output()
-            .unwrap();
-        let text = String::from_utf8(o.stdout).unwrap() + &String::from_utf8(o.stderr).unwrap();
-        (o.status.code().unwrap(), text)
+        common::sqpt(&self.0, &[&["docs"], args].concat())
     }
     /// All files below `sqpt-out/docs`
     fn site(&self) -> BTreeMap<String, String> {

@@ -3,7 +3,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-include!("casts.rs.inc");
+mod common;
+
+use common::casts::*;
 
 const SOURCE: &str = "source orders from raw.orders (id int not null, amount int check (amount >= 0), note text) grain id;\n";
 const DATA: &str = "create schema raw; create table raw.orders (id int, amount int, note text);
@@ -13,10 +15,7 @@ struct Db(PathBuf);
 
 impl Db {
     fn new(name: &str) -> Db {
-        let d = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("exec_{name}"));
-        let _ = fs::remove_dir_all(&d);
-        fs::create_dir_all(&d).unwrap();
-        let db = Db(d);
+        let db = Db(common::empty_dir(&format!("exec_{name}")));
         db.sql(DATA);
         db
     }
@@ -38,13 +37,7 @@ impl Db {
         fs::write(self.0.join("a.sqpt"), format!("{SOURCE}{body}")).unwrap();
     }
     fn sqpt(&self, args: &[&str]) -> (i32, String) {
-        let o = Command::new(env!("CARGO_BIN_EXE_sqpt"))
-            .args(args)
-            .current_dir(&self.0)
-            .output()
-            .unwrap();
-        let text = String::from_utf8(o.stdout).unwrap() + &String::from_utf8(o.stderr).unwrap();
-        (o.status.code().unwrap(), text)
+        common::sqpt(&self.0, args)
     }
     fn run(&self) -> (i32, String) {
         self.sqpt(&["run", "--database", "t.db"])
