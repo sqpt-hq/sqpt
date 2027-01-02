@@ -1545,3 +1545,38 @@ fn a_project_can_choose_the_extension() {
         assert!(code == 2 && out.contains("expected \"sqpl\" or \"sqpt\""), "{out}");
     }
 }
+
+#[test]
+fn says_where_it_found_no_files() {
+    let d = Dir::new("nothing_found");
+    for name in ["a", "b"] {
+        fs::create_dir(d.0.join(name)).unwrap();
+    }
+    let full = |name: &str| d.0.join(name).display().to_string();
+    let (code, out) = d.run(&["check", "a", "b"]);
+    let wanted = format!("no .sqpl or .sqpt files found in {}, {}\n", full("a"), full("b"));
+    assert!(code == 2 && out.contains(&wanted), "{out}");
+    let (code, out) = d.run(&["check"]);
+    assert!(code == 2 && out.contains(&format!("files found in {}\n", d.0.display())), "{out}");
+}
+
+/// Windows does not delete the current directory of a program
+#[cfg(unix)]
+#[test]
+fn says_that_the_current_directory_was_deleted() {
+    let d = Dir::new("deleted_directory");
+    let o = Command::new("sh")
+        .args([
+            "-c",
+            "mkdir gone && cd gone && rmdir ../gone && \"$0\" check",
+            env!("CARGO_BIN_EXE_sqpt"),
+        ])
+        .current_dir(&d.0)
+        .output()
+        .unwrap();
+    let out = String::from_utf8(o.stderr).unwrap();
+    assert!(
+        o.status.code() == Some(2) && out.contains("the current directory no longer exists"),
+        "{out}"
+    );
+}
